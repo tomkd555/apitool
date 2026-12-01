@@ -1,0 +1,65 @@
+endpoint: edge.cases
+method: GET
+path: /edge/{id}
+input:
+  path:
+    id:
+      required: true
+      schema: { type: integer, minimum: 1 }
+  query:
+    2fa-code:
+      required: false
+      schema: { type: string, minLength: 6, maxLength: 6 }
+    class:
+      required: false
+      schema: { type: string, enum: ["a b", 'c"d', "é", "__invalid__"] }
+    ratio:
+      required: false
+      schema: { type: number, exclusiveMinimum: -1, exclusiveMaximum: 1 }
+    step:
+      required: false
+      schema: { type: number, minimum: -1.5, maximum: 1.5, multipleOf: 0.5 }
+    big:
+      required: false
+      schema: { type: integer, minimum: -9007199254740991, maximum: 9007199254740991 }
+    matrix:
+      required: false
+      schema:
+        type: array
+        maxItems: 2
+        items:
+          type: array
+          minItems: 1
+          items: { type: integer, minimum: 0, maximum: 9 }
+    flag:
+      required: false
+      schema: { type: boolean }
+    level:
+      required: false
+      schema: { type: integer, minimum: 0, maximum: 3 }
+    free text:
+      required: false
+      schema: { type: string, maxLength: 3 }
+rules:
+  - id: 1 ratio needs flag
+    when: { flag: true, level: 2 }
+    require: [ratio]
+    response:
+      status: 409
+      schema:
+        type: object
+        required: [message]
+        properties:
+          message: { type: string }
+  - id: no-big-at-half-step
+    when: { step: 0.5 }
+    forbid: [big, matrix]
+output:
+  accepted:
+    status: 200
+    schema:
+      type: array
+      items: { type: string, format: date }
+  rejected:
+    status: 404
+    schema: { type: string, maxLength: 100 }

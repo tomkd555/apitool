@@ -1,0 +1,43 @@
+{
+  "name": "apitool",
+  "version": "0.1.0",
+  "description": "Generate API documents, validators and validation tests from one endpoint spec",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "bin": {
+    "apitool": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepare": "npm run build",
+    "test": "npm run build && vitest run",
+    "check:typescript": "npm run build && node scripts/check-generated.mjs typescript",
+    "check:python": "npm run build && node scripts/check-generated.mjs python",
+    "check:java": "npm run build && node scripts/check-generated.mjs java",
+    "agreement": "npm run build && node scripts/agreement.mjs typescript python java",
+    "mutation": "npm run build && node scripts/mutation-report.mjs typescript python java"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@takeyaqa/pict-wasm": "^3.7.4-wasm.30",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@seriousme/openapi-schema-validator": "^2.12.0",
+    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/vitest-runner": "^10.1.1",
+    "@types/node": "^26.6.11",
+    "fast-check": "^4.11.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "zod": "^4.6.7"
+  }
+}

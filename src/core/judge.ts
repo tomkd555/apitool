@@ -1,0 +1,176 @@
+import { decIsMultiple, decOf, MAX_SAFE } from "./decimal.js";
+import { compilePattern } from "./regex.js";
+import type { Json, Rule, Schema, Spec } from "./schema.js";
+
+/** A violated constraint. `at` is the suffix after the item name: ``, `.city` or `[]`. */
+export interface Violation {
+  keyword: string;
+  at: string;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
+  }
+  return [4, 6, 9, 11].includes(month) ? 30 : 31;
+}
+
+function isCalendarDate(year: string, month: string, day: string): boolean {
+  const m = Number(month);
+  const d = Number(day);
+  return m >= 1 && m <= 12 && d >= 1 && d <= daysInMonth(Number(year), m);
+}
+
+export function isDate(text: string): boolean {
+  const match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(text);
+  return match !== null && isCalendarDate(match[1] as string, match[2] as string, match[3] as string);
+}
+
+export function isDateTime(text: string): boolean {
+  const match =
+    /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]{1,9})?(?:Z|[+-]([0-9]{2}):([0-9]{2}))$/.exec(
+      text,
+    );
+  if (match === null || !isCalendarDate(match[1] as string, match[2] as string, match[3] as string)) {
+    return false;
+  }
+  const [hour, minute, second] = [Number(match[4]), Number(match[5]), Number(match[6])];
+  const [offsetHour, offsetMinute] = [Number(match[7] ?? "0"), Number(match[8] ?? "0")];
+  return hour <= 23 && minute <= 59 && second <= 59 && offsetHour <= 23 && offsetMinute <= 59;
+}
+
+export function isUuid(text: string): boolean {
+  return /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(text);
+}
+
+/** Whether `text` holds no surrogate outside a pair. Pydantic refuses such a string, so every validator does. */
+export function isWellFormed(text: string): boolean {
+  return !/\p{Cs}/u.test(text);
+}
+
+export function codePointLength(text: string): number {
+  let count = 0;
+  for (const _ of text) {
+    count += 1;
+  }
+  return count;
+}
+
+function isPlainObject(value: Json | undefined): value is { [key: string]: Json } {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function findViolation(schema: Schema, value: Json): Violation | null {
+  const here = (keyword: string): Violation => ({ keyword, at: "" });
+  switch (schema.type) {
+    case "string": {
+      if (typeof value !== "string" || !isWellFormed(value)) return here("type");
+      const length = codePointLength(value);
+      if (schema.minLength !== undefined && length < schema.minLength) return here("minLength");
+      if (schema.maxLength !== undefined && length > schema.maxLength) return here("maxLength");
+      if (schema.enum !== undefined && !schema.enum.includes(value)) return here("enum");
+      if (schema.pattern !== undefined && !compilePattern(schema.pattern).test(value)) return here("pattern");
+      if (schema.format !== undefined) {
+        const ok = schema.format === "date" ? isDate(value) : schema.format === "date-time" ? isDateTime(value) : isUuid(value);
+        if (!ok) return here("format");
+      }
+      return null;
+    }
+    case "integer":
+    case "number": {
+      if (typeof value !== "number" || !Number.isFinite(value)) return here("type");
+      if (schema.type === "integer" && (!Number.isInteger(value) || Math.abs(value) > MAX_SAFE)) return here("type");
+      if (schema.minimum !== undefined && value < schema.minimum) return here("minimum");
+      if (schema.exclusiveMinimum !== undefined && value <= schema.exclusiveMinimum) return here("exclusiveMinimum");
+      if (schema.maximum !== undefined && value > schema.maximum) return here("maximum");
+      if (schema.exclusiveMaximum !== undefined && value >= schema.exclusiveMaximum) return here("exclusiveMaximum");
+      if (schema.multipleOf !== undefined && !decIsMultiple(decOf(value), decOf(schema.multipleOf))) {
+        return here("multipleOf");
+      }
+      return null;
+    }
+    case "boolean":
+      return typeof value === "boolean" ? null : here("type");
+    case "array": {
+      if (!Array.isArray(value)) return here("type");
+      if (schema.minItems !== undefined && value.length < schema.minItems) return here("minItems");
+      if (schema.maxItems !== undefined && value.length > schema.maxItems) return here("maxItems");
+      for (const element of value) {
+        const inner = findViolation(schema.items, element);
+        if (inner) return { keyword: inner.keyword, at: `[]${inner.at}` };
+      }
+      return null;
+    }
+    case "object": {
+      if (!isPlainObject(value)) return here("type");
+      for (const { name, schema: property } of schema.properties) {
+        if (!Object.hasOwn(value, name)) {
+          if (schema.required.includes(name)) return { keyword: "required", at: `.${name}` };
+          continue;
+        }
+        const inner = findViolation(property, value[name] as Json);
+        if (inner) return { keyword: inner.keyword, at: `.${name}${inner.at}` };
+      }
+      return null;
+    }
+  }
+}
+
+/** The value of each specified item, keyed by item name. */
+export type State = Map<string, Json>;
+
+export function ruleHolds(rule: Rule, state: State): boolean {
+  return rule.when.every(({ item, value }) => state.has(item) && state.get(item) === value);
+}
+
+export function ruleSatisfied(rule: Rule, state: State): boolean {
+  if (!ruleHolds(rule, state)) {
+    return true;
+  }
+  return rule.require.every((item) => state.has(item)) && rule.forbid.every((item) => !state.has(item));
+}
+
+export function stateToInput(spec: Spec, state: State): { [location: string]: { [item: string]: Json } } {
+  const input: { [location: string]: { [item: string]: Json } } = {};
+  for (const location of spec.locations) {
+    input[location] = {};
+  }
+  for (const item of spec.items) {
+    if (state.has(item.name)) {
+      (input[item.location] as { [item: string]: Json })[item.name] = state.get(item.name) as Json;
+    }
+  }
+  return input;
+}
+
+/** Every reason the spec rejects `input` for, in the notation of a pattern's `reason`. Empty for an accepted input. */
+export function judgeInput(spec: Spec, input: Json): string[] {
+  const reasons: string[] = [];
+  const state: State = new Map();
+  if (!isPlainObject(input)) {
+    return ["type:input"];
+  }
+  for (const location of spec.locations) {
+    if (!isPlainObject(input[location])) {
+      reasons.push(`type:${location}`);
+    }
+  }
+  for (const item of spec.items) {
+    const container = input[item.location];
+    if (!isPlainObject(container)) {
+      continue;
+    }
+    if (!Object.hasOwn(container, item.name)) {
+      if (item.required) reasons.push(`required:${item.name}`);
+      continue;
+    }
+    const value = container[item.name] as Json;
+    state.set(item.name, value);
+    const violation = findViolation(item.schema, value);
+    if (violation) reasons.push(`${violation.keyword}:${item.name}${violation.at}`);
+  }
+  for (const rule of spec.rules) {
+    if (!ruleSatisfied(rule, state)) reasons.push(`rule:${rule.id}`);
+  }
+  return reasons;
+}

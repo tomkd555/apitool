@@ -1,0 +1,40 @@
+endpoint: users.create
+method: POST
+path: /users
+combination: 2
+input:
+  body:
+    age:
+      required: true
+      schema: { type: integer, minimum: 18, maximum: 120 }
+    plan:
+      required: true
+      schema: { type: string, enum: [free, pro, team] }
+    coupon:
+      required: false
+      schema: { type: string, minLength: 1, maxLength: 20 }
+    company:
+      required: false
+      schema: { type: string, minLength: 1, maxLength: 100 }
+rules:
+  - id: coupon-not-for-free
+    when: { plan: free }
+    forbid: [coupon]
+  - id: company-for-team
+    when: { plan: team }
+    require: [company]
+output:
+  accepted:
+    status: 201
+    schema:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string, format: uuid }
+  rejected:
+    status: 422
+    schema:
+      type: object
+      required: [errors]
+      properties:
+        errors: { type: array, items: { type: string } }

@@ -1,0 +1,1181 @@
+import { translatePattern } from "../core/regex.js";
+import { className, type Json, type Rule, type Schema, type Spec } from "../core/schema.js";
+import { type Gen, testPlan } from "../core/testplan.js";
+import { CodeWriter, type Emitter, type GeneratedFile, KIND_OUTPUT } from "./code.js";
+
+interface Line {
+  text: string;
+  kind: string;
+}
+
+const PACKAGE = "apitool.generated";
+const PACKAGE_PATH = "apitool/generated";
+const INT_MAX = 2147483647;
+
+/** A Java string literal in ASCII. */
+function quote(text: string): string {
+  let out = '"';
+  for (let i = 0; i < text.length; i += 1) {
+    const unit = text.charCodeAt(i);
+    const c = text.charAt(i);
+    if (c === '"' || c === "\\") out += `\\${c}`;
+    else if (c === "\n") out += "\\n";
+    else if (c === "\r") out += "\\r";
+    else if (c === "\t") out += "\\t";
+    else if (unit < 0x20 || unit > 0x7e) out += `\\u${unit.toString(16).padStart(4, "0")}`;
+    else out += c;
+  }
+  return `${out}"`;
+}
+
+const RESERVED = new Set(
+  (
+    "abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if " +
+    "implements import instanceof int interface long native new package private protected public return short static strictfp super switch " +
+    "synchronized this throw throws transient try void volatile while true false null var yield record sealed permits " +
+    "clone finalize getClass hashCode notify notifyAll toString wait equals"
+  ).split(" "),
+);
+
+function words(text: string): string[] {
+  return text.split(/[^A-Za-z0-9]+/).filter((part) => part !== "");
+}
+
+function upperCamel(text: string): string {
+  return words(text)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join("");
+}
+
+function lowerCamel(text: string): string {
+  const name = upperCamel(text);
+  const lowered = name.charAt(0).toLowerCase() + name.slice(1);
+  return lowered === "" || /^[0-9]/.test(lowered) || RESERVED.has(lowered) ? `f${name}` : lowered;
+}
+
+class Names {
+  private readonly used = new Set<string>();
+
+  constructor(reserved: string[] = []) {
+    for (const name of reserved) this.used.add(name);
+  }
+
+  take(wanted: string): string {
+    let name = wanted;
+    for (let n = 2; this.used.has(name); n += 1) name = `${wanted}${n}`;
+    this.used.add(name);
+    return name;
+  }
+}
+
+const int = (value: number): number => Math.min(value, INT_MAX);
+
+class Types {
+  readonly records: Line[][] = [];
+  readonly readers: Line[][] = [];
+  readonly uses = { oneOf: false, matches: false, date: false, dateTime: false, uuid: false, multiple: false, decimalMultiple: false, list: false };
+  readonly imports = new Set<string>();
+  private readonly names: Names;
+
+  constructor(private readonly owner: string) {
+    this.names = new Names([
+      owner,
+      ...["Input", "Accepted", "Rejected", "Mismatch", "Reader", "PlainMessages", "Locale", "Rules", "RulesCheck", "OneOf", "OneOfCheck", "Matches", "MatchesCheck"],
+      ...["DateFormat", "DateFormatCheck", "DateTimeFormat", "DateTimeFormatCheck", "UuidFormat", "UuidFormatCheck"],
+      ...["MultipleOf", "MultipleOfCheck", "MultipleOfDecimal", "MultipleOfDecimalCheck"],
+      ...["String", "Long", "Double", "Boolean", "List", "Object", "Set", "Pattern", "Validator", "JsonNode"],
+    ]);
+  }
+
+  reserve(wanted: string): string {
+    return this.names.take(wanted);
+  }
+
+  private constraint(name: string): void {
+    this.imports.add(`jakarta.validation.constraints.${name}`);
+  }
+
+  /** The constraint annotations of `schema`, one per line. */
+  annotations(schema: Schema, kind: (keyword: string) => string): Line[] {
+    const out: Line[] = [];
+    const add = (text: string, keyword: string): void => {
+      out.push({ text, kind: kind(keyword) });
+    };
+    switch (schema.type) {
+      case "string": {
+        if (schema.minLength !== undefined || schema.maxLength !== undefined) {
+          const args = [
+            ...(schema.minLength !== undefined ? [`min = ${int(schema.minLength)}`] : []),
+            ...(schema.maxLength !== undefined && schema.maxLength < INT_MAX ? [`max = ${schema.maxLength}`] : []),
+          ];
+          this.imports.add("org.hibernate.validator.constraints.CodePointLength");
+          add(`@CodePointLength(${args.join(", ")})`, schema.minLength !== undefined ? "minLength" : "maxLength");
+        }
+        if (schema.enum !== undefined) {
+          this.uses.oneOf = true;
+          add(`@OneOf({${schema.enum.map(quote).join(", ")}})`, "enum");
+        }
+        if (schema.pattern !== undefined) {
+          this.uses.matches = true;
+          add(`@Matches(${quote(translatePattern(schema.pattern, "java"))})`, "pattern");
+        }
+        if (schema.format === "date") {
+          this.uses.date = true;
+          add("@DateFormat", "format");
+        }
+        if (schema.format === "date-time") {
+          this.uses.date = true;
+          this.uses.dateTime = true;
+          add("@DateTimeFormat", "format");
+        }
+        if (schema.format === "uuid") {
+          this.uses.uuid = true;
+          add("@UuidFormat", "format");
+        }
+        break;
+      }
+      case "integer":
+      case "number": {
+        const integer = schema.type === "integer";
+        if (schema.minimum !== undefined) {
+          this.constraint(integer ? "Min" : "DecimalMin");
+          add(integer ? `@Min(${schema.minimum}L)` : `@DecimalMin(${quote(String(schema.minimum))})`, "minimum");
+        }
+        if (schema.exclusiveMinimum !== undefined) {
+          this.constraint("DecimalMin");
+          add(`@DecimalMin(value = ${quote(String(schema.exclusiveMinimum))}, inclusive = false)`, "exclusiveMinimum");
+        }
+        if (schema.maximum !== undefined) {
+          this.constraint(integer ? "Max" : "DecimalMax");
+          add(integer ? `@Max(${schema.maximum}L)` : `@DecimalMax(${quote(String(schema.maximum))})`, "maximum");
+        }
+        if (schema.exclusiveMaximum !== undefined) {
+          this.constraint("DecimalMax");
+          add(`@DecimalMax(value = ${quote(String(schema.exclusiveMaximum))}, inclusive = false)`, "exclusiveMaximum");
+        }
+        if (schema.multipleOf !== undefined) {
+          if (integer) {
+            this.uses.multiple = true;
+            add(`@MultipleOf(${schema.multipleOf}L)`, "multipleOf");
+          } else {
+            this.uses.decimalMultiple = true;
+            add(`@MultipleOfDecimal(${quote(String(schema.multipleOf))})`, "multipleOf");
+          }
+        }
+        break;
+      }
+      case "array": {
+        if (schema.minItems !== undefined || schema.maxItems !== undefined) {
+          const args = [
+            ...(schema.minItems !== undefined ? [`min = ${int(schema.minItems)}`] : []),
+            ...(schema.maxItems !== undefined && schema.maxItems < INT_MAX ? [`max = ${schema.maxItems}`] : []),
+          ];
+          this.constraint("Size");
+          add(`@Size(${args.join(", ")})`, schema.minItems !== undefined ? "minItems" : "maxItems");
+        }
+        break;
+      }
+      case "object":
+        this.imports.add("jakarta.validation.Valid");
+        add("@Valid", "type");
+        break;
+      default:
+        break;
+    }
+    return out;
+  }
+
+  /**
+   * The Java type of `schema`, with the constraints of array elements on the
+   * type argument, and an expression of type `Reader` that reads a value of it.
+   * `depth` keeps the lambda parameters of nested arrays apart.
+   */
+  typed(schema: Schema, path: string[], kind: (keyword: string) => string, read: boolean): { type: string; reader: (depth: number) => string } {
+    switch (schema.type) {
+      case "string":
+        return { type: "String", reader: () => `${this.owner}::string` };
+      case "integer":
+        return { type: "Long", reader: () => `${this.owner}::integer` };
+      case "number":
+        return { type: "Double", reader: () => `${this.owner}::number` };
+      case "boolean":
+        return { type: "Boolean", reader: () => `${this.owner}::bool` };
+      case "array": {
+        this.uses.list = true;
+        const element = this.annotations(schema.items, kind).map((line) => `${line.text} `);
+        const inner = this.typed(schema.items, [...path, "item"], kind, read);
+        return {
+          type: `List<${element.join("")}${inner.type}>`,
+          reader: (depth) => `value${depth} -> array(value${depth}, ${inner.reader(depth + 1)})`,
+        };
+      }
+      case "object": {
+        const name = this.record(path, schema.properties, schema.required, kind, read);
+        return { type: name, reader: () => `${this.owner}::read${name}` };
+      }
+    }
+  }
+
+  /** Declares a record, and its reader when `read` is set. Returns the record name. */
+  record(
+    path: string[],
+    properties: Array<{ name: string; schema: Schema }>,
+    required: string[],
+    kind: (keyword: string) => string,
+    read: boolean,
+    options: { name?: string; doc?: string; classAnnotations?: Line[] } = {},
+  ): string {
+    const components: Line[] = [];
+    const reads: Line[] = [];
+    const names = new Names();
+    const recordName = options.name ?? this.names.take(upperCamel(path.join(" ")) || "Value");
+    // The slots keep a record ahead of the records of its components.
+    const recordSlot = this.records.push([]) - 1;
+    const readerSlot = read ? this.readers.push([]) - 1 : -1;
+    properties.forEach((property, index) => {
+      const isRequired = required.includes(property.name);
+      const typed = this.typed(property.schema, [...path, property.name], kind, read);
+      const typeName = typed.type;
+      const name = names.take(lowerCamel(property.name));
+      const end = index === properties.length - 1 ? ") {}" : ",";
+      if (isRequired) {
+        this.constraint("NotNull");
+        components.push({ text: "        @NotNull", kind: kind("required") });
+      }
+      for (const annotation of this.annotations(property.schema, kind)) {
+        components.push({ text: `        ${annotation.text}`, kind: annotation.kind });
+      }
+      components.push({ text: `        ${typeName} ${name}${end}`, kind: kind("type") });
+      const call = `${isRequired ? "required" : "optional"}(node, ${quote(property.name)}, ${typed.reader(1)})`;
+      reads.push({ text: `            ${call}${index === properties.length - 1 ? ");" : ","}`, kind: kind(isRequired ? "required" : "type") });
+    });
+    const lines: Line[] = [];
+    if (options.doc !== undefined) lines.push({ text: `    /** ${options.doc} */`, kind: kind("type") });
+    for (const annotation of options.classAnnotations ?? []) lines.push(annotation);
+    if (components.length === 0) {
+      lines.push({ text: `    public record ${recordName}() {}`, kind: kind("type") });
+    } else {
+      lines.push({ text: `    public record ${recordName}(`, kind: kind("type") }, ...components);
+    }
+    this.records[recordSlot] = lines;
+    if (read) {
+      const body: Line[] = [
+        { text: `    private static ${recordName} read${recordName}(JsonNode node) throws Mismatch {`, kind: kind("type") },
+        { text: "        object(node);", kind: kind("type") },
+      ];
+      if (reads.length === 0) body.push({ text: `        return new ${recordName}();`, kind: kind("type") });
+      else body.push({ text: `        return new ${recordName}(`, kind: kind("type") }, ...reads);
+      body.push({ text: "    }", kind: kind("type") });
+      this.readers[readerSlot] = body;
+    }
+    return recordName;
+  }
+}
+
+function constraintAnnotation(name: string, doc: string, members: string[], target: string, message: string): string[] {
+  return [
+    `    /** ${doc} */`,
+    "    @Documented",
+    `    @Constraint(validatedBy = ${name}Check.class)`,
+    `    @Target({${target}})`,
+    "    @Retention(RetentionPolicy.RUNTIME)",
+    `    public @interface ${name} {`,
+    ...members.map((member) => `        ${member}`),
+    ...(members.length > 0 ? [""] : []),
+    `        String message() default ${quote(message)};`,
+    "",
+    "        Class<?>[] groups() default {};",
+    "",
+    "        Class<? extends Payload>[] payload() default {};",
+    "    }",
+  ];
+}
+
+const VALUE_TARGET = "ElementType.FIELD, ElementType.TYPE_USE";
+
+const CONSTRAINTS = {
+  oneOf: [
+    ...constraintAnnotation("OneOf", "The string is one of the listed strings.", ["String[] value();"], VALUE_TARGET, "must be one of the listed strings"),
+    "",
+    "    /** Decides {@link OneOf} by comparing with the set of strings. */",
+    "    public static final class OneOfCheck implements ConstraintValidator<OneOf, String> {",
+    "        private Set<String> members;",
+    "",
+    "        @Override",
+    "        public void initialize(OneOf annotation) {",
+    "            members = Set.of(annotation.value());",
+    "        }",
+    "",
+    "        @Override",
+    "        public boolean isValid(String value, ConstraintValidatorContext context) {",
+    "            return value == null || members.contains(value);",
+    "        }",
+    "    }",
+  ],
+  matches: [
+    ...constraintAnnotation("Matches", "A part of the string matches the regular expression.", ["String value();"], VALUE_TARGET, "must match the pattern"),
+    "",
+    "    /** Decides {@link Matches} by a partial match. */",
+    "    public static final class MatchesCheck implements ConstraintValidator<Matches, String> {",
+    "        private Pattern pattern;",
+    "",
+    "        @Override",
+    "        public void initialize(Matches annotation) {",
+    "            pattern = Pattern.compile(annotation.value());",
+    "        }",
+    "",
+    "        @Override",
+    "        public boolean isValid(String value, ConstraintValidatorContext context) {",
+    "            return value == null || pattern.matcher(value).find();",
+    "        }",
+    "    }",
+  ],
+  date: [
+    '    private static final Pattern DATE = Pattern.compile("([0-9]{4})-([0-9]{2})-([0-9]{2})");',
+    "",
+    "    /** Returns whether {@code text} is a calendar date written as YYYY-MM-DD. */",
+    "    static boolean isDate(String text) {",
+    "        Matcher matcher = DATE.matcher(text);",
+    "        if (!matcher.matches()) {",
+    "            return false;",
+    "        }",
+    "        int year = Integer.parseInt(matcher.group(1));",
+    "        int month = Integer.parseInt(matcher.group(2));",
+    "        int day = Integer.parseInt(matcher.group(3));",
+    "        int days;",
+    "        if (month == 2) {",
+    "            days = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28;",
+    "        } else {",
+    "            days = month == 4 || month == 6 || month == 9 || month == 11 ? 30 : 31;",
+    "        }",
+    "        return month >= 1 && month <= 12 && day >= 1 && day <= days;",
+    "    }",
+  ],
+  dateFormat: [
+    ...constraintAnnotation("DateFormat", "The string is a calendar date written as YYYY-MM-DD.", [], VALUE_TARGET, "must be a date"),
+    "",
+    "    /** Decides {@link DateFormat}. */",
+    "    public static final class DateFormatCheck implements ConstraintValidator<DateFormat, String> {",
+    "        @Override",
+    "        public boolean isValid(String value, ConstraintValidatorContext context) {",
+    "            return value == null || isDate(value);",
+    "        }",
+    "    }",
+  ],
+  dateTime: [
+    "    private static final Pattern DATE_TIME =",
+    '        Pattern.compile("([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\\\\.[0-9]{1,9})?(?:Z|[+-]([0-9]{2}):([0-9]{2}))");',
+    "",
+    "    /** Returns whether {@code text} is a date and time with an offset, written as YYYY-MM-DDThh:mm:ss. */",
+    "    static boolean isDateTime(String text) {",
+    "        Matcher matcher = DATE_TIME.matcher(text);",
+    "        if (!matcher.matches() || !isDate(matcher.group(1))) {",
+    "            return false;",
+    "        }",
+    "        int offsetHour = matcher.group(5) == null ? 0 : Integer.parseInt(matcher.group(5));",
+    "        int offsetMinute = matcher.group(6) == null ? 0 : Integer.parseInt(matcher.group(6));",
+    "        return Integer.parseInt(matcher.group(2)) <= 23",
+    "            && Integer.parseInt(matcher.group(3)) <= 59",
+    "            && Integer.parseInt(matcher.group(4)) <= 59",
+    "            && offsetHour <= 23",
+    "            && offsetMinute <= 59;",
+    "    }",
+    "",
+    ...constraintAnnotation("DateTimeFormat", "The string is a date and time with an offset, written as YYYY-MM-DDThh:mm:ss.", [], VALUE_TARGET, "must be a date-time"),
+    "",
+    "    /** Decides {@link DateTimeFormat}. */",
+    "    public static final class DateTimeFormatCheck implements ConstraintValidator<DateTimeFormat, String> {",
+    "        @Override",
+    "        public boolean isValid(String value, ConstraintValidatorContext context) {",
+    "            return value == null || isDateTime(value);",
+    "        }",
+    "    }",
+  ],
+  uuid: [
+    "    private static final Pattern UUID =",
+    '        Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");',
+    "",
+    ...constraintAnnotation("UuidFormat", "The string is five groups of 8, 4, 4, 4 and 12 hexadecimal digits joined by hyphens.", [], VALUE_TARGET, "must be a uuid"),
+    "",
+    "    /** Decides {@link UuidFormat}. */",
+    "    public static final class UuidFormatCheck implements ConstraintValidator<UuidFormat, String> {",
+    "        @Override",
+    "        public boolean isValid(String value, ConstraintValidatorContext context) {",
+    "            return value == null || UUID.matcher(value).matches();",
+    "        }",
+    "    }",
+  ],
+  multiple: [
+    ...constraintAnnotation("MultipleOf", "The integer is a multiple of the value.", ["long value();"], VALUE_TARGET, "must be a multiple"),
+    "",
+    "    /** Decides {@link MultipleOf}. */",
+    "    public static final class MultipleOfCheck implements ConstraintValidator<MultipleOf, Long> {",
+    "        private long unit;",
+    "",
+    "        @Override",
+    "        public void initialize(MultipleOf annotation) {",
+    "            unit = annotation.value();",
+    "        }",
+    "",
+    "        @Override",
+    "        public boolean isValid(Long value, ConstraintValidatorContext context) {",
+    "            return value == null || value % unit == 0;",
+    "        }",
+    "    }",
+  ],
+  decimalMultiple: [
+    ...constraintAnnotation("MultipleOfDecimal", "The number, written as its shortest decimal, is a multiple of the value.", ["String value();"], VALUE_TARGET, "must be a multiple"),
+    "",
+    "    /** Decides {@link MultipleOfDecimal} with decimal arithmetic. */",
+    "    public static final class MultipleOfDecimalCheck implements ConstraintValidator<MultipleOfDecimal, Double> {",
+    "        private BigDecimal unit;",
+    "",
+    "        @Override",
+    "        public void initialize(MultipleOfDecimal annotation) {",
+    "            unit = new BigDecimal(annotation.value());",
+    "        }",
+    "",
+    "        @Override",
+    "        public boolean isValid(Double value, ConstraintValidatorContext context) {",
+    "            return value == null || BigDecimal.valueOf(value).remainder(unit).signum() == 0;",
+    "        }",
+    "    }",
+  ],
+};
+
+const PLAIN_MESSAGES = [
+  "    /** Returns each message template as it is: the validator reports a verdict and no messages. */",
+  "    private static final class PlainMessages implements MessageInterpolator {",
+  "        @Override",
+  "        public String interpolate(String template, Context context) {",
+  "            return template;",
+  "        }",
+  "",
+  "        @Override",
+  "        public String interpolate(String template, Context context, Locale locale) {",
+  "            return template;",
+  "        }",
+  "    }",
+];
+
+const READ_HELPERS = [
+  "    /** Signals a missing key or a value of another data type. */",
+  "    private static final class Mismatch extends Exception {",
+  "        private static final long serialVersionUID = 1L;",
+  "",
+  "        Mismatch() {",
+  "            super(null, null, false, false);",
+  "        }",
+  "    }",
+  "",
+  "    @FunctionalInterface",
+  "    private interface Reader<T> {",
+  "        T read(JsonNode node) throws Mismatch;",
+  "    }",
+  "",
+  "    private static <T> T required(JsonNode object, String name, Reader<T> reader) throws Mismatch {",
+  "        JsonNode value = object.get(name);",
+  "        if (value == null) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        return reader.read(value);",
+  "    }",
+  "",
+  "    private static <T> T optional(JsonNode object, String name, Reader<T> reader) throws Mismatch {",
+  "        JsonNode value = object.get(name);",
+  "        return value == null ? null : reader.read(value);",
+  "    }",
+  "",
+  "    private static void object(JsonNode node) throws Mismatch {",
+  "        if (node == null || !node.isObject()) {",
+  "            throw new Mismatch();",
+  "        }",
+  "    }",
+  "",
+  "    /** Reads a string. A surrogate outside a pair is refused, as Pydantic refuses it. */",
+  "    private static String string(JsonNode node) throws Mismatch {",
+  "        if (!node.isString()) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        String value = node.stringValue();",
+  "        for (int i = 0; i < value.length(); i++) {",
+  "            if (Character.isHighSurrogate(value.charAt(i)) && i + 1 < value.length() && Character.isLowSurrogate(value.charAt(i + 1))) {",
+  "                i++;",
+  "            } else if (Character.isSurrogate(value.charAt(i))) {",
+  "                throw new Mismatch();",
+  "            }",
+  "        }",
+  "        return value;",
+  "    }",
+  "",
+  "    private static Boolean bool(JsonNode node) throws Mismatch {",
+  "        if (!node.isBoolean()) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        return node.booleanValue();",
+  "    }",
+];
+
+const READ_INTEGER = [
+  "    private static final BigInteger MAX_INTEGER = BigInteger.valueOf(9007199254740991L);",
+  "",
+  "    /** Reads a number without a fraction whose absolute value is at most 9007199254740991. */",
+  "    private static Long integer(JsonNode node) throws Mismatch {",
+  "        if (!node.isNumber()) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        BigDecimal value;",
+  "        try {",
+  "            value = node.decimalValue();",
+  "        } catch (RuntimeException notFinite) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        if (value.signum() == 0) {",
+  "            return 0L;",
+  "        }",
+  "        if (value.stripTrailingZeros().scale() > 0 || value.precision() - value.scale() > 16) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        BigInteger whole = value.toBigIntegerExact();",
+  "        if (whole.abs().compareTo(MAX_INTEGER) > 0) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        return whole.longValueExact();",
+  "    }",
+];
+
+const READ_NUMBER = [
+  "    /** Reads a number as a finite double. */",
+  "    private static Double number(JsonNode node) throws Mismatch {",
+  "        if (!node.isNumber()) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        double value;",
+  "        try {",
+  "            value = node.doubleValue();",
+  "        } catch (RuntimeException outOfRange) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        if (!Double.isFinite(value)) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        return value;",
+  "    }",
+];
+
+const READ_ARRAY = [
+  "    private static <T> List<T> array(JsonNode node, Reader<T> reader) throws Mismatch {",
+  "        if (!node.isArray()) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        List<T> values = new ArrayList<>();",
+  "        for (JsonNode element : node.values()) {",
+  "            values.add(reader.read(element));",
+  "        }",
+  "        return values;",
+  "    }",
+];
+
+function usesType(schema: Schema, type: Schema["type"]): boolean {
+  if (schema.type === type) return true;
+  if (schema.type === "array") return usesType(schema.items, type);
+  if (schema.type === "object") return schema.properties.some((property) => usesType(property.schema, type));
+  return false;
+}
+
+function header(spec: Spec): string {
+  return `// Generated by apitool from the spec of ${spec.endpoint}. Do not edit.`;
+}
+
+/** The accessor chain of an item directly under a location, from the `Input` record. */
+function itemAccessors(spec: Spec): Map<string, string> {
+  const accessors = new Map<string, string>();
+  for (const location of spec.locations) {
+    const names = new Names();
+    for (const item of spec.items) {
+      if (item.location === location) accessors.set(item.name, `input.${location}().${names.take(lowerCamel(item.name))}()`);
+    }
+  }
+  return accessors;
+}
+
+function rulesCheck(spec: Spec): string[] {
+  const accessors = itemAccessors(spec);
+  const lines = [
+    ...constraintAnnotation("Rules", "The input meets every rule between items.", [], "ElementType.TYPE", "must meet the rules between items"),
+    "",
+    "    /** Decides {@link Rules}. */",
+    "    public static final class RulesCheck implements ConstraintValidator<Rules, Input> {",
+    "        @Override",
+    "        public boolean isValid(Input input, ConstraintValidatorContext context) {",
+  ];
+  for (const rule of spec.rules) {
+    const when = rule.when.map(({ item, value }) => {
+      const accessor = accessors.get(item) as string;
+      const schema = spec.items.find((candidate) => candidate.name === item)?.schema as Schema;
+      if (typeof value === "string") return `${quote(value)}.equals(${accessor})`;
+      if (typeof value === "boolean") return `Boolean.${value ? "TRUE" : "FALSE"}.equals(${accessor})`;
+      return `${accessor} != null && ${accessor} == ${schema.type === "integer" ? `${value}L` : double(value)}`;
+    });
+    const then = [...rule.require.map((name) => `${accessors.get(name)} != null`), ...rule.forbid.map((name) => `${accessors.get(name)} == null`)];
+    lines.push(`            if (${when.join(" && ")} && !(${then.join(" && ")})) {`);
+    lines.push("                return false;");
+    lines.push("            }");
+  }
+  lines.push("            return true;", "        }", "    }");
+  return lines;
+}
+
+function validatorFile(spec: Spec): GeneratedFile {
+  const owner = `${className(spec.endpoint)}Validator`;
+  const types = new Types(owner);
+  const inputKind = (keyword: string): string => keyword;
+  const outputKind = (): string => KIND_OUTPUT;
+  const hasRules = spec.rules.length > 0;
+
+  const locationProperties = spec.locations.map((location) => {
+    const items = spec.items.filter((item) => item.location === location);
+    return {
+      name: location,
+      schema: {
+        type: "object" as const,
+        properties: items.map((item) => ({ name: item.name, schema: item.schema })),
+        required: items.filter((item) => item.required).map((item) => item.name),
+      },
+    };
+  });
+  types.record(["Input"], locationProperties, spec.locations, inputKind, true, {
+    name: "Input",
+    doc: "The input of the endpoint: each location with its items.",
+    classAnnotations: hasRules ? [{ text: "    @Rules", kind: "rule" }] : [],
+  });
+  const inputRecords = types.records.splice(0);
+
+  const output = (name: string, doc: string, schema: Schema): void => {
+    if (schema.type === "object") {
+      types.record([name], schema.properties, schema.required, outputKind, false, { name, doc });
+    } else {
+      types.record([name], [{ name: "value", schema }], ["value"], outputKind, false, { name, doc });
+    }
+  };
+  output("Accepted", `The response body of status ${spec.output.accepted.status} for an accepted input.`, spec.output.accepted.schema);
+  output("Rejected", `The response body of status ${spec.output.rejected.status} for a rejected input.`, spec.output.rejected.schema);
+  for (const rule of spec.rules) {
+    if (!rule.response) continue;
+    const stem = upperCamel(rule.id);
+    const name = types.reserve(`${/^[A-Za-z]/.test(stem) ? stem : `Rule${stem}`}Response`);
+    output(name, `The response body of status ${rule.response.status} for a violation of a rule.`, (rule.response as NonNullable<Rule["response"]>).schema);
+  }
+  const outputRecords = types.records.splice(0);
+
+  const uses = types.uses;
+  const inputSchemas = spec.items.map((item) => item.schema);
+  const needsInteger = inputSchemas.some((schema) => usesType(schema, "integer"));
+  const needsNumber = inputSchemas.some((schema) => usesType(schema, "number"));
+  const needsArray = inputSchemas.some((schema) => usesType(schema, "array"));
+  const customConstraint = uses.oneOf || uses.matches || uses.date || uses.uuid || uses.multiple || uses.decimalMultiple || hasRules;
+
+  const imports = new Set<string>(types.imports);
+  for (const name of ["jakarta.validation.Validation", "jakarta.validation.Validator", "tools.jackson.databind.JsonNode"]) imports.add(name);
+  imports.add("jakarta.validation.MessageInterpolator");
+  imports.add("java.util.Locale");
+  if (customConstraint) {
+    for (const name of ["Constraint", "ConstraintValidator", "ConstraintValidatorContext", "Payload"]) imports.add(`jakarta.validation.${name}`);
+    for (const name of ["Documented", "ElementType", "Retention", "RetentionPolicy", "Target"]) imports.add(`java.lang.annotation.${name}`);
+  }
+  if (needsInteger || uses.decimalMultiple) imports.add("java.math.BigDecimal");
+  if (needsInteger) imports.add("java.math.BigInteger");
+  if (uses.list) imports.add("java.util.List");
+  if (needsArray) imports.add("java.util.ArrayList");
+  if (uses.oneOf) imports.add("java.util.Set");
+  if (uses.matches || uses.date || uses.uuid) imports.add("java.util.regex.Pattern");
+  if (uses.date) imports.add("java.util.regex.Matcher");
+
+  const w = new CodeWriter();
+  w.line(header(spec));
+  w.line(`package ${PACKAGE};`);
+  w.line();
+  for (const name of [...imports].sort()) w.line(`import ${name};`);
+  w.line();
+  w.line(`/** The validator of the input of ${spec.endpoint} and the data types of its output. */`);
+  w.line(`public final class ${owner} {`);
+  w.line("    private static final Validator VALIDATOR =");
+  w.line("        Validation.byDefaultProvider()");
+  w.line("            .configure()");
+  w.line("            .messageInterpolator(new PlainMessages())");
+  w.line("            .buildValidatorFactory()");
+  w.line("            .getValidator();");
+  w.line();
+  w.line(`    private ${owner}() {}`);
+  w.line();
+  w.line("    /**");
+  w.line("     * Returns whether {@code input} meets every constraint and rule of the spec.");
+  w.line("     *");
+  w.line("     * @param input each location with its items, as JSON");
+  w.line("     */");
+  w.line("    public static boolean validate(JsonNode input) {");
+  w.line("        Input value;", "validate");
+  w.line("        try {", "validate");
+  w.line("            value = readInput(input);", "validate");
+  w.line("        } catch (Mismatch mismatch) {", "validate");
+  w.line("            return false;", "validate");
+  w.line("        }", "validate");
+  w.line("        return VALIDATOR.validate(value).isEmpty();", "validate");
+  w.line("    }");
+  const section = (lines: Line[] | string[], kind?: string): void => {
+    w.line();
+    for (const line of lines) {
+      if (typeof line === "string") w.line(line, kind);
+      else w.line(line.text, line.kind);
+    }
+  };
+  section(PLAIN_MESSAGES);
+  for (const record of inputRecords) section(record);
+  for (const reader of types.readers) section(reader);
+  section(READ_HELPERS, "type");
+  if (needsInteger) section(READ_INTEGER, "type");
+  if (needsNumber) section(READ_NUMBER, "type");
+  if (needsArray) section(READ_ARRAY, "type");
+  if (hasRules) section(rulesCheck(spec), "rule");
+  if (uses.oneOf) section(CONSTRAINTS.oneOf, "enum");
+  if (uses.matches) section(CONSTRAINTS.matches, "pattern");
+  if (uses.date) section(CONSTRAINTS.date, "format");
+  if (uses.date) section(CONSTRAINTS.dateFormat, "format");
+  if (uses.dateTime) section(CONSTRAINTS.dateTime, "format");
+  if (uses.uuid) section(CONSTRAINTS.uuid, "format");
+  if (uses.multiple) section(CONSTRAINTS.multiple, "multipleOf");
+  if (uses.decimalMultiple) section(CONSTRAINTS.decimalMultiple, "multipleOf");
+  for (const record of outputRecords) section(record);
+  w.line("}");
+  return w.file(`main/java/${PACKAGE_PATH}/${owner}.java`);
+}
+
+const long = (value: number): string => `${value}L`;
+
+function double(value: number): string {
+  const text = String(value);
+  return /^-?[0-9]+$/.test(text) ? `${text}.0` : text;
+}
+
+/** The expression of a `Gen` of the test class for `gen`. Lines after the first are indented from `indent`. */
+function generator(gen: Gen, indent: string): string {
+  switch (gen.g) {
+    case "int":
+      return gen.plus
+        ? `integers(${long(gen.min)}, ${long(gen.max)}, ${long(gen.times)}, ${long(gen.plus[0])}, ${long(gen.plus[1])})`
+        : `integers(${long(gen.min)}, ${long(gen.max)}, ${long(gen.times)})`;
+    case "double":
+      return `doubles(${gen.min === undefined ? "-Double.MAX_VALUE" : double(gen.min)}, ${gen.max === undefined ? "Double.MAX_VALUE" : double(gen.max)})`;
+    case "decimal":
+      return `decimals(${long(gen.min)}, ${long(gen.max)}, ${long(gen.mantissa)}, ${gen.scale}, ${gen.odd === true})`;
+    case "string":
+      return `strings(${int(gen.minLength)}, ${int(gen.maxLength ?? gen.minLength + 10)})`;
+    case "notIn":
+      return `notIn(${gen.members.map(quote).join(", ")})`;
+    case "const":
+      return `constant(${quote(JSON.stringify(gen.value))})`;
+    case "oneOf":
+      return `oneOf(${gen.values.map((value: Json) => quote(JSON.stringify(value))).join(", ")})`;
+    case "date":
+      return "dates()";
+    case "dateTime":
+      return "dateTimes()";
+    case "uuid":
+      return "uuids()";
+    case "bool":
+      return "booleans()";
+    case "array": {
+      const sizes = `${int(gen.minLength)}, ${int(gen.maxLength ?? gen.minLength + 5)}`;
+      const item = generator(gen.item, indent);
+      return gen.head ? `arrays(${generator(gen.head, indent)}, ${item}, ${sizes})` : `arrays(${item}, ${sizes})`;
+    }
+    case "object": {
+      if (gen.fields.length === 0) return "objects()";
+      const fields = gen.fields.map((field) => `${indent}    field(${quote(field.name)}, ${generator(field.gen, `${indent}    `)}, ${field.required})`);
+      return `objects(\n${fields.join(",\n")})`;
+    }
+  }
+}
+
+const TEST_HELPERS = [
+  "    @FunctionalInterface",
+  "    private interface Gen {",
+  "        JsonNode next(Random random);",
+  "    }",
+  "",
+  "    private record Field(String name, Gen gen, boolean required) {}",
+  "",
+  "    private static JsonNode json(String text) {",
+  "        return MAPPER.readTree(text);",
+  "    }",
+  "",
+  "    private static long between(Random random, long min, long max) {",
+  "        return min + random.nextLong(max - min + 1);",
+  "    }",
+  "",
+  "    private static Gen integers(long min, long max, long times) {",
+  "        return random -> NODES.numberNode(between(random, min, max) * times);",
+  "    }",
+  "",
+  "    private static Gen integers(long min, long max, long times, long plusMin, long plusMax) {",
+  "        return random -> NODES.numberNode(between(random, min, max) * times + between(random, plusMin, plusMax));",
+  "    }",
+  "",
+  "    private static Gen doubles(double min, double max) {",
+  "        return random -> {",
+  "            int edge = random.nextInt(8);",
+  "            if (edge == 0) {",
+  "                return NODES.numberNode(min);",
+  "            }",
+  "            if (edge == 1) {",
+  "                return NODES.numberNode(max);",
+  "            }",
+  "            double share = random.nextDouble();",
+  "            return NODES.numberNode(Math.min(max, Math.max(min, min * (1 - share) + max * share)));",
+  "        };",
+  "    }",
+  "",
+  "    private static Gen decimals(long min, long max, long mantissa, int scale, boolean odd) {",
+  "        return random -> {",
+  "            long k = between(random, min, max);",
+  "            BigInteger unscaled = BigInteger.valueOf(odd ? 2 * k + 1 : k).multiply(BigInteger.valueOf(mantissa));",
+  "            return NODES.numberNode(new BigDecimal(unscaled, scale).doubleValue());",
+  "        };",
+  "    }",
+  "",
+  "    private static String text(Random random, String alphabet, int min, int max) {",
+  "        int[] letters = alphabet.codePoints().toArray();",
+  "        StringBuilder builder = new StringBuilder();",
+  "        long length = between(random, min, max);",
+  "        for (long i = 0; i < length; i++) {",
+  "            builder.appendCodePoint(letters[random.nextInt(letters.length)]);",
+  "        }",
+  "        return builder.toString();",
+  "    }",
+  "",
+  "    private static Gen strings(int min, int max) {",
+  "        return random -> NODES.stringNode(text(random, LETTERS, min, max));",
+  "    }",
+  "",
+  "    private static Gen notIn(String... members) {",
+  "        List<String> known = List.of(members);",
+  "        return random -> {",
+  "            String candidate = text(random, LETTERS, 0, 10);",
+  "            while (known.contains(candidate)) {",
+  '                candidate += "_";',
+  "            }",
+  "            return NODES.stringNode(candidate);",
+  "        };",
+  "    }",
+  "",
+  "    private static Gen constant(String text) {",
+  "        JsonNode node = json(text);",
+  "        return random -> node;",
+  "    }",
+  "",
+  "    private static Gen oneOf(String... texts) {",
+  "        List<JsonNode> nodes = Stream.of(texts).map(text -> json(text)).toList();",
+  "        return random -> nodes.get(random.nextInt(nodes.size()));",
+  "    }",
+  "",
+  "    private static String date(Random random) {",
+  '        return String.format(Locale.ROOT, "%04d-%02d-%02d", random.nextInt(10000), 1 + random.nextInt(12), 1 + random.nextInt(28));',
+  "    }",
+  "",
+  "    private static Gen dates() {",
+  "        return random -> NODES.stringNode(date(random));",
+  "    }",
+  "",
+  "    private static Gen dateTimes() {",
+  "        return random -> {",
+  '            String time = String.format(Locale.ROOT, "T%02d:%02d:%02d", random.nextInt(24), random.nextInt(60), random.nextInt(60));',
+  '            String fraction = random.nextBoolean() ? "" : "." + text(random, "0123456789", 1, 9);',
+  "            String offset =",
+  "                random.nextBoolean()",
+  '                    ? "Z"',
+  '                    : String.format(Locale.ROOT, "%s%02d:%02d", random.nextBoolean() ? "+" : "-", random.nextInt(24), random.nextInt(60));',
+  "            return NODES.stringNode(date(random) + time + fraction + offset);",
+  "        };",
+  "    }",
+  "",
+  "    private static Gen uuids() {",
+  "        return random ->",
+  "            NODES.stringNode(",
+  "                Stream.of(8, 4, 4, 4, 12)",
+  '                    .map(length -> text(random, "0123456789abcdefABCDEF", length, length))',
+  '                    .collect(Collectors.joining("-")));',
+  "    }",
+  "",
+  "    private static Gen booleans() {",
+  "        return random -> NODES.booleanNode(random.nextBoolean());",
+  "    }",
+  "",
+  "    private static Gen arrays(Gen item, int min, int max) {",
+  "        return random -> {",
+  "            ArrayNode array = NODES.arrayNode();",
+  "            long size = between(random, min, max);",
+  "            for (long i = 0; i < size; i++) {",
+  "                array.add(item.next(random));",
+  "            }",
+  "            return array;",
+  "        };",
+  "    }",
+  "",
+  "    private static Gen arrays(Gen head, Gen item, int min, int max) {",
+  "        Gen rest = arrays(item, min, max);",
+  "        return random -> {",
+  "            ArrayNode array = NODES.arrayNode();",
+  "            array.add(head.next(random));",
+  "            array.addAll((ArrayNode) rest.next(random));",
+  "            return array;",
+  "        };",
+  "    }",
+  "",
+  "    private static Field field(String name, Gen gen, boolean required) {",
+  "        return new Field(name, gen, required);",
+  "    }",
+  "",
+  "    private static Gen objects(Field... fields) {",
+  "        return random -> {",
+  "            ObjectNode object = NODES.objectNode();",
+  "            for (Field field : fields) {",
+  "                if (field.required() || random.nextBoolean()) {",
+  "                    object.set(field.name(), field.gen().next(random));",
+  "                }",
+  "            }",
+  "            return object;",
+  "        };",
+  "    }",
+  "",
+  "    private static JsonNode withItem(JsonNode input, String location, String name, JsonNode value) {",
+  "        ObjectNode changed = (ObjectNode) input.deepCopy();",
+  "        ((ObjectNode) changed.get(location)).set(name, value);",
+  "        return changed;",
+  "    }",
+  "",
+  "    private static JsonNode withoutItem(JsonNode input, String location, String name) {",
+  "        ObjectNode changed = (ObjectNode) input.deepCopy();",
+  "        ((ObjectNode) changed.get(location)).remove(name);",
+  "        return changed;",
+  "    }",
+  "",
+  "    private static boolean isString(JsonNode node, String value) {",
+  "        return node != null && node.isString() && node.stringValue().equals(value);",
+  "    }",
+  "",
+  "    private static boolean isNumber(JsonNode node, double value) {",
+  "        return node != null && node.isNumber() && node.doubleValue() == value;",
+  "    }",
+  "",
+  "    private static boolean isBoolean(JsonNode node, boolean value) {",
+  "        return node != null && node.isBoolean() && node.booleanValue() == value;",
+  "    }",
+];
+
+function testFile(spec: Spec): GeneratedFile {
+  const plan = testPlan(spec);
+  const owner = `${className(spec.endpoint)}Validator`;
+  const testClass = `${owner}Test`;
+  const w = new CodeWriter();
+  const methodNames = new Names(["patterns", "decidesPattern", "check"]);
+  const locationOf = (name: string): string => spec.items.find((item) => item.name === name)?.location as string;
+  const node = (name: string): string => `input.get(${quote(locationOf(name))}).get(${quote(name)})`;
+
+  w.line(header(spec));
+  w.line(`package ${PACKAGE};`);
+  w.line();
+  for (const name of [
+    "static org.junit.jupiter.api.Assertions.assertEquals",
+    "static org.junit.jupiter.api.Assertions.fail",
+  ]) {
+    w.line(`import ${name};`);
+  }
+  w.line();
+  for (const name of [
+    "java.io.IOException",
+    "java.io.InputStream",
+    "java.math.BigDecimal",
+    "java.math.BigInteger",
+    "java.util.List",
+    "java.util.Locale",
+    "java.util.Map",
+    "java.util.Random",
+    "java.util.function.BiFunction",
+    "java.util.stream.Collectors",
+    "java.util.stream.Stream",
+    "org.junit.jupiter.api.DisplayName",
+    "org.junit.jupiter.api.Test",
+    "org.junit.jupiter.params.ParameterizedTest",
+    "org.junit.jupiter.params.provider.Arguments",
+    "org.junit.jupiter.params.provider.MethodSource",
+    "tools.jackson.databind.JsonNode",
+    "tools.jackson.databind.ObjectMapper",
+    "tools.jackson.databind.node.ArrayNode",
+    "tools.jackson.databind.node.JsonNodeFactory",
+    "tools.jackson.databind.node.ObjectNode",
+  ]) {
+    w.line(`import ${name};`);
+  }
+  w.line();
+  w.line(`/** Tests of {@link ${owner}}. */`);
+  w.line(`class ${testClass} {`);
+  w.line("    private static final long SEED = 0L;");
+  w.line("    private static final int RUNS = 100;");
+  w.line("    private static final int MAX_DISCARDED = 10_000;");
+  w.line("    private static final ObjectMapper MAPPER = new ObjectMapper();");
+  w.line("    private static final JsonNodeFactory NODES = JsonNodeFactory.instance;");
+  w.line(`    private static final String LETTERS = ${quote("abcXYZ019 _-éあ\u{1F600}")};`);
+  w.line();
+  w.line("    /** Valid values of each item. */");
+  if (plan.items.length === 0) {
+    w.line("    private static final Map<String, Gen> ITEMS = Map.of();");
+  } else {
+    w.line("    private static final Map<String, Gen> ITEMS =");
+    w.line("        Map.ofEntries(");
+    plan.items.forEach(({ item, gen }, index) => {
+      w.line(`            Map.entry(${quote(item.name)}, ${generator(gen, "            ")})${index === plan.items.length - 1 ? ");" : ","}`);
+    });
+  }
+  w.line();
+  w.line("    /** Inputs that meet the constraints of every item. */");
+  w.line(spec.locations.length === 0 ? "    private static final Gen VALID_INPUT = objects();" : "    private static final Gen VALID_INPUT =");
+  if (spec.locations.length > 0) w.line("        objects(");
+  spec.locations.forEach((location, index) => {
+    const own = spec.items.filter((item) => item.location === location);
+    const end = index === spec.locations.length - 1 ? ");" : ",";
+    if (own.length === 0) {
+      w.line(`            field(${quote(location)}, objects(), true)${end}`);
+      return;
+    }
+    w.line(`            field(`);
+    w.line(`                ${quote(location)},`);
+    w.line("                objects(");
+    own.forEach((item, position) => {
+      w.line(`                    field(${quote(item.name)}, ITEMS.get(${quote(item.name)}), ${item.required})${position === own.length - 1 ? ")," : ","}`);
+    });
+    w.line(`                true)${end}`);
+  });
+  w.line();
+  w.line("    private static boolean satisfiesRules(JsonNode input) {");
+  if (spec.rules.length === 0) {
+    w.line("        return true;");
+  } else {
+    spec.rules.forEach((rule, index) => {
+      const when = rule.when.map(({ item, value }) =>
+        typeof value === "string" ? `isString(${node(item)}, ${quote(value)})` : typeof value === "boolean" ? `isBoolean(${node(item)}, ${value})` : `isNumber(${node(item)}, ${double(value)})`,
+      );
+      const then = [...rule.require.map((name) => `${node(name)} != null`), ...rule.forbid.map((name) => `${node(name)} == null`)];
+      const clause = `(!(${when.join(" && ")}) || (${then.join(" && ")}))`;
+      const end = index === spec.rules.length - 1 ? ";" : "";
+      w.line(index === 0 ? `        return ${clause}${end}` : `            && ${clause}${end}`);
+    });
+  }
+  w.line("    }");
+  w.line();
+  w.line("    /**");
+  w.line("     * Generates valid inputs from the seed, changes each one, and fails when the validator");
+  w.line("     * returns another verdict than {@code expected} for a changed input.");
+  w.line("     */");
+  w.line("    private static void check(boolean expected, BiFunction<JsonNode, Random, JsonNode> change) {");
+  w.line("        Random random = new Random(SEED);");
+  w.line("        int discarded = 0;");
+  w.line("        int index = 1;");
+  w.line("        while (index <= RUNS) {");
+  w.line("            JsonNode input = VALID_INPUT.next(random);");
+  w.line("            if (!satisfiesRules(input)) {");
+  w.line("                discarded += 1;");
+  w.line("                if (discarded > MAX_DISCARDED) {");
+  w.line('                    fail("more than " + MAX_DISCARDED + " generated inputs break a rule (seed " + SEED + ")");');
+  w.line("                }");
+  w.line("                continue;");
+  w.line("            }");
+  w.line("            JsonNode changed = change.apply(input, random);");
+  w.line(`            if (${owner}.validate(changed) != expected) {`);
+  w.line('                fail("input " + index + " of seed " + SEED + " was " + (expected ? "rejected" : "accepted") + ": " + changed);');
+  w.line("            }");
+  w.line("            index += 1;");
+  w.line("        }");
+  w.line("    }");
+  w.line();
+  w.line("    static Stream<Arguments> patterns() throws IOException {");
+  w.line(`        try (InputStream stream = ${testClass}.class.getResourceAsStream(${quote(`/${PACKAGE_PATH}/${spec.endpoint}.patterns.json`)})) {`);
+  w.line("            return MAPPER.readTree(stream).values().stream()");
+  w.line('                .map(pattern -> Arguments.of(pattern.get("id").stringValue(), pattern.get("input"), pattern.get("expected").stringValue().equals("accept")))');
+  w.line("                .toList()");
+  w.line("                .stream();");
+  w.line("        }");
+  w.line("    }");
+  w.line();
+  w.line('    @ParameterizedTest(name = "{0}")');
+  w.line('    @MethodSource("patterns")');
+  w.line("    void decidesPattern(String id, JsonNode input, boolean accepted) {");
+  w.line(`        assertEquals(accepted, ${owner}.validate(input), id);`);
+  w.line("    }");
+  w.line();
+  w.line("    @Test");
+  w.line('    @DisplayName("accepts every input that meets all constraints")');
+  w.line("    void acceptsEveryInputThatMeetsAllConstraints() {");
+  w.line("        check(true, (input, random) -> input);");
+  w.line("    }");
+
+  for (const violation of plan.violations) {
+    const location = quote(violation.item.location);
+    const name = quote(violation.item.name);
+    w.line();
+    w.line("    @Test");
+    if (violation.keyword === "required") {
+      w.line(`    @DisplayName(${quote(`rejects an input without ${violation.node}`)})`);
+      w.line(`    void ${methodNames.take(`rejectsAnInputWithout${upperCamel(violation.node) || "Item"}`)}() {`);
+    } else {
+      w.line(`    @DisplayName(${quote(`rejects an input whose ${violation.node} violates ${violation.keyword}`)})`);
+      w.line(`    void ${methodNames.take(`rejectsAnInputWhose${upperCamel(violation.node) || "Item"}Violates${upperCamel(violation.keyword)}`)}() {`);
+    }
+    if (violation.gen === null) {
+      w.line(`        check(false, (input, random) -> withoutItem(input, ${location}, ${name}));`);
+    } else {
+      w.line(`        Gen invalid = ${generator(violation.gen, "        ")};`);
+      w.line(`        check(false, (input, random) -> withItem(input, ${location}, ${name}, invalid.next(random)));`);
+    }
+    w.line("    }");
+  }
+
+  for (const { rule, options } of plan.rules) {
+    w.line();
+    w.line("    @Test");
+    w.line(`    @DisplayName(${quote(`rejects an input that violates rule ${rule.id}`)})`);
+    w.line(`    void ${methodNames.take(`rejectsAnInputThatViolatesRule${upperCamel(rule.id) || "Rule"}`)}() {`);
+    w.line("        check(");
+    w.line("            false,");
+    w.line("            (input, random) -> {");
+    w.line("                JsonNode changed = input;");
+    for (const { item, value } of rule.when) {
+      w.line(`                changed = withItem(changed, ${quote(locationOf(item))}, ${quote(item)}, json(${quote(JSON.stringify(value))}));`);
+    }
+    w.line(`                int way = random.nextInt(${options.length});`);
+    options.forEach((option, index) => {
+      const location = quote(option.item.location);
+      const name = quote(option.item.name);
+      w.line(`                if (way == ${index}) {`);
+      w.line(
+        option.kind === "remove"
+          ? `                    changed = withoutItem(changed, ${location}, ${name});`
+          : `                    changed = withItem(changed, ${location}, ${name}, ITEMS.get(${name}).next(random));`,
+      );
+      w.line("                }");
+    });
+    w.line("                return changed;");
+    w.line("            });");
+    w.line("    }");
+  }
+  w.line();
+  w.block(TEST_HELPERS);
+  w.line("}");
+  const file = w.file(`test/java/${PACKAGE_PATH}/${testClass}.java`);
+  delete file.kinds;
+  return file;
+}
+
+export const javaEmitter: Emitter = {
+  stubs: (spec) => [validatorFile(spec)],
+  tests: (spec, patterns) => [testFile(spec), { path: `test/resources/${PACKAGE_PATH}/${spec.endpoint}.patterns.json`, content: patterns }],
+};

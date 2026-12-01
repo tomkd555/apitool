@@ -1,0 +1,51 @@
+endpoint: conformance.cases
+method: POST
+path: /conformance
+input:
+  body:
+    partial:
+      required: false
+      schema: { type: string, pattern: "abc" }
+      examples: { valid: "xabcy", invalid: "x" }
+    anchored:
+      required: false
+      schema: { type: string, pattern: "^abc$" }
+      examples: { valid: "abc", invalid: "ab" }
+    any_char:
+      required: false
+      schema: { type: string, pattern: "^.$" }
+      examples: { valid: "a", invalid: "ab" }
+    one_char:
+      required: false
+      schema: { type: string, maxLength: 1 }
+    whole:
+      required: false
+      schema: { type: integer }
+    tenth:
+      required: false
+      schema: { type: number, multipleOf: 0.1 }
+    day:
+      required: false
+      schema: { type: string, format: date }
+    moment:
+      required: false
+      schema: { type: string, format: date-time }
+    id:
+      required: false
+      schema: { type: string, format: uuid }
+    text:
+      required: false
+      schema: { type: string }
+    flag:
+      required: false
+      schema: { type: boolean }
+    plan:
+      required: false
+      schema: { type: string, enum: [free, pro, team] }
+output:
+  accepted:
+    status: 200
+    schema: { type: object }
+  rejected:
+    status: 422
+    schema: { type: object }

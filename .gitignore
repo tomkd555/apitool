@@ -1,0 +1,31 @@
+# ルート直下のファイルとフォルダーをすべて無視し、インストールに必要なものを下の行で許可する
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/package.json
+!/package-lock.json
+!/tsconfig.json
+!/src/
+
+# CI が実行するテストと、その実行に必要なファイル
+!/vitest.config.ts
+!/tests/
+!/scripts/
+!/.github/
+
+# テストの実行時にツールが作成するキャッシュ
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.hypothesis/
+
+# ログと、秘密情報を含むローカルの設定
+*.log
+.env
+.env.*
+
+# OS が作成するファイル
+.DS_Store
+Thumbs.db
+[Dd]esktop.ini
