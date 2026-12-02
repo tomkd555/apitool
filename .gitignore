@@ -9,6 +9,13 @@
 !/tsconfig.json
 !/src/
 
+# デスクトップアプリ（Electron）のソース、ビルド設定、CI が実行するテスト
+!/desktop/
+
+# デスクトップアプリの設計メモ
+/desktop/ui-brief.md
+/desktop/tokens.json
+
 # 利用者が読むドキュメント
 !/docs/
 

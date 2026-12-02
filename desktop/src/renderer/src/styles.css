@@ -1,0 +1,14 @@
+@import "../../../theme.css";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/* Scrollbars and the native parts of form controls follow the system theme, as the palette of theme.css does under .dark. */
+:root {
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+  }
+}

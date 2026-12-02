@@ -86,6 +86,10 @@ Claude Code and Codex can call the tools directly.
 claude mcp add apitool -- apitool mcp
 ```
 
+## Desktop application
+
+The `desktop` folder holds an Electron application that writes a spec file from a form and generates the same documents and code. See [desktop/README.md](desktop/README.md).
+
 ## Generated code and libraries
 
 | Language | Validation / type definitions | Test framework |
