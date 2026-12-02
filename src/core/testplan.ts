@@ -8,11 +8,11 @@ import { baseValue } from "./values.js";
  * language renders it with its own property-based testing tools.
  */
 export type Gen =
-  /** `k` × `times` + `r`, with integers `k` in [min, max] and `r` in `plus` (0 without it). */
+  /** `k` * `times` + `r`, with integers `k` in [min, max] and `r` in `plus` (0 without it). */
   | { g: "int"; min: number; max: number; times: number; plus?: [number, number] }
   /** A double in the range, bounds included. A missing bound is the largest finite magnitude. */
   | { g: "double"; min?: number; max?: number }
-  /** `k` × mantissa × 10^-scale, with integer `k` in [min, max]; with `odd`, 2`k`+1 takes the place of `k`. */
+  /** `k` * mantissa * 10^-scale, with integer `k` in [min, max]; with `odd`, 2`k`+1 takes the place of `k`. */
   | { g: "decimal"; min: number; max: number; mantissa: number; scale: number; odd?: boolean }
   /** Any text with a length in code points in the range. A missing maximum is the library default. */
   | { g: "string"; minLength: number; maxLength?: number }
@@ -194,7 +194,7 @@ function numericViolation(schema: NumericSchema, keyword: string): Gen | null {
   }
   const { min, max, mantissa, scale, limit } = decimalRange(schema);
   if (keyword === "multipleOf") {
-    // Half-way between two neighbouring multiples: (2k + 1) × mantissa × 5 × 10^-(scale + 1).
+    // Half-way between two neighbouring multiples: (2k + 1) * mantissa * 5 * 10^-(scale + 1).
     const half = mantissa * 5n;
     const oddLimit = (DECIMAL_LIMIT / half - 1n) / 2n;
     return decimalGen(clamp(min, -limit, limit), clamp(max, -limit, limit) - 1n, half, scale + 1, oddLimit, true);

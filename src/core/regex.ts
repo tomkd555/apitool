@@ -66,15 +66,15 @@ class Parser {
   parse(): RegexAlt {
     const alt = this.alt();
     if (this.pos < this.cps.length) {
-      throw this.error(`「${this.cps[this.pos]}」をリテラルとして使用する場合は、前に \\ を付けてください。`);
+      throw this.error(`Put \\ before "${this.cps[this.pos]}" to use it as a literal.`);
     }
     if (size(alt) > MAX_SIZE) {
       this.pos = 0;
-      throw this.error(`繰り返しを展開した長さが ${MAX_SIZE} を超えています。繰り返しの回数を減らしてください。`);
+      throw this.error(`The pattern with its repetitions written out is longer than ${MAX_SIZE}. Reduce the repetition counts.`);
     }
     if (depth(alt) > MAX_DEPTH) {
       this.pos = 0;
-      throw this.error("グループと繰り返しの入れ子が深すぎます。入れ子を減らしてください。");
+      throw this.error("Groups and repetitions are nested too deep. Reduce the nesting.");
     }
     return alt;
   }
@@ -116,11 +116,11 @@ class Parser {
     }
     if (node.t === "start" || node.t === "end") {
       this.pos = atomStart;
-      throw this.error("^ と $ には繰り返しを指定できません。");
+      throw this.error("^ and $ cannot take a repetition.");
     }
     const next = this.peek();
     if (next === "*" || next === "+" || next === "?" || next === "{") {
-      throw this.error("繰り返しの後に、別の繰り返しは記述できません。");
+      throw this.error("A repetition cannot follow another repetition.");
     }
     return { t: "repeat", node, min: bounds[0], max: bounds[1] };
   }
@@ -145,12 +145,12 @@ class Parser {
     const rest = this.cps.slice(this.pos).join("");
     const match = /^\{(\d+)(?:(,)(\d*))?\}/.exec(rest);
     if (!match) {
-      throw this.error("繰り返しは {n}、{n,}、{n,m} のいずれかの形式で記述してください。");
+      throw this.error("Write a repetition as {n}, {n,} or {n,m}.");
     }
     const min = Number(match[1]);
     const max = match[2] === undefined ? min : match[3] === "" ? null : Number(match[3]);
     if (max !== null && max < min) {
-      throw this.error("繰り返しの上限には、下限以上の値を記述してください。");
+      throw this.error("Write a repetition maximum that is at least the minimum.");
     }
     this.pos += match[0].length;
     return [min, max];
@@ -162,7 +162,7 @@ class Parser {
       this.pos += 1;
       const alt = this.alt();
       if (this.peek() !== ")") {
-        throw this.error("( に対応する ) を記述してください。");
+        throw this.error("Write the ) that closes (.");
       }
       this.pos += 1;
       return { t: "group", alt };
@@ -186,10 +186,10 @@ class Parser {
       return { t: "char", cp: this.escape(false) };
     }
     if (c === "*" || c === "+" || c === "?" || c === "{") {
-      throw this.error("繰り返しの前に、繰り返す対象を記述してください。");
+      throw this.error("Write the element to repeat before a repetition.");
     }
     if (ESCAPABLE.has(c)) {
-      throw this.error(`「${c}」をリテラルとして使用する場合は、前に \\ を付けてください。`);
+      throw this.error(`Put \\ before "${c}" to use it as a literal.`);
     }
     this.pos += 1;
     return { t: "char", cp: c.codePointAt(0) as number };
@@ -200,8 +200,8 @@ class Parser {
     if (next === undefined || !(ESCAPABLE.has(next) || (inClass && next === "-"))) {
       throw this.error(
         inClass
-          ? "\\ の後には、\\ ^ $ . * + ? ( ) [ ] { } | - のいずれかを記述してください。"
-          : "\\ の後には、\\ ^ $ . * + ? ( ) [ ] { } | のいずれかを記述してください。",
+          ? "Write one of \\ ^ $ . * + ? ( ) [ ] { } | - after \\."
+          : "Write one of \\ ^ $ . * + ? ( ) [ ] { } | after \\.",
       );
     }
     this.pos += 2;
@@ -211,13 +211,13 @@ class Parser {
   private classChar(): number {
     const c = this.peek();
     if (c === undefined) {
-      throw this.error("[ に対応する ] を記述してください。");
+      throw this.error("Write the ] that closes [.");
     }
     if (c === "\\") {
       return this.escape(true);
     }
     if (c === "-" || ESCAPABLE.has(c)) {
-      throw this.error(`文字クラスの中で「${c}」をリテラルとして使用する場合は、前に \\ を付けてください。`);
+      throw this.error(`Put \\ before "${c}" to use it as a literal inside a character class.`);
     }
     this.pos += 1;
     return c.codePointAt(0) as number;
@@ -237,17 +237,17 @@ class Parser {
       if (this.peek() === "-") {
         this.pos += 1;
         if (this.peek() === "]") {
-          throw this.error("文字クラスの中で「-」をリテラルとして使用する場合は、前に \\ を付けてください。");
+          throw this.error('Put \\ before "-" to use it as a literal inside a character class.');
         }
         to = this.classChar();
         if (to < from) {
-          throw this.error("文字の範囲は、コードポイントの小さい文字から記述してください。");
+          throw this.error("Write a character range from the lower code point to the higher one.");
         }
       }
       ranges.push([from, to]);
     }
     if (ranges.length === 0) {
-      throw this.error("文字クラスには、文字を1つ以上記述してください。");
+      throw this.error("Write one or more characters in a character class.");
     }
     this.pos += 1;
     return { t: "class", negated, ranges };

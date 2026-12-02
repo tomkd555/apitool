@@ -34,39 +34,39 @@ export const OPERATIONS = {
   register_endpoint: {
     args: ["spec"],
     writes: true,
-    summary: "仕様の形式を検査し、パターン表を作成したうえで、仕様ファイルとして保存します。",
+    summary: "check the format of a spec, build its pattern table and save it as a spec file",
   },
-  list_endpoints: { args: ["offset", "limit"], writes: false, summary: "登録済みのエンドポイントの一覧を返します。" },
-  get_endpoint: { args: ["endpoint"], writes: false, summary: "指定したエンドポイントの仕様を返します。" },
-  export_openapi: { args: ["out"], writes: true, summary: "openapi.yaml と api-spec.md を出力します。" },
+  list_endpoints: { args: ["offset", "limit"], writes: false, summary: "return the list of registered endpoints" },
+  get_endpoint: { args: ["endpoint"], writes: false, summary: "return the spec of an endpoint" },
+  export_openapi: { args: ["out"], writes: true, summary: "write openapi.yaml and api-spec.md" },
   generate_matrix: {
     args: ["endpoint", "offset", "limit"],
     writes: false,
-    summary: "パターン表、テストパターンの件数、出力前の確認の結果を返します。",
+    summary: "return the pattern table, the number of test patterns and the result of the coverage check",
   },
   generate_stubs: {
     args: ["endpoint", "lang", "out"],
     writes: true,
-    summary: "バリデーションコードと Output のデータ型の定義を出力します。",
+    summary: "write the validation code and the Output type definitions",
   },
-  generate_tests: { args: ["endpoint", "lang", "out"], writes: true, summary: "テストコードとテストパターンのファイルを出力します。" },
+  generate_tests: { args: ["endpoint", "lang", "out"], writes: true, summary: "write the test code and the test pattern file" },
   verify: {
     args: ["endpoint", "lang", "out"],
     writes: false,
-    summary: "登録されている仕様から生成したファイルを、出力済みのファイルと比較します。",
+    summary: "compare the files generated from the registered spec with the files already written",
   },
 } as const satisfies Record<string, OperationInfo>;
 
 export type OperationName = keyof typeof OPERATIONS;
 
 export const ARG_HELP: Record<ArgName, string> = {
-  spec_dir: "仕様ファイルのディレクトリです（既定値: specs）。",
-  spec: "仕様ファイルの内容です。YAML の文字列で指定します。",
-  endpoint: "エンドポイントの識別子です。",
-  lang: "typescript、python、java のいずれかです。",
-  out: "生成物を出力するディレクトリです。",
-  offset: "一覧の先頭から読み飛ばす件数です（既定値: 0）。",
-  limit: "返す件数の上限です（既定値: 100）。",
+  spec_dir: "directory of the spec files (default: specs)",
+  spec: "content of the spec file, as a YAML string",
+  endpoint: "identifier of the endpoint",
+  lang: "one of typescript, python and java",
+  out: "directory to write the generated files to",
+  offset: "number of entries to skip from the start of the list (default: 0)",
+  limit: "maximum number of entries to return (default: 100)",
 };
 
 interface Args {
@@ -90,13 +90,13 @@ function readArgs(name: OperationName, raw: Record<string, unknown>): Args {
     errors.push({ code: "argument", message });
   };
   for (const key of Object.keys(raw)) {
-    if (raw[key] !== undefined && !allowed.includes(key as ArgName)) bad(`「${key}」は、${name} では使用できない引数です。`);
+    if (raw[key] !== undefined && !allowed.includes(key as ArgName)) bad(`${name} does not take the argument "${key}".`);
   }
   const text = (key: "spec_dir" | "spec" | "endpoint" | "out", fallback?: string): string => {
     const value = raw[key] ?? fallback;
     if (!allowed.includes(key)) return "";
     if (typeof value !== "string" || value === "") {
-      bad(`引数「${key}」を、1文字以上の文字列で指定してください。`);
+      bad(`Specify the argument "${key}" as a string of at least one character.`);
       return "";
     }
     return value;
@@ -105,7 +105,7 @@ function readArgs(name: OperationName, raw: Record<string, unknown>): Args {
     const value = raw[key] ?? fallback;
     if (!allowed.includes(key)) return fallback;
     if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-      bad(`引数「${key}」には、0 以上の整数を指定してください。`);
+      bad(`Specify the argument "${key}" as an integer of 0 or more.`);
       return fallback;
     }
     return value;
@@ -120,10 +120,10 @@ function readArgs(name: OperationName, raw: Record<string, unknown>): Args {
     limit: count("limit", 100),
   };
   if (allowed.includes("endpoint") && args.endpoint !== "" && !ENDPOINT_ID.test(args.endpoint)) {
-    bad(`引数「endpoint」には、エンドポイントの識別子を指定してください: ${args.endpoint}`);
+    bad(`Specify an endpoint identifier for the argument "endpoint": ${args.endpoint}`);
   }
   if (allowed.includes("lang")) {
-    if (!LANGS.includes(raw.lang as Lang)) bad(`引数「lang」には、${LANGS.join("、")} のいずれかを指定してください。`);
+    if (!LANGS.includes(raw.lang as Lang)) bad(`Specify one of ${LANGS.join(", ")} for the argument "lang".`);
     else args.lang = raw.lang as Lang;
   }
   if (errors.length > 0) throw new ApitoolError(errors);
@@ -140,11 +140,11 @@ function loadSpec(specDir: string, endpoint: string): Spec {
   try {
     text = readFileSync(path, "utf8");
   } catch {
-    fail("not_found", `エンドポイント「${endpoint}」の仕様ファイルがありません: ${path}`);
+    fail("not_found", `The spec file of the endpoint "${endpoint}" does not exist: ${path}`);
   }
   const spec = parseSpec(text);
   if (spec.endpoint !== endpoint) {
-    fail("spec_format", `「endpoint」には、仕様ファイルの名前と同じ識別子を記述してください: ${path}`, "endpoint");
+    fail("spec_format", `Write the same identifier in "endpoint" as the name of the spec file: ${path}`, "endpoint");
   }
   return spec;
 }
@@ -170,19 +170,19 @@ function writeFiles(out: string, files: GeneratedFile[]): string[] {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, file.content);
     } catch (e) {
-      fail("argument", `ファイルを書き込めませんでした: ${path}（${(e as NodeJS.ErrnoException).code ?? String(e)}）`);
+      fail("argument", `Could not write the file: ${path} (${(e as NodeJS.ErrnoException).code ?? String(e)})`);
     }
     return path;
   });
 }
 
 function describeMissing(missing: Missing): string {
-  if (missing.type === "row") return `行「${missing.row}」のテストパターンがありません。`;
+  if (missing.type === "row") return `The row "${missing.row}" has no test pattern.`;
   if (missing.type === "accept") {
-    return `テストパターン ${missing.id} は accept を期待していますが、入力が仕様に違反しています: ${(missing.reasons ?? []).join("、")}`;
+    return `The test pattern ${missing.id} expects accept, but its input violates the spec: ${(missing.reasons ?? []).join(", ")}`;
   }
-  const values = (missing.combination ?? []).map((entry) => (entry.specified ? `${entry.item} = ${JSON.stringify(entry.value)}` : `${entry.item} の指定なし`));
-  return `値の組を含む accept のテストパターンがありません: ${values.join("、")}`;
+  const values = (missing.combination ?? []).map((entry) => (entry.specified ? `${entry.item} = ${JSON.stringify(entry.value)}` : `${entry.item} not specified`));
+  return `No accept test pattern holds this combination of values: ${values.join(", ")}`;
 }
 
 async function prepare(spec: Spec): Promise<{ rows: Row[]; patterns: string; total: number; check: Check }> {
@@ -230,7 +230,7 @@ export async function runOperation(name: OperationName, raw: Record<string, unkn
       try {
         return { spec: readFileSync(path, "utf8") };
       } catch {
-        fail("not_found", `エンドポイント「${args.endpoint}」の仕様ファイルがありません: ${path}`);
+        fail("not_found", `The spec file of the endpoint "${args.endpoint}" does not exist: ${path}`);
       }
     }
     case "export_openapi": {

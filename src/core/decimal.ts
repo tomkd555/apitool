@@ -1,4 +1,4 @@
-/** An exact decimal number: `m` × 10^-`s`, with `s` ≥ 0 and no trailing zero in `m` while `s` > 0. */
+/** An exact decimal number: `m` * 10^-`s`, with `s` >= 0 and no trailing zero in `m` while `s` > 0. */
 export interface Dec {
   m: bigint;
   s: number;

@@ -377,7 +377,7 @@ export function buildMatrix(spec: Spec): Row[] {
       const violated = rules.filter((rule) => !ruleSatisfied(rule, draft.state));
       errors.push({
         code: "rule_conflict",
-        message: `行「${draft.row}」で、条件の規則をすべて満たす入力を作れません。調整前の入力が違反する条件: ${violated.map((rule) => rule.id).join("、")}`,
+        message: `No input for the row "${draft.row}" meets every rule. Rules the input breaks before adjustment: ${violated.map((rule) => rule.id).join(", ")}`,
         location: `rules[${spec.rules.indexOf(violated[0] as Rule)}]`,
       });
       return;
