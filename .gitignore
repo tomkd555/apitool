@@ -2,11 +2,15 @@
 /*
 !/.gitignore
 !/README.md
+!/README.ja.md
 !/LICENSE
 !/package.json
 !/package-lock.json
 !/tsconfig.json
 !/src/
+
+# 利用者が読むドキュメント
+!/docs/
 
 # CI が実行するテストと、その実行に必要なファイル
 !/vitest.config.ts
