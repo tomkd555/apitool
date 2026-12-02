@@ -60,10 +60,10 @@ describe("openapiDocument", () => {
   });
 
   it.each([
-    { name: "the base row in the description", expected: '| P1 | `base` | `{"body":{"age":18,"plan":"free"}}` | 受理 | 201 |' },
+    { name: "the base row in the description", expected: '| P1 | `base` | `{"body":{"age":18,"plan":"free"}}` | Accepted | 201 |' },
     {
       name: "a rule row in the description",
-      expected: '| P36 | `rule:company-for-team:violated:company` | `{"body":{"age":18,"plan":"team"}}` | 拒否（`rule:company-for-team`） | 422 |',
+      expected: '| P36 | `rule:company-for-team:violated:company` | `{"body":{"age":18,"plan":"team"}}` | Rejected (`rule:company-for-team`) | 422 |',
     },
   ])("returns $name", ({ expected }) => {
     const document = parse(docs.openapiDocument(endpoints));
@@ -75,10 +75,10 @@ describe("openapiDocument", () => {
 describe("markdownDocument", () => {
   it.each([
     { name: "a heading per endpoint", expected: "## orders.update" },
-    { name: "an item with its values and whether it is required", expected: "| `age` | body | 必須 | integer | 18 以上、120 以下 |" },
-    { name: "a property as an item of its own", expected: "| `address.city` | body | 必須 | string | 長さ 1 以上 |" },
-    { name: "a rule with its condition and items", expected: '| `coupon-not-for-free` | `plan` が `"free"` |  | `coupon` | 422 |' },
-    { name: "a row of the pattern table", expected: '| P2 | `missing:age` | `{"body":{"plan":"free"}}` | 拒否（`required:age`） | 422 |' },
+    { name: "an item with its values and whether it is required", expected: "| `age` | body | required | integer | at least 18, at most 120 |" },
+    { name: "a property as an item of its own", expected: "| `address.city` | body | required | string | length at least 1 |" },
+    { name: "a rule with its condition and items", expected: '| `coupon-not-for-free` | `plan` is `"free"` |  | `coupon` | 422 |' },
+    { name: "a row of the pattern table", expected: '| P2 | `missing:age` | `{"body":{"plan":"free"}}` | Rejected (`required:age`) | 422 |' },
   ])("returns $name", ({ expected }) => {
     expect(docs.markdownDocument(endpoints)).toContain(expected);
   });

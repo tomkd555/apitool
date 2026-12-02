@@ -127,7 +127,7 @@ class Loader {
 
   /** Reports each string of the file with a surrogate outside a pair: Pydantic cannot take such text. */
   private surrogates(value: unknown, path: Path): void {
-    const message = "対になっていないサロゲートを含む文字列は使用できません。";
+    const message = "A string with a surrogate outside a pair cannot be used.";
     if (typeof value === "string" && !isWellFormed(value)) {
       this.error(path, message);
     } else if (Array.isArray(value)) {
@@ -142,12 +142,12 @@ class Loader {
 
   private map(value: unknown, path: Path, allowed?: readonly string[]): YamlMap | undefined {
     if (!isMapValue(value)) {
-      this.error(path, "キーと値の組で記述してください。");
+      this.error(path, "Write a mapping of keys and values here.");
       return undefined;
     }
     if (allowed) {
       for (const [key] of entries(value)) {
-        if (!allowed.includes(key)) this.error([...path, key], `「${key}」は、ここでは使用できないキーです。`);
+        if (!allowed.includes(key)) this.error([...path, key], `The key "${key}" cannot be used here.`);
       }
     }
     return value;
@@ -157,7 +157,7 @@ class Loader {
     const value = lookup(map, key);
     if (value === undefined) return undefined;
     if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
-      this.error([...path, key], `「${key}」には、${min} 以上 ${max} 以下の整数を記述してください。`);
+      this.error([...path, key], `Write an integer from ${min} to ${max} for "${key}".`);
       return undefined;
     }
     return value;
@@ -165,9 +165,9 @@ class Loader {
 
   private name(name: string, path: Path, input: boolean): void {
     if (input && (name === "" || NAME_FORBIDDEN.test(name))) {
-      this.error(path, "項目名とプロパティ名には、「.」「[」「]」「:」を除く1文字以上の文字列を記述してください。");
+      this.error(path, 'Write an item name or a property name as a string of at least one character without ".", "[", "]" and ":".');
     } else if (INHERITED_NAMES.has(name)) {
-      this.error(path, `「${name}」は、JavaScript のオブジェクトが初めから持つ名前のため、項目名とプロパティ名に使用できません。`);
+      this.error(path, `"${name}" cannot be an item name or a property name, because every JavaScript object inherits that name.`);
     }
   }
 
@@ -182,34 +182,34 @@ class Loader {
       const text = this.source([...path, key]);
       const exact = text !== undefined && DECIMAL.test(text) ? written(text) : undefined;
       if (typeof value !== "number" || !Number.isFinite(value)) {
-        this.error([...path, key], `「${key}」には数値を記述してください。`);
+        this.error([...path, key], `Write a number for "${key}".`);
       } else if (type === "integer" && (!Number.isInteger(value) || Math.abs(value) > MAX_SAFE || exact === undefined || decCmp(exact, decOf(value)) !== 0)) {
-        this.error([...path, key], `integer の「${key}」には、絶対値が ${MAX_SAFE} 以下の整数を、10進数で記述してください。`);
+        this.error([...path, key], `Write "${key}" of an integer as a decimal integer with an absolute value of at most ${MAX_SAFE}.`);
       } else if (type === "number" && (exact === undefined || decCmp(exact, decOf(value)) !== 0 || decSignificantDigits(exact) > 15)) {
-        this.error([...path, key], `number の「${key}」には、有効数字15桁以下の10進数を記述してください。`);
+        this.error([...path, key], `Write "${key}" of a number as a decimal with at most 15 significant digits.`);
       } else {
         schema[key] = value;
       }
     }
     if (schema.minimum !== undefined && schema.exclusiveMinimum !== undefined) {
-      this.error([...path, "exclusiveMinimum"], "下限は、minimum と exclusiveMinimum のどちらか一方で記述してください。");
+      this.error([...path, "exclusiveMinimum"], "Write the lower bound with either minimum or exclusiveMinimum.");
     }
     if (schema.maximum !== undefined && schema.exclusiveMaximum !== undefined) {
-      this.error([...path, "exclusiveMaximum"], "上限は、maximum と exclusiveMaximum のどちらか一方で記述してください。");
+      this.error([...path, "exclusiveMaximum"], "Write the upper bound with either maximum or exclusiveMaximum.");
     }
     const multipleOf = schema.multipleOf;
     if (multipleOf !== undefined) {
       if (multipleOf <= 0) {
-        this.error([...path, "multipleOf"], "「multipleOf」には正の値を記述してください。");
+        this.error([...path, "multipleOf"], 'Write a positive value for "multipleOf".');
         delete schema.multipleOf;
       } else if (type === "number" && decOf(multipleOf).s > 6) {
-        this.error([...path, "multipleOf"], "number の「multipleOf」には、小数点以下6桁までの10進数を記述してください。");
+        this.error([...path, "multipleOf"], 'Write "multipleOf" of a number as a decimal with at most 6 decimal places.');
         delete schema.multipleOf;
       } else {
         for (const key of ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] as const) {
           const bound = schema[key];
           if (bound !== undefined && !decIsMultiple(decOf(bound), decOf(multipleOf))) {
-            this.error([...path, key], `「${key}」には、multipleOf の倍数を記述してください。`);
+            this.error([...path, key], `Write a multiple of multipleOf for "${key}".`);
           }
         }
       }
@@ -217,9 +217,9 @@ class Loader {
     const lower = schema.minimum ?? schema.exclusiveMinimum;
     const upper = schema.maximum ?? schema.exclusiveMaximum;
     if (lower !== undefined && upper !== undefined && lower > upper) {
-      this.error(path, "上限には、下限以上の値を記述してください。");
+      this.error(path, "Write an upper bound that is at least the lower bound.");
     } else if (ctx.input && this.errors.length === before && !hasValidBase(schema)) {
-      this.error(path, "下限と上限の間に、制約を満たす値がありません。");
+      this.error(path, "No value between the lower and the upper bound meets the constraints.");
     }
     return schema;
   }
@@ -230,14 +230,14 @@ class Loader {
     const valid = lookup(map, "valid");
     const invalid = lookup(map, "invalid");
     if (typeof valid !== "string") {
-      this.error([...source.path, "valid"], "「valid」には、pattern に一致する文字列を記述してください。");
+      this.error([...source.path, "valid"], 'Write a string that matches the pattern for "valid".');
     } else if (pattern && !pattern.test(valid)) {
-      this.error([...source.path, "valid"], `「valid」の値が pattern に一致しません: ${JSON.stringify(valid)}`);
+      this.error([...source.path, "valid"], `The value of "valid" does not match the pattern: ${JSON.stringify(valid)}`);
     }
     if (typeof invalid !== "string") {
-      this.error([...source.path, "invalid"], "「invalid」には、pattern に一致しない文字列を記述してください。");
+      this.error([...source.path, "invalid"], 'Write a string that does not match the pattern for "invalid".');
     } else if (pattern?.test(invalid)) {
-      this.error([...source.path, "invalid"], `「invalid」の値が pattern に一致します: ${JSON.stringify(invalid)}`);
+      this.error([...source.path, "invalid"], `The value of "invalid" matches the pattern: ${JSON.stringify(invalid)}`);
     }
     if (typeof valid === "string" && typeof invalid === "string") {
       schema.examples = { valid, invalid };
@@ -251,7 +251,7 @@ class Loader {
     if (minLength !== undefined) schema.minLength = minLength;
     if (maxLength !== undefined) schema.maxLength = maxLength;
     if (minLength !== undefined && maxLength !== undefined && minLength > maxLength) {
-      this.error([...path, "maxLength"], "「maxLength」には、minLength 以上の値を記述してください。");
+      this.error([...path, "maxLength"], 'Write a value of at least minLength for "maxLength".');
     }
 
     const members = lookup(map, "enum");
@@ -262,7 +262,7 @@ class Loader {
         members.some((member) => typeof member !== "string") ||
         new Set(members).size !== members.length
       ) {
-        this.error([...path, "enum"], "「enum」には、重複のない文字列を1つ以上、配列で記述してください。");
+        this.error([...path, "enum"], 'Write "enum" as a list of one or more distinct strings.');
       } else {
         schema.enum = members as string[];
       }
@@ -272,15 +272,15 @@ class Loader {
     const pattern = lookup(map, "pattern");
     if (pattern !== undefined) {
       if (typeof pattern !== "string") {
-        this.error([...path, "pattern"], "「pattern」には文字列を記述してください。");
+        this.error([...path, "pattern"], 'Write a string for "pattern".');
       } else {
         try {
           parsePattern(pattern);
           compiled = compilePattern(pattern);
           schema.pattern = pattern;
         } catch (e) {
-          const detail = e instanceof PatternSyntaxError ? `${e.index + 1} 文字目: ${e.message}` : String(e);
-          this.error([...path, "pattern"], `「pattern」に使用できない記述があります。${detail}`);
+          const detail = e instanceof PatternSyntaxError ? `At character ${e.index + 1}: ${e.message}` : String(e);
+          this.error([...path, "pattern"], `"pattern" uses syntax outside the supported subset. ${detail}`);
         }
       }
     }
@@ -288,7 +288,7 @@ class Loader {
     const format = lookup(map, "format");
     if (format !== undefined) {
       if (!FORMATS.includes(format as never)) {
-        this.error([...path, "format"], "「format」には date、date-time、uuid のいずれかを記述してください。");
+        this.error([...path, "format"], 'Write one of date, date-time and uuid for "format".');
       } else {
         schema.format = format as StringSchema["format"];
       }
@@ -301,20 +301,20 @@ class Loader {
       format !== undefined,
     ].filter(Boolean).length;
     if (kinds > 1) {
-      this.error(path, "長さの制約、enum、pattern、format は、1つの項目にいずれか1種類を記述してください。");
+      this.error(path, "Write one kind of constraint for a string: a length, enum, pattern or format.");
     }
 
     if (ctx.input) {
       const source = ctx.itemExamples ?? { value: lookup(map, "examples"), path: [...path, "examples"] };
       if (pattern !== undefined && source.value === undefined) {
-        this.error(source.path, "pattern を記述した項目には、「examples」に valid と invalid を記述してください。");
+        this.error(source.path, 'Write valid and invalid in "examples" for an item that has a pattern.');
       } else if (pattern === undefined && source.value !== undefined) {
-        this.error(source.path, "「examples」は、pattern を記述した項目に記述してください。");
+        this.error(source.path, 'Write "examples" for an item that has a pattern.');
       } else if (source.value !== undefined) {
         this.examples(schema, source, compiled);
       }
       if (minLength === undefined && maxLength === 0) {
-        this.error([...path, "maxLength"], "「maxLength」が 0 の場合は、「minLength」に 0 を記述してください。");
+        this.error([...path, "maxLength"], 'Write 0 for "minLength" when "maxLength" is 0.');
       }
     }
     return schema;
@@ -324,14 +324,14 @@ class Loader {
     const minItems = this.integer(map, "minItems", path, 0, MAX_SAFE);
     const maxItems = this.integer(map, "maxItems", path, 0, MAX_SAFE);
     if (minItems !== undefined && maxItems !== undefined && minItems > maxItems) {
-      this.error([...path, "maxItems"], "「maxItems」には、minItems 以上の値を記述してください。");
+      this.error([...path, "maxItems"], 'Write a value of at least minItems for "maxItems".');
     }
     if (ctx.input && maxItems === 0) {
-      this.error([...path, "maxItems"], "「maxItems」には、1 以上の値を記述してください。");
+      this.error([...path, "maxItems"], 'Write a value of at least 1 for "maxItems".');
     }
     const rawItems = lookup(map, "items");
     if (rawItems === undefined) {
-      this.error(path, "array には「items」を記述してください。");
+      this.error(path, 'Write "items" for an array.');
       return undefined;
     }
     const items = this.schema(rawItems, [...path, "items"], { input: ctx.input });
@@ -359,13 +359,13 @@ class Loader {
     const required = lookup(map, "required");
     if (required !== undefined) {
       if (!Array.isArray(required) || required.some((name) => typeof name !== "string")) {
-        this.error([...path, "required"], "「required」には、プロパティ名を配列で記述してください。");
+        this.error([...path, "required"], 'Write "required" as a list of property names.');
       } else {
         (required as string[]).forEach((name, index) => {
           if (complete && !schema.properties.some((property) => property.name === name)) {
-            this.error([...path, "required", index], `「required」の「${name}」が properties にありません。`);
+            this.error([...path, "required", index], `"${name}" in "required" is missing from properties.`);
           } else if (schema.required.includes(name)) {
-            this.error([...path, "required", index], `「required」に「${name}」が重複しています。`);
+            this.error([...path, "required", index], `"${name}" appears more than once in "required".`);
           } else {
             schema.required.push(name);
           }
@@ -379,14 +379,14 @@ class Loader {
   schema(raw: unknown, path: Path, ctx: SchemaContext): Schema | undefined {
     const before = this.errors.length;
     if (!isMapValue(raw)) {
-      this.error(path, "スキーマは、キーと値の組で記述してください。");
+      this.error(path, "Write a schema as a mapping of keys and values.");
       return undefined;
     }
     const type = lookup(raw, "type");
     if (!TYPES.includes(type as never)) {
       this.error(
         [...path, "type"],
-        "「type」には string、integer、number、boolean、array、object のいずれかを記述してください。",
+        'Write one of string, integer, number, boolean, array and object for "type".',
       );
       return undefined;
     }
@@ -396,7 +396,7 @@ class Loader {
     this.map(raw, path, allowed);
 
     if (typeName !== "string" && ctx.itemExamples?.value !== undefined) {
-      this.error(ctx.itemExamples.path, "「examples」は、pattern を記述した項目に記述してください。");
+      this.error(ctx.itemExamples.path, 'Write "examples" for an item that has a pattern.');
     }
 
     let schema: Schema | undefined;
@@ -412,9 +412,9 @@ class Loader {
     const map = this.map(raw, path, ["status", "schema"]);
     if (!map) return undefined;
     const status = this.integer(map, "status", path, 100, 599);
-    if (lookup(map, "status") === undefined) this.error(path, "「status」を記述してください。");
+    if (lookup(map, "status") === undefined) this.error(path, 'Write "status".');
     let schema: Schema | undefined;
-    if (lookup(map, "schema") === undefined) this.error(path, "「schema」を記述してください。");
+    if (lookup(map, "schema") === undefined) this.error(path, 'Write "schema".');
     else schema = this.schema(lookup(map, "schema"), [...path, "schema"], { input: false });
     return status !== undefined && schema ? { status, schema } : undefined;
   }
@@ -433,21 +433,21 @@ class Loader {
       for (const [name, rawItem] of entries(itemMap)) {
         const path: Path = ["input", location, name];
         this.name(name, path, true);
-        if (seen.has(name)) this.error(path, `項目名「${name}」が重複しています。項目名は、仕様ファイルの中で重複させないでください。`);
+        if (seen.has(name)) this.error(path, `The item name "${name}" appears more than once. Keep each item name unique in the spec file.`);
         seen.add(name);
         const itemDef = this.map(rawItem, path, ["required", "schema", "examples"]);
         if (!itemDef) continue;
         const required = lookup(itemDef, "required");
         if (typeof required !== "boolean") {
-          this.error([...path, "required"], "「required」には true または false を記述してください。");
+          this.error([...path, "required"], 'Write true or false for "required".');
         } else if (location === "path" && !required) {
-          this.error([...path, "required"], "path の項目の「required」には true を記述してください。");
+          this.error([...path, "required"], 'Write true for "required" of an item under path.');
         }
         if (location === "path" && pathTemplate !== undefined && !pathTemplate.includes(`{${name}}`)) {
-          this.error(path, `path の項目「${name}」が、「path」の {${name}} にありません。`);
+          this.error(path, `The item "${name}" under path has no {${name}} in "path".`);
         }
         if (lookup(itemDef, "schema") === undefined) {
-          this.error(path, "「schema」を記述してください。");
+          this.error(path, 'Write "schema".');
           continue;
         }
         const schema = this.schema(lookup(itemDef, "schema"), [...path, "schema"], {
@@ -462,7 +462,7 @@ class Loader {
     if (pathTemplate !== undefined && this.errors.length === 0) {
       for (const match of pathTemplate.matchAll(/\{([^{}]*)\}/g)) {
         if (!items.some((item) => item.location === "path" && item.name === match[1])) {
-          this.error(["path"], `「path」の {${match[1]}} に対応する項目が、input.path にありません。`);
+          this.error(["path"], `{${match[1]}} in "path" has no item under input.path.`);
         }
       }
     }
@@ -473,7 +473,7 @@ class Loader {
     const raw = lookup(root, "rules");
     if (raw === undefined) return [];
     if (!Array.isArray(raw)) {
-      this.error(["rules"], "「rules」には、条件を配列で記述してください。");
+      this.error(["rules"], 'Write "rules" as a list of rules.');
       return [];
     }
     const rules: Rule[] = [];
@@ -485,16 +485,16 @@ class Loader {
       const before = this.errors.length;
       const id = lookup(map, "id");
       if (typeof id !== "string" || id === "" || id.includes(":")) {
-        this.error([...path, "id"], "「id」には、「:」を含まない1文字以上の文字列を記述してください。");
+        this.error([...path, "id"], 'Write "id" as a string of at least one character without ":".');
       } else if (ids.has(id)) {
-        this.error([...path, "id"], `条件の id「${id}」が重複しています。`);
+        this.error([...path, "id"], `The rule id "${id}" appears more than once.`);
       } else {
         ids.add(id);
       }
 
       const used = new Set<string>();
       const use = (name: string, at: Path): void => {
-        if (used.has(name)) this.error(at, `1つの条件の中に、項目「${name}」を2か所以上記述しています。`);
+        if (used.has(name)) this.error(at, `The item "${name}" appears more than once in one rule.`);
         used.add(name);
       };
 
@@ -502,20 +502,20 @@ class Loader {
       const rawWhen = lookup(map, "when");
       const whenMap = isMapValue(rawWhen) ? rawWhen : undefined;
       if (!whenMap || whenMap.size === 0) {
-        this.error([...path, "when"], "「when」には、項目名と値の組を1つ以上記述してください。");
+        this.error([...path, "when"], 'Write one or more pairs of an item name and a value in "when".');
       }
       for (const [name, value] of whenMap ? entries(whenMap) : []) {
         const at: Path = [...path, "when", name];
         const item = items.find((candidate) => candidate.name === name);
         if (!item) {
-          this.error(at, `「when」の「${name}」が、場所の直下の項目にありません。`);
+          this.error(at, `"${name}" in "when" matches no item directly under a location.`);
         } else if (item.schema.type === "array" || item.schema.type === "object") {
-          this.error(at, "「when」には、string、integer、number、boolean の項目を記述してください。");
+          this.error(at, 'Write an item of type string, integer, number or boolean in "when".');
         } else if (
           (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") ||
           findViolation(item.schema, value) !== null
         ) {
-          this.error(at, `「when」の値には、項目「${name}」の有効な値を記述してください。`);
+          this.error(at, `Write a valid value of the item "${name}" in "when".`);
         } else {
           use(name, at);
           when.push({ item: name, value: value as Scalar });
@@ -526,7 +526,7 @@ class Loader {
         const rawList = lookup(map, key);
         if (rawList === undefined) return [];
         if (!Array.isArray(rawList) || rawList.some((name) => typeof name !== "string")) {
-          this.error([...path, key], `「${key}」には、項目名を配列で記述してください。`);
+          this.error([...path, key], `Write "${key}" as a list of item names.`);
           return [];
         }
         const names: string[] = [];
@@ -534,9 +534,9 @@ class Loader {
           const at: Path = [...path, key, position];
           const item = items.find((candidate) => candidate.name === name);
           if (!item) {
-            this.error(at, `「${key}」の「${name}」が、場所の直下の項目にありません。`);
+            this.error(at, `"${name}" in "${key}" matches no item directly under a location.`);
           } else if (item.required) {
-            this.error(at, `「${key}」には任意項目を記述してください。「${name}」は必須項目です。`);
+            this.error(at, `Write optional items in "${key}". "${name}" is a required item.`);
           } else {
             use(name, at);
             names.push(name);
@@ -548,7 +548,7 @@ class Loader {
       const require = list("require");
       const forbid = list("forbid");
       if (require.length === 0 && forbid.length === 0 && this.errors.length === beforeLists) {
-        this.error(path, "条件には、「require」または「forbid」に、項目を1つ以上記述してください。");
+        this.error(path, 'Write one or more items in "require" or "forbid" of a rule.');
       }
 
       const rawResponse = lookup(map, "response");
@@ -573,21 +573,21 @@ class Loader {
     if (typeof endpoint !== "string" || !ENDPOINT_ID.test(endpoint)) {
       this.error(
         ["endpoint"],
-        "「endpoint」には、英小文字で始まり、英小文字、数字、「.」で構成する識別子を記述してください。「.」は連続させず、末尾には記述しないでください。",
+        'Write "endpoint" as an identifier that starts with a lower-case letter and holds lower-case letters, digits and ".". Keep each "." single and away from the end.',
       );
     }
     const method = lookup(root, "method");
     if (!METHODS.includes(method as never)) {
-      this.error(["method"], `「method」には ${METHODS.join("、")} のいずれかを記述してください。`);
+      this.error(["method"], `Write one of ${METHODS.join(", ")} for "method".`);
     }
     const path = lookup(root, "path");
     if (typeof path !== "string" || !path.startsWith("/")) {
-      this.error(["path"], "「path」には、「/」で始まるパスを記述してください。");
+      this.error(["path"], 'Write a path that starts with "/" for "path".');
     }
     const rawCombination = lookup(root, "combination");
     const combination = rawCombination === undefined ? 2 : rawCombination;
     if (combination !== 2 && combination !== 3) {
-      this.error(["combination"], "「combination」には 2 または 3 を記述してください。");
+      this.error(["combination"], 'Write 2 or 3 for "combination".');
     }
 
     const { locations, items } = this.items(root, typeof path === "string" ? path : undefined);
@@ -597,13 +597,13 @@ class Loader {
     let rejected: OutputDef | undefined;
     const rawOutput = lookup(root, "output");
     if (rawOutput === undefined) {
-      this.error([], "「output」を記述してください。");
+      this.error([], 'Write "output".');
     } else {
       const output = this.map(rawOutput, ["output"], ["accepted", "rejected"]);
       for (const key of output ? (["accepted", "rejected"] as const) : []) {
         const raw = lookup(output as YamlMap, key);
         if (raw === undefined) {
-          this.error(["output"], `「output」には「${key}」を記述してください。`);
+          this.error(["output"], `Write "${key}" in "output".`);
         } else if (key === "accepted") {
           accepted = this.outputDef(raw, ["output", key]);
         } else {
@@ -633,7 +633,7 @@ export function parseSpec(text: string): Spec {
   if (doc.errors.length > 0) {
     throw new ApitoolError(
       doc.errors.map((e) => {
-        const item: ErrorItem = { code: "spec_format", message: `YAML として読み込めません。${e.message}`, location: "" };
+        const item: ErrorItem = { code: "spec_format", message: `Could not read the file as YAML. ${e.message}`, location: "" };
         const line = e.linePos?.[0].line;
         if (line !== undefined) item.line = line;
         return item;

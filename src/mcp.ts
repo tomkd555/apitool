@@ -114,7 +114,7 @@ export function createServer(): Server {
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const name = request.params.name;
     if (!Object.hasOwn(OPERATIONS, name)) {
-      return errorResult([{ code: "argument", message: `「${name}」というツールはありません。` }]);
+      return errorResult([{ code: "argument", message: `There is no tool named "${name}".` }]);
     }
     try {
       const output = await runOperation(name as OperationName, request.params.arguments ?? {});

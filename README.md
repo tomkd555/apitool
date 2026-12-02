@@ -6,18 +6,20 @@
 [![Python](https://img.shields.io/badge/Python-3.10+-blue.svg)](https://www.python.org/)
 [![Java](https://img.shields.io/badge/Java-21+-orange.svg)](https://www.oracle.com/java/)
 
-API の入出力仕様（YAML）から、仕様書・バリデーションコード・テストコードを決定論的に自動生成する CLI / MCP サーバーツールです。
+[English](README.md) | [日本語](README.ja.md)
 
-## 特長
+apitool is a CLI and MCP server that deterministically generates API documents, validation code and test code from an API's input and output spec written in YAML.
 
-* **一元管理**: 単一の YAML 仕様から仕様書、型定義、テストコードを一括生成
-* **マルチ言語対応**: TypeScript、Python、Java をサポート
-* **網羅的なテスト**: PICT（組合せテストツール）を利用した全パターン網羅テストの自動生成
-* **MCP 対応**: Claude Code や Codex から利用可能
+## Features
 
-## インストール
+* One YAML spec produces the API documents, the type definitions and the test code.
+* The generated code targets TypeScript, Python and Java.
+* The tool generates exhaustive pattern tests with PICT, a combinatorial testing tool.
+* Claude Code and Codex can use the tool through MCP.
 
-> **動作要件**: Node.js 26.14 以上
+## Installation
+
+> **Requirement**: Node.js 26.14 or later
 
 ```bash
 git clone <repository-url>
@@ -27,9 +29,9 @@ npm run build
 npm link
 ```
 
-## クイックスタート
+## Quick start
 
-### 1. 仕様ファイルの作成 (`specs/users.create.yaml`)
+### 1. Write a spec file (`specs/users.create.yaml`)
 
 ```yaml
 endpoint: users.create
@@ -51,48 +53,56 @@ output:
       type: object
       required: [id]
       properties: { id: { type: string, format: uuid } }
+  rejected:
+    status: 422
+    schema:
+      type: object
+      required: [errors]
+      properties: { errors: { type: array, items: { type: string } } }
 ```
 
-### 2. コマンド実行
+[Spec file format](docs/spec-format.md) defines every key of the spec file.
+
+### 2. Run the commands
 
 ```bash
-# 仕様の登録
+# Register the spec
 apitool register-endpoint --file specs/users.create.yaml
 
-# 仕様書（OpenAPI / Markdown）の出力
+# Export the API documents (OpenAPI / Markdown)
 apitool export-openapi --out ./docs
 
-# コードおよびテストの生成 (TypeScript / Python / Java)
+# Generate the code and the tests (TypeScript / Python / Java)
 apitool generate-stubs --endpoint users.create --lang typescript --out ./generated
 apitool generate-tests --endpoint users.create --lang typescript --out ./generated
 ```
 
-## MCP サーバーとしての利用
+## Use as an MCP server
 
-Claude Code や Codex から直接ツールを利用できます。
+Claude Code and Codex can call the tools directly.
 
 ```bash
-# Claude Code への登録
+# Register with Claude Code
 claude mcp add apitool -- apitool mcp
 ```
 
-## 生成物と対応ライブラリ
+## Generated code and libraries
 
-| 言語 | バリデーション / 型定義 | テストフレームワーク | 
-| ----- | ----- | ----- | 
-| **TypeScript** | Zod 4.6+ | Vitest / fast-check | 
-| **Python** | Pydantic 2 | pytest / Hypothesis | 
-| **Java** (21+) | Jakarta Validation / Jackson 3 | JUnit 6 | 
+| Language | Validation / type definitions | Test framework |
+| ----- | ----- | ----- |
+| **TypeScript** | Zod 4.6+ | Vitest / fast-check |
+| **Python** | Pydantic 2 | pytest / Hypothesis |
+| **Java** (21+) | Jakarta Validation / Jackson 3 | JUnit 6 |
 
-## 開発
+## Development
 
 ```bash
-npm test              # テスト実行
-npm run agreement     # 3言語の判定一致検証
+npm test              # run the tests
+npm run agreement     # check that the three languages give the same verdicts
 ```
 
-> **開発に必要な環境**: Node.js 26.14+, Python (uv), JDK 21+, Maven
+> **Development requirements**: Node.js 26.14+, Python (uv), JDK 21+, Maven
 
-## ライセンス
+## License
 
 [MIT License](LICENSE)

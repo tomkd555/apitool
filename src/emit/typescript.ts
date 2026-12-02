@@ -189,7 +189,7 @@ function usesPlainString(schema: Schema): boolean {
 }
 
 const MULTIPLE_HELPER = [
-  "/** Whether `value`, written as its shortest decimal, is a multiple of mantissa × 10^-scale. */",
+  "/** Whether `value`, written as its shortest decimal, is a multiple of mantissa * 10^-scale. */",
   "function isMultipleOf(value: number, mantissa: bigint, scale: number): boolean {",
   "  const match = /^(-?)([0-9]+)(?:\\.([0-9]+))?(?:e([+-][0-9]+))?$/.exec(String(value));",
   "  if (match === null) {",

@@ -125,22 +125,22 @@ for (const lang of langs) {
 // machine keeps its section.
 const percent = ({ mutants, detected }) => (mutants === 0 ? "-" : `${((detected / mutants) * 100).toFixed(1)} %`);
 const lines = [
-  "# ミューテーションテストのレポート",
+  "# Mutation test report",
   "",
-  "生成したバリデーションコードを書き換え、生成したテストが書き換えを検出した割合を、制約の種類ごとに示す。",
-  "書き換えの件数が 0 の制約は、ツールが書き換えを作らない記述（Java のアノテーションなど）で判定している。",
-  "Output のデータ型の定義は、テストの対象に含めないため、集計から除いている。",
+  "For each kind of constraint, the tables give the share of mutations of the generated validation code that the generated tests detected.",
+  "A kind with 0 mutations is decided by code that the tool leaves unmutated, such as a Java annotation.",
+  "The Output type definitions are outside the tests, so the counts leave them out.",
   "",
 ];
 for (const lang of Object.keys(EMITTERS)) {
   if (!existsSync(`build/mutation/${lang}.json`)) continue;
   const counts = JSON.parse(readFileSync(`build/mutation/${lang}.json`, "utf8"));
   const total = Object.values(counts).reduce((sum, entry) => ({ mutants: sum.mutants + entry.mutants, detected: sum.detected + entry.detected }), { mutants: 0, detected: 0 });
-  lines.push(`## ${lang}（${TOOLS[lang]}）`, "", "| 制約の種類 | 書き換えの件数 | 検出した件数 | 検出した割合 |", "|---|---|---|---|");
+  lines.push(`## ${lang} (${TOOLS[lang]})`, "", "| Kind of constraint | Mutations | Detected | Share detected |", "|---|---|---|---|");
   for (const kind of KINDS) {
     lines.push(`| ${kind} | ${counts[kind].mutants} | ${counts[kind].detected} | ${percent(counts[kind])} |`);
   }
-  lines.push(`| 合計 | ${total.mutants} | ${total.detected} | ${percent(total)} |`, "");
+  lines.push(`| Total | ${total.mutants} | ${total.detected} | ${percent(total)} |`, "");
 }
 writeFileSync("build/mutation/report.md", lines.join("\n"));
 console.log(lines.join("\n"));

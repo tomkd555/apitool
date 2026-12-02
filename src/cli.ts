@@ -8,28 +8,28 @@ const dashed = (name: string): string => name.replaceAll("_", "-");
 
 function help(): string {
   const lines = [
-    "使い方: apitool <操作> [--<引数> <値>]...",
+    "usage: apitool <operation> [--<argument> <value>]...",
     "",
-    "API の Input と Output の仕様から、仕様書、バリデーションコード、テストコードを生成します。",
-    "結果は、JSON として標準出力に出力します。",
+    "Generate API documents, validation code and test code from the input and output spec of an API.",
+    "The result is printed to standard output as JSON.",
     "",
-    "例:",
+    "examples:",
     "  apitool register-endpoint --file users.create.yaml",
     "  apitool generate-tests --endpoint users.create --lang typescript --out ./generated",
     "",
-    "操作:",
+    "operations:",
   ];
   for (const [name, info] of Object.entries(OPERATIONS)) {
     const args = info.args.map((arg) => (name === "register_endpoint" && arg === "spec" ? "--file" : `--${dashed(arg)}`));
     lines.push(`  ${dashed(name)} ${args.join(" ")}`, `      ${info.summary}`);
   }
-  lines.push("  mcp", "      MCP サーバーを、標準入出力で起動します。", "", "引数:");
-  lines.push("  --file PATH", "      仕様を記述した YAML ファイルのパスです。register-endpoint で指定します。");
+  lines.push("  mcp", "      start the MCP server on standard input and output", "", "arguments:");
+  lines.push("  --file PATH", "      path of the YAML file that holds the spec, for register-endpoint");
   for (const [name, text] of Object.entries(ARG_HELP)) {
     if (name === "spec") continue;
     lines.push(`  --${dashed(name)} ${name === "offset" || name === "limit" ? "N" : name === "lang" ? "LANG" : name === "endpoint" ? "ID" : "PATH"}`, `      ${text}`);
   }
-  lines.push("  -h, --help", "      このヘルプを表示して終了します。");
+  lines.push("  -h, --help", "      show this help and exit");
   return `${lines.join("\n")}\n`;
 }
 
@@ -47,7 +47,7 @@ function operationArgs(name: OperationName, argv: string[]): Record<string, unkn
   try {
     values = parseArgs({ args: argv, options, strict: true, allowPositionals: false }).values;
   } catch (e) {
-    throw argumentError(`${dashed(name)} の引数を読み取れません。${(e as Error).message}`);
+    throw argumentError(`Could not read the arguments of ${dashed(name)}. ${(e as Error).message}`);
   }
   const args: Record<string, unknown> = {};
   for (const arg of names) {
@@ -61,11 +61,11 @@ function operationArgs(name: OperationName, argv: string[]): Record<string, unkn
   }
   if (name === "register_endpoint") {
     const file = values.file;
-    if (typeof file !== "string") throw argumentError("register-endpoint には、--file で YAML ファイルのパスを指定してください。");
+    if (typeof file !== "string") throw argumentError("Specify the path of the YAML file with --file for register-endpoint.");
     try {
       args.spec = readFileSync(file, "utf8");
     } catch {
-      throw argumentError(`--file のファイルを読み込めませんでした: ${file}`);
+      throw argumentError(`Could not read the file given with --file: ${file}`);
     }
   }
   return args;
@@ -84,7 +84,7 @@ async function main(argv: string[]): Promise<number> {
   }
   const name = command.replaceAll("-", "_");
   if (!Object.hasOwn(OPERATIONS, name)) {
-    throw argumentError(`「${command}」という操作はありません。apitool --help で操作の一覧を表示できます。`);
+    throw argumentError(`There is no operation named "${command}". Run "apitool --help" to list the operations.`);
   }
   const result = await runOperation(name as OperationName, operationArgs(name as OperationName, rest));
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);

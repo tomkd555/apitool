@@ -41,7 +41,7 @@ export function jsonSchema(schema: Schema): JsonObject {
 }
 
 function code(raw: string): string {
-  if (raw === "") return "（空の文字列）";
+  if (raw === "") return "(empty string)";
   // A table cell holds one line, and the fence outgrows the longest run of backticks inside.
   const text = raw.replaceAll("\r", "\\r").replaceAll("\n", "\\n");
   const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
@@ -56,12 +56,12 @@ function table(headers: string[], rows: string[][]): string[] {
 
 export function patternTable(rows: Row[]): string[] {
   return table(
-    ["行", "行の種類と対象", "入力", "結果", "レスポンス"],
+    ["Row", "Row kind and target", "Input", "Result", "Response"],
     rows.map((row) => [
       `P${row.no}`,
       code(row.row),
       code(JSON.stringify(row.input)),
-      row.expected === "accept" ? "受理" : `拒否（${code(row.reason as string)}）`,
+      row.expected === "accept" ? "Accepted" : `Rejected (${code(row.reason as string)})`,
       String(row.status),
     ]),
   );
@@ -81,16 +81,16 @@ function responses(spec: Spec): JsonObject {
     if (!entry.schemas.some((known) => JSON.stringify(known) === JSON.stringify(schema))) entry.schemas.push(schema);
     byStatus.set(def.status, entry);
   };
-  add(spec.output.accepted, "受理した場合のレスポンス");
-  add(spec.output.rejected, "拒否した場合のレスポンス");
+  add(spec.output.accepted, "Response for an accepted input");
+  add(spec.output.rejected, "Response for a rejected input");
   for (const rule of spec.rules) {
-    if (rule.response) add(rule.response, `条件 ${rule.id} に違反した場合のレスポンス`);
+    if (rule.response) add(rule.response, `Response for an input that breaks the rule ${rule.id}`);
   }
   const out: JsonObject = {};
   for (const status of [...byStatus.keys()].sort((a, b) => a - b)) {
     const entry = byStatus.get(status) as ResponseEntry;
     out[String(status)] = {
-      description: entry.descriptions.join("、"),
+      description: entry.descriptions.join(", "),
       content: {
         "application/json": { schema: entry.schemas.length === 1 ? (entry.schemas[0] as JsonObject) : { oneOf: entry.schemas } },
       },
@@ -102,7 +102,7 @@ function responses(spec: Spec): JsonObject {
 function operation({ spec, rows }: Endpoint): JsonObject {
   const out: JsonObject = {
     operationId: spec.endpoint,
-    description: ["パターン表", "", ...patternTable(rows)].join("\n"),
+    description: ["Pattern table", "", ...patternTable(rows)].join("\n"),
   };
   const parameters: Json[] = [];
   for (const item of spec.items) {
@@ -145,11 +145,11 @@ export function openapiDocument(endpoints: Endpoint[]): string {
     const pathItem = (paths[spec.path] ??= {});
     if (Object.hasOwn(pathItem, method)) {
       const other = (pathItem[method] as JsonObject).operationId;
-      fail("spec_format", `${spec.endpoint} と ${String(other)} の method と path が同じです。OpenAPI の文書には、どちらか一方を出力できます。`, "path");
+      fail("spec_format", `${spec.endpoint} and ${String(other)} have the same method and path. An OpenAPI document can hold one of them.`, "path");
     }
     pathItem[method] = operation(endpoint);
   }
-  return stringify({ openapi: "3.1.0", info: { title: "API 仕様書", version: "1.0.0" }, paths }, { lineWidth: 0 });
+  return stringify({ openapi: "3.1.0", info: { title: "API specification", version: "1.0.0" }, paths }, { lineWidth: 0 });
 }
 
 function constraints(schema: Schema): string {
@@ -157,34 +157,34 @@ function constraints(schema: Schema): string {
   switch (schema.type) {
     case "integer":
     case "number":
-      if (schema.minimum !== undefined) parts.push(`${schema.minimum} 以上`);
-      if (schema.exclusiveMinimum !== undefined) parts.push(`${schema.exclusiveMinimum} より大きい`);
-      if (schema.maximum !== undefined) parts.push(`${schema.maximum} 以下`);
-      if (schema.exclusiveMaximum !== undefined) parts.push(`${schema.exclusiveMaximum} 未満`);
-      if (schema.multipleOf !== undefined) parts.push(`${schema.multipleOf} の倍数`);
+      if (schema.minimum !== undefined) parts.push(`at least ${schema.minimum}`);
+      if (schema.exclusiveMinimum !== undefined) parts.push(`greater than ${schema.exclusiveMinimum}`);
+      if (schema.maximum !== undefined) parts.push(`at most ${schema.maximum}`);
+      if (schema.exclusiveMaximum !== undefined) parts.push(`less than ${schema.exclusiveMaximum}`);
+      if (schema.multipleOf !== undefined) parts.push(`a multiple of ${schema.multipleOf}`);
       break;
     case "string":
-      if (schema.minLength !== undefined) parts.push(`長さ ${schema.minLength} 以上`);
-      if (schema.maxLength !== undefined) parts.push(`長さ ${schema.maxLength} 以下`);
-      if (schema.enum !== undefined) parts.push(`${schema.enum.map((member) => code(JSON.stringify(member))).join("、")} のいずれか`);
+      if (schema.minLength !== undefined) parts.push(`length at least ${schema.minLength}`);
+      if (schema.maxLength !== undefined) parts.push(`length at most ${schema.maxLength}`);
+      if (schema.enum !== undefined) parts.push(`one of ${schema.enum.map((member) => code(JSON.stringify(member))).join(", ")}`);
       if (schema.pattern !== undefined) parts.push(`pattern ${code(schema.pattern)}`);
       if (schema.format !== undefined) parts.push(`format ${code(schema.format)}`);
       break;
     case "array":
-      if (schema.minItems !== undefined) parts.push(`要素数 ${schema.minItems} 以上`);
-      if (schema.maxItems !== undefined) parts.push(`要素数 ${schema.maxItems} 以下`);
+      if (schema.minItems !== undefined) parts.push(`at least ${schema.minItems} items`);
+      if (schema.maxItems !== undefined) parts.push(`at most ${schema.maxItems} items`);
       break;
     default:
       break;
   }
-  return parts.join("、");
+  return parts.join(", ");
 }
 
 function itemRows(spec: Spec): string[][] {
   const rows: string[][] = [];
   for (const item of spec.items) {
     const walk = (node: ItemNode): void => {
-      const required = node.required === null ? "" : node.required ? "必須" : "任意";
+      const required = node.required === null ? "" : node.required ? "required" : "optional";
       rows.push([code(node.name), item.location, required, node.schema.type, constraints(node.schema)]);
       node.children.forEach(walk);
     };
@@ -196,32 +196,32 @@ function itemRows(spec: Spec): string[][] {
 function ruleRows(spec: Spec): string[][] {
   return spec.rules.map((rule) => [
     code(rule.id),
-    rule.when.map(({ item, value }) => `${code(item)} が ${code(JSON.stringify(value))}`).join("、"),
-    rule.require.map((name) => code(name)).join("、"),
-    rule.forbid.map((name) => code(name)).join("、"),
+    rule.when.map(({ item, value }) => `${code(item)} is ${code(JSON.stringify(value))}`).join(", "),
+    rule.require.map((name) => code(name)).join(", "),
+    rule.forbid.map((name) => code(name)).join(", "),
     String(rule.response?.status ?? spec.output.rejected.status),
   ]);
 }
 
 function outputSection(title: string, def: OutputDef): string[] {
-  return [`${title}（ステータスコード ${def.status}）`, "", "```json", JSON.stringify(jsonSchema(def.schema), null, 2), "```", ""];
+  return [`${title} (status code ${def.status})`, "", "```json", JSON.stringify(jsonSchema(def.schema), null, 2), "```", ""];
 }
 
 export function markdownDocument(endpoints: Endpoint[]): string {
-  const lines: string[] = ["# API 仕様書", ""];
+  const lines: string[] = ["# API specification", ""];
   for (const { spec, rows } of endpoints) {
     lines.push(`## ${spec.endpoint}`, "", code(`${spec.method} ${spec.path}`), "");
-    lines.push("### 項目", "");
-    lines.push(...table(["項目", "場所", "必須と任意", "データ型", "取りうる値"], itemRows(spec)), "");
-    lines.push("### 条件", "");
-    lines.push(...table(["id", "成立する場合", "必須になる項目", "指定できない項目", "違反した場合のステータスコード"], ruleRows(spec)), "");
+    lines.push("### Items", "");
+    lines.push(...table(["Item", "Location", "Required", "Type", "Values"], itemRows(spec)), "");
+    lines.push("### Rules", "");
+    lines.push(...table(["id", "When", "Required items", "Forbidden items", "Status code on violation"], ruleRows(spec)), "");
     lines.push("### Output", "");
-    lines.push(...outputSection("受理した場合のレスポンス", spec.output.accepted));
-    lines.push(...outputSection("拒否した場合のレスポンス", spec.output.rejected));
+    lines.push(...outputSection("Response for an accepted input", spec.output.accepted));
+    lines.push(...outputSection("Response for a rejected input", spec.output.rejected));
     for (const rule of spec.rules) {
-      if (rule.response) lines.push(...outputSection(`条件 ${code(rule.id)} に違反した場合のレスポンス`, rule.response));
+      if (rule.response) lines.push(...outputSection(`Response for an input that breaks the rule ${code(rule.id)}`, rule.response));
     }
-    lines.push("### パターン表", "");
+    lines.push("### Pattern table", "");
     lines.push(...patternTable(rows), "");
   }
   return `${lines.join("\n").trimEnd()}\n`;
