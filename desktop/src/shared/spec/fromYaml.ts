@@ -1,0 +1,395 @@
+import { CST, type Document, isAlias, isMap, isScalar, isSeq, Lexer, LineCounter, parseDocument, type Scalar } from 'yaml'
+import {
+  emptyResponse,
+  emptySchema,
+  FORMATS,
+  LOCATIONS,
+  METHODS,
+  TYPES,
+  type ExamplesDraft,
+  type ItemDraft,
+  type LocationDraft,
+  type PropertyDraft,
+  type ResponseDraft,
+  type RuleDraft,
+  type SchemaDraft,
+  type SpecDraft,
+  type TypeName,
+  type WhenDraft
+} from './draft'
+import { NUMBER_TEXT } from './toYaml'
+
+export interface Problem {
+  location: string
+  line?: number
+  message: string
+}
+
+export type FromYamlResult =
+  | { ok: true; draft: SpecDraft; comments: boolean }
+  | { ok: false; problems: Problem[] }
+
+const BAD_VALUE = 'The form cannot show this value.'
+const unknownKey = (key: string): string => `The form has no field for the key "${key}".`
+const duplicateKey = (key: string): string => `The key "${key}" is written twice.`
+const yamlError = (detail: string): string => `Could not read the file as YAML. ${detail}`
+
+const KEYWORDS: Record<TypeName, readonly string[]> = {
+  string: ['minLength', 'maxLength', 'enum', 'pattern', 'format'],
+  integer: ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'],
+  number: ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'],
+  boolean: [],
+  array: ['items', 'minItems', 'maxItems'],
+  object: ['properties', 'required']
+}
+
+const MAX_DEPTH = 100
+const MAX_ALIASES = 100
+
+class AliasLimitError extends Error {}
+
+/** The source text of a number scalar when it is a decimal number, else the decimal form of its value. */
+function numberText(scalar: Scalar): string {
+  const source = typeof scalar.source === 'string' ? scalar.source : ''
+  return NUMBER_TEXT.test(source) ? source : String(scalar.value)
+}
+
+function join(location: string, segment: string | number): string {
+  if (typeof segment === 'number') return `${location}[${segment}]`
+  return location === '' ? segment : `${location}.${segment}`
+}
+
+interface Named {
+  name: string
+  value: unknown
+}
+
+class Reader {
+  readonly problems: Problem[] = []
+  private aliases = 0
+
+  constructor(
+    private readonly doc: Document.Parsed,
+    private readonly lines: LineCounter,
+    private readonly source: string
+  ) {}
+
+  private problem(location: string, message: string, node?: unknown): void {
+    const range = (node as { range?: [number, number, number] | null } | null | undefined)?.range
+    const entry: Problem = { location, message }
+    if (range) entry.line = this.lines.linePos(range[0]).line
+    this.problems.push(entry)
+  }
+
+  private bad(location: string, node: unknown): void {
+    this.problem(location, BAD_VALUE, node)
+  }
+
+  private res(node: unknown): unknown {
+    let current = node
+    for (let i = 0; i < MAX_DEPTH && isAlias(current); i++) {
+      if (++this.aliases > MAX_ALIASES) throw new AliasLimitError()
+      current = current.resolve(this.doc)
+    }
+    return current
+  }
+
+  /** The key as text, or undefined for a key that is a map or a list. */
+  private keyOf(key: unknown): string | undefined {
+    const node = this.res(key)
+    return isScalar(node) ? String(node.value) : undefined
+  }
+
+  private keyLabel(key: unknown): string {
+    const text = this.keyOf(key)
+    if (text !== undefined) return text
+    const range = (this.res(key) as { range?: [number, number, number] | null } | null)?.range
+    return range ? this.source.slice(range[0], range[1]).trim() : ''
+  }
+
+  /** A map whose keys are all keys of the format. */
+  private formatMap(node: unknown, location: string, allowed: readonly string[]): Map<string, unknown> {
+    const found = new Map<string, unknown>()
+    const map = this.res(node)
+    if (!isMap(map)) {
+      this.bad(location, node)
+      return found
+    }
+    for (const pair of map.items) {
+      const key = this.keyOf(pair.key)
+      const label = this.keyLabel(pair.key)
+      if (key === undefined || !allowed.includes(key)) {
+        this.problem(join(location, label), unknownKey(label), pair.key)
+      } else if (found.has(key)) {
+        this.problem(join(location, key), duplicateKey(key), pair.key)
+      } else {
+        found.set(key, pair.value)
+      }
+    }
+    return found
+  }
+
+  /** A map of the reader's own names: order and duplicates stay. */
+  private names(node: unknown, location: string): Named[] {
+    const out: Named[] = []
+    const map = this.res(node)
+    if (!isMap(map)) {
+      this.bad(location, node)
+      return out
+    }
+    for (const pair of map.items) {
+      const label = this.keyLabel(pair.key)
+      if (this.keyOf(pair.key) === undefined) {
+        this.problem(join(location, label), unknownKey(label), pair.key)
+      } else {
+        out.push({ name: label, value: pair.value })
+      }
+    }
+    return out
+  }
+
+  private list(node: unknown, location: string): unknown[] {
+    const seq = this.res(node)
+    if (!isSeq(seq)) {
+      this.bad(location, node)
+      return []
+    }
+    return seq.items
+  }
+
+  private string(node: unknown, location: string): string | undefined {
+    const scalar = this.res(node)
+    if (isScalar(scalar) && typeof scalar.value === 'string') return scalar.value
+    this.bad(location, node)
+    return undefined
+  }
+
+  private strings(node: unknown, location: string): string[] {
+    const out: string[] = []
+    this.list(node, location).forEach((element, index) => {
+      const value = this.string(element, join(location, index))
+      if (value !== undefined) out.push(value)
+    })
+    return out
+  }
+
+  private select<T extends string>(node: unknown, location: string, options: readonly T[], empty: boolean): T | '' {
+    const value = this.string(node, location)
+    if (value === undefined) return ''
+    if (empty && value === '') return ''
+    if ((options as readonly string[]).includes(value)) return value as T
+    this.bad(location, node)
+    return ''
+  }
+
+  /** A number as text; `emptyOk` lets a quoted empty string stand for an empty field, as the form writes an empty status. */
+  private number(node: unknown, location: string, emptyOk = false): string {
+    const scalar = this.res(node)
+    if (isScalar(scalar)) {
+      if (typeof scalar.value === 'number' && Number.isFinite(scalar.value)) return numberText(scalar)
+      if (typeof scalar.value === 'string' && (scalar.value !== '' || emptyOk) && !NUMBER_TEXT.test(scalar.value)) return scalar.value
+    }
+    this.bad(location, node)
+    return ''
+  }
+
+  private examples(node: unknown, location: string): ExamplesDraft {
+    const before = this.problems.length
+    const map = this.formatMap(node, location, ['valid', 'invalid'])
+    if (this.problems.length === before && !(map.has('valid') && map.has('invalid'))) this.bad(location, node)
+    const read = (key: 'valid' | 'invalid'): string =>
+      map.has(key) ? (this.string(map.get(key), join(location, key)) ?? '') : ''
+    return { valid: read('valid'), invalid: read('invalid') }
+  }
+
+  schema(node: unknown, location: string, nested: boolean, depth: number): SchemaDraft {
+    const out = emptySchema()
+    const raw = this.res(node)
+    if (depth > MAX_DEPTH || !isMap(raw)) {
+      this.bad(location, node)
+      return out
+    }
+    const typePair = raw.items.find((pair) => this.keyOf(pair.key) === 'type')
+    if (typePair) {
+      const type = this.select(typePair.value, join(location, 'type'), TYPES, false)
+      if (type === '') return out
+      out.type = type
+    }
+    const allowed = ['type', ...(out.type === '' ? [] : KEYWORDS[out.type]), ...(out.type === 'string' && nested ? ['examples'] : [])]
+    const map = this.formatMap(node, location, allowed)
+    const at = (key: string): string => join(location, key)
+    const numeric = (key: 'minLength' | 'maxLength' | 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum' | 'multipleOf' | 'minItems' | 'maxItems'): void => {
+      if (map.has(key)) out[key] = this.number(map.get(key), at(key))
+    }
+    if (out.type === 'string') {
+      numeric('minLength')
+      numeric('maxLength')
+      if (map.has('enum')) {
+        out.enum = this.strings(map.get('enum'), at('enum'))
+        const members = this.res(map.get('enum'))
+        if (isSeq(members) && members.items.length === 0) this.bad(at('enum'), map.get('enum'))
+      }
+      if (map.has('pattern')) out.pattern = this.string(map.get('pattern'), at('pattern')) ?? null
+      if (map.has('format')) out.format = this.select(map.get('format'), at('format'), FORMATS, false)
+      if (map.has('examples')) out.examples = this.examples(map.get('examples'), at('examples'))
+    } else if (out.type === 'integer' || out.type === 'number') {
+      numeric('minimum')
+      numeric('maximum')
+      numeric('exclusiveMinimum')
+      numeric('exclusiveMaximum')
+      numeric('multipleOf')
+    } else if (out.type === 'array') {
+      out.items = map.has('items') ? this.schema(map.get('items'), at('items'), true, depth + 1) : emptySchema()
+      numeric('minItems')
+      numeric('maxItems')
+    } else if (out.type === 'object') {
+      if (map.has('properties')) {
+        const propertiesAt = at('properties')
+        out.properties = this.names(map.get('properties'), propertiesAt).map(
+          (entry): PropertyDraft => ({
+            name: entry.name,
+            schema: this.schema(entry.value, join(propertiesAt, entry.name), true, depth + 1)
+          })
+        )
+      }
+      if (map.has('required')) {
+        const requiredAt = at('required')
+        this.list(map.get('required'), requiredAt).forEach((element, index) => {
+          const name = this.string(element, join(requiredAt, index))
+          if (name === undefined) return
+          if (!out.properties.some((p) => p.name === name) || out.required.includes(name)) {
+            this.bad(join(requiredAt, index), element)
+          } else {
+            out.required.push(name)
+          }
+        })
+      }
+    }
+    return out
+  }
+
+  private response(node: unknown, location: string): ResponseDraft {
+    const out = emptyResponse()
+    const map = this.formatMap(node, location, ['status', 'schema'])
+    if (map.has('status')) out.status = this.number(map.get('status'), join(location, 'status'), true)
+    if (map.has('schema')) out.schema = this.schema(map.get('schema'), join(location, 'schema'), false, 0)
+    return out
+  }
+
+  private item(entry: Named, location: string): ItemDraft {
+    const out: ItemDraft = { name: entry.name, required: null, schema: emptySchema(), examples: null }
+    const map = this.formatMap(entry.value, location, ['required', 'schema', 'examples'])
+    if (map.has('required')) {
+      const scalar = this.res(map.get('required'))
+      if (isScalar(scalar) && typeof scalar.value === 'boolean') out.required = scalar.value
+      else this.bad(join(location, 'required'), map.get('required'))
+    }
+    if (map.has('schema')) out.schema = this.schema(map.get('schema'), join(location, 'schema'), false, 0)
+    if (map.has('examples')) out.examples = this.examples(map.get('examples'), join(location, 'examples'))
+    return out
+  }
+
+  private when(node: unknown, location: string): WhenDraft[] {
+    return this.names(node, location).flatMap((entry): WhenDraft[] => {
+      const scalar = this.res(entry.value)
+      const at = join(location, entry.name)
+      if (isScalar(scalar)) {
+        if (typeof scalar.value === 'string') return [{ item: entry.name, value: scalar.value, kind: 'string' }]
+        if (typeof scalar.value === 'number' && Number.isFinite(scalar.value)) {
+          const value = numberText(scalar)
+          return [{ item: entry.name, value, kind: NUMBER_TEXT.test(value) ? 'number' : 'string' }]
+        }
+        if (typeof scalar.value === 'boolean') return [{ item: entry.name, value: String(scalar.value), kind: 'boolean' }]
+      }
+      this.bad(at, entry.value)
+      return []
+    })
+  }
+
+  private rule(node: unknown, location: string): RuleDraft {
+    const map = this.formatMap(node, location, ['id', 'when', 'require', 'forbid', 'response'])
+    return {
+      id: map.has('id') ? (this.string(map.get('id'), join(location, 'id')) ?? '') : '',
+      when: map.has('when') ? this.when(map.get('when'), join(location, 'when')) : [],
+      require: map.has('require') ? this.strings(map.get('require'), join(location, 'require')) : [],
+      forbid: map.has('forbid') ? this.strings(map.get('forbid'), join(location, 'forbid')) : [],
+      response: map.has('response') ? this.response(map.get('response'), join(location, 'response')) : null
+    }
+  }
+
+  spec(): SpecDraft {
+    const out: SpecDraft = {
+      endpoint: '',
+      method: '',
+      path: '',
+      combination: '',
+      input: [],
+      rules: [],
+      output: { accepted: emptyResponse(), rejected: emptyResponse() }
+    }
+    const root = this.formatMap(this.doc.contents, '', ['endpoint', 'method', 'path', 'combination', 'input', 'rules', 'output'])
+    if (root.has('endpoint')) out.endpoint = this.string(root.get('endpoint'), 'endpoint') ?? ''
+    if (root.has('method')) out.method = this.select(root.get('method'), 'method', METHODS, true)
+    if (root.has('path')) out.path = this.string(root.get('path'), 'path') ?? ''
+    if (root.has('combination')) {
+      const scalar = this.res(root.get('combination'))
+      if (isScalar(scalar) && (scalar.value === 2 || scalar.value === 3)) out.combination = scalar.value === 2 ? '2' : '3'
+      else this.bad('combination', root.get('combination'))
+    }
+    if (root.has('input')) {
+      const locations = this.formatMap(root.get('input'), 'input', LOCATIONS)
+      for (const [location, value] of locations) {
+        const at = join('input', location)
+        out.input.push({
+          location: location as LocationDraft['location'],
+          items: this.names(value, at).map((entry) => this.item(entry, join(at, entry.name)))
+        })
+      }
+    }
+    if (root.has('rules')) {
+      out.rules = this.list(root.get('rules'), 'rules').map((rule, index) => this.rule(rule, join('rules', index)))
+    }
+    if (root.has('output')) {
+      const output = this.formatMap(root.get('output'), 'output', ['accepted', 'rejected'])
+      if (output.has('accepted')) out.output.accepted = this.response(output.get('accepted'), 'output.accepted')
+      if (output.has('rejected')) out.output.rejected = this.response(output.get('rejected'), 'output.rejected')
+    }
+    return out
+  }
+}
+
+function hasComment(text: string): boolean {
+  for (const token of new Lexer().lex(text)) {
+    if (CST.tokenType(token) === 'comment') return true
+  }
+  return false
+}
+
+/** Reads the text of a spec file into a draft, or lists every place the draft cannot hold. */
+export function fromYaml(text: string): FromYamlResult {
+  const lines = new LineCounter()
+  const doc = parseDocument(text, { uniqueKeys: false, lineCounter: lines })
+  if (doc.errors.length > 0) {
+    return {
+      ok: false,
+      problems: doc.errors.map((error) => {
+        const problem: Problem = { location: '', message: yamlError(error.message) }
+        const line = error.linePos?.[0].line
+        if (line !== undefined) problem.line = line
+        return problem
+      })
+    }
+  }
+  const reader = new Reader(doc, lines, text)
+  let draft: SpecDraft
+  try {
+    draft = reader.spec()
+  } catch (error) {
+    if (!(error instanceof AliasLimitError)) throw error
+    return { ok: false, problems: [{ location: '', message: yamlError(`The file resolves more than ${MAX_ALIASES} aliases.`) }] }
+  }
+  if (reader.problems.length > 0) {
+    return { ok: false, problems: reader.problems.sort((a, b) => (a.line ?? 0) - (b.line ?? 0)) }
+  }
+  return { ok: true, draft, comments: hasComment(text) }
+}

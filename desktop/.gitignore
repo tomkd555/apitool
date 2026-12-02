@@ -1,0 +1,30 @@
+# 依存パッケージ
+node_modules/
+
+# ビルドの出力
+out/
+dist/
+dist-test/
+
+# product-ui のスクリプトが ui-brief.md から出力するファイル（src にコピーして使用する）
+scaffold/
+
+# テストの出力
+test-results/
+playwright-report/
+coverage/
+
+# ログ
+*.log
+
+# OS が作成するファイル
+Thumbs.db
+[Dd]esktop.ini
+.DS_Store
+
+# ローカルの設定
+.env
+.env.*
+!.env.example
+CLAUDE.local.md
+.claude/settings.local.json

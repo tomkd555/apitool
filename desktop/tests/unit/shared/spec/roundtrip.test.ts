@@ -1,0 +1,324 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import { parseSpec } from '@apitool/core/load'
+import { emptyDraft, type SpecDraft } from '../../../../src/shared/spec/draft'
+import { fromYaml } from '../../../../src/shared/spec/fromYaml'
+import { toYaml } from '../../../../src/shared/spec/toYaml'
+import { item, response, rule, schema, validDraft } from './helpers'
+
+const fixture = (name: string): string =>
+  readFileSync(fileURLToPath(new URL(`../../../../../tests/fixtures/specs/${name}.yaml`, import.meta.url)), 'utf8')
+
+function read(text: string): SpecDraft {
+  const result = fromYaml(text)
+  if (!result.ok) throw new Error(JSON.stringify(result.problems))
+  return result.draft
+}
+
+const filled: SpecDraft = {
+  endpoint: 'abc',
+  method: 'PATCH',
+  path: '/abc/{def}',
+  combination: '3',
+  input: [
+    { location: 'path', items: [item('def', { schema: schema({ type: 'string', format: 'uuid' }) })] },
+    {
+      location: 'query',
+      items: [
+        item('ghi', {
+          required: false,
+          schema: schema({
+            type: 'number',
+            minimum: '-1.5',
+            maximum: '1.5',
+            exclusiveMinimum: '-2',
+            exclusiveMaximum: '2',
+            multipleOf: '0.5'
+          })
+        }),
+        item('jkl', { required: null, schema: schema({ type: 'integer', minimum: '0', maximum: '9' }) })
+      ]
+    },
+    { location: 'header', items: [] },
+    {
+      location: 'body',
+      items: [
+        item('mno', { schema: schema({ type: 'string', minLength: '1', maxLength: '5' }) }),
+        item('pqr', { required: false, schema: schema({ type: 'string', enum: ['a', 'b'] }) }),
+        item('stu', {
+          schema: schema({ type: 'string', pattern: '^a$' }),
+          examples: { valid: 'a', invalid: 'b' }
+        }),
+        item('vwx', { schema: schema({ type: 'boolean' }) }),
+        item('yza', {
+          schema: schema({
+            type: 'array',
+            minItems: '1',
+            maxItems: '3',
+            items: schema({ type: 'string', pattern: '^b$', examples: { valid: 'b', invalid: 'c' } })
+          })
+        }),
+        item('bcd', {
+          schema: schema({
+            type: 'object',
+            properties: [
+              { name: 'efg', schema: schema({ type: 'integer' }) },
+              { name: 'hij', schema: schema({ type: 'string', format: 'date-time' }) }
+            ],
+            required: ['hij', 'efg']
+          })
+        })
+      ]
+    }
+  ],
+  rules: [
+    rule({
+      id: 'abc',
+      when: [
+        { item: 'pqr', value: 'a', kind: 'string' },
+        { item: 'jkl', value: '5', kind: 'number' },
+        { item: 'vwx', value: 'true', kind: 'boolean' }
+      ],
+      require: ['mno'],
+      forbid: ['stu'],
+      response: response('409', { type: 'object', properties: [{ name: 'abc', schema: schema({ type: 'string' }) }] })
+    }),
+    rule({ id: 'def', when: [{ item: 'vwx', value: 'false', kind: 'boolean' }], forbid: ['stu'] })
+  ],
+  output: { accepted: response('201', { type: 'boolean' }), rejected: response('422') }
+}
+
+const duplicates: SpecDraft = validDraft({
+  input: [
+    {
+      location: 'body',
+      items: [
+        item('abc'),
+        item('abc', { required: false }),
+        item('def', {
+          schema: schema({
+            type: 'object',
+            properties: [
+              { name: 'ghi', schema: schema({ type: 'string' }) },
+              { name: 'ghi', schema: schema({ type: 'integer' }) }
+            ]
+          })
+        })
+      ]
+    }
+  ],
+  rules: [
+    rule({
+      when: [
+        { item: 'abc', value: 'a', kind: 'string' },
+        { item: 'abc', value: 'b', kind: 'string' }
+      ],
+      forbid: ['abc']
+    })
+  ]
+})
+
+const awkward = [
+  { id: 'empty', value: '' },
+  { id: 'true', value: 'true' },
+  { id: 'null', value: 'null' },
+  { id: 'integer', value: '5' },
+  { id: 'exponent', value: '1e3' },
+  { id: 'tilde', value: '~' },
+  { id: 'mapping', value: 'a: b' },
+  { id: 'comment', value: '# x' },
+  { id: 'list_marker', value: '- a' },
+  { id: 'single_quote', value: "'" },
+  { id: 'double_quote', value: '"' },
+  { id: 'open_brace', value: '{' },
+  { id: 'flow_list', value: '[x]' },
+  { id: 'anchor', value: '&a' },
+  { id: 'alias', value: '*a' },
+  { id: 'tag', value: '!t' },
+  { id: 'literal_marker', value: '|' },
+  { id: 'folded_marker', value: '>' },
+  { id: 'directive', value: '%' },
+  { id: 'at_sign', value: '@' },
+  { id: 'leading_space', value: ' a' },
+  { id: 'trailing_space', value: 'a ' },
+  { id: 'line_feed_inside', value: 'a\nb' },
+  { id: 'tab', value: 'a\tb' },
+  { id: 'trailing_colon', value: 'a:' },
+  { id: 'merge_key', value: '<<' },
+  { id: 'non_ascii', value: 'é😀' }
+]
+
+function withText(value: string): SpecDraft {
+  return validDraft({
+    endpoint: value,
+    path: value,
+    input: [
+      {
+        location: 'body',
+        items: [
+          item(value, {
+            schema: schema({
+              type: 'object',
+              properties: [{ name: value, schema: schema({ type: 'string', enum: [value], pattern: value }) }],
+              required: [value]
+            })
+          })
+        ]
+      }
+    ],
+    rules: [
+      rule({
+        id: value,
+        when: [{ item: value, value, kind: 'string' }],
+        require: [value],
+        forbid: [value]
+      })
+    ]
+  })
+}
+
+describe('fromYaml of toYaml of a spec file', () => {
+  it.each(['users.create', 'orders.update', 'conformance.cases', 'edge.cases'])(
+    'gives the spec apitool reads from the file: %s',
+    (name) => {
+      const text = fixture(name)
+
+      expect(parseSpec(toYaml(read(text)))).toEqual(parseSpec(text))
+    }
+  )
+})
+
+describe('fromYaml of toYaml of a draft', () => {
+  it.each([
+    { name: 'empty_draft', draft: emptyDraft() },
+    { name: 'every_field_filled', draft: filled },
+    { name: 'duplicate_names', draft: duplicates }
+  ])('returns the same draft: $name', ({ draft }) => {
+    expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
+  })
+
+  it.each(awkward)('returns the same draft for text in every place: $id', ({ value }) => {
+    const draft = withText(value)
+
+    expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
+  })
+
+  it.each([
+    { name: 'integer', value: '18' },
+    { name: 'negative_fraction', value: '-1.5' },
+    { name: 'exponent', value: '1e3' },
+    { name: 'trailing_dot', value: '1.' },
+    { name: 'leading_dot', value: '.5' },
+    { name: 'leading_plus', value: '+5' },
+    { name: 'trailing_zero', value: '0.10' },
+    { name: 'beyond_safe_integer', value: '9007199254740993' },
+    { name: 'letters', value: 'abc' },
+    { name: 'hexadecimal', value: '0x10' },
+    { name: 'infinity', value: '.inf' },
+    { name: 'comma', value: '1,5' }
+  ])('returns the same numeric text: $name', ({ value }) => {
+    const draft = validDraft({
+      input: [{ location: 'body', items: [item('abc', { schema: schema({ type: 'number', minimum: value }) })] }],
+      output: { accepted: response(value), rejected: response('400') }
+    })
+
+    expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
+  })
+
+  it.each([
+    { name: 'number', value: '5', kind: 'number' as const },
+    { name: 'boolean_true', value: 'true', kind: 'boolean' as const },
+    { name: 'boolean_false', value: 'false', kind: 'boolean' as const },
+    { name: 'string_like_number', value: '5', kind: 'string' as const },
+    { name: 'string_like_boolean', value: 'true', kind: 'string' as const }
+  ])('returns the same when value: $name', ({ value, kind }) => {
+    const draft = validDraft({ rules: [rule({ when: [{ item: 'abc', value, kind }], forbid: ['def'] })] })
+
+    expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
+  })
+})
+
+describe('parseSpec of toYaml of fromYaml of a file with number forms outside the plain decimal text', () => {
+  const file = (rows: string[]): string =>
+    `${[
+      'endpoint: abc',
+      'method: GET',
+      'path: /abc',
+      ...rows,
+      'output:',
+      '  accepted:',
+      '    status: 200',
+      '    schema: { type: string }',
+      '  rejected:',
+      '    status: 400',
+      '    schema: { type: string }'
+    ].join('\n')}\n`
+
+  it.each([
+    {
+      name: 'hexadecimal_status',
+      text: file([]).replace('status: 400', 'status: 0x190'),
+      pick: (spec: ReturnType<typeof parseSpec>) => spec.output.rejected.status,
+      expected: 400
+    },
+    {
+      name: 'hexadecimal_min_length',
+      text: file(['input:', '  body:', '    abc:', '      required: true', '      schema: { type: string, minLength: 0x1 }']),
+      pick: (spec: ReturnType<typeof parseSpec>) => (spec.items[0]?.schema as { minLength?: number } | undefined)?.minLength,
+      expected: 1
+    },
+    {
+      name: 'hexadecimal_when_value',
+      text: file([
+        'input:',
+        '  body:',
+        '    abc: { required: true, schema: { type: integer } }',
+        '    def: { required: false, schema: { type: string } }',
+        'rules:',
+        '  - id: aaa',
+        '    when: { abc: 0x10 }',
+        '    forbid: [def]'
+      ]),
+      pick: (spec: ReturnType<typeof parseSpec>) => spec.rules[0]?.when[0]?.value,
+      expected: 16
+    }
+  ])('gives the number the file writes: $name', ({ text, pick, expected }) => {
+    const original = parseSpec(text)
+
+    expect(pick(original)).toBe(expected)
+    expect(parseSpec(toYaml(read(text)))).toEqual(original)
+  })
+})
+
+describe('fromYaml of toYaml of a draft with names of 1100 characters', () => {
+  const long = 'a'.repeat(1100)
+
+  it.each([
+    {
+      name: 'item_name',
+      draft: validDraft({ input: [{ location: 'body', items: [item(long)] }] })
+    },
+    {
+      name: 'property_name',
+      draft: validDraft({
+        input: [
+          {
+            location: 'body',
+            items: [
+              item('abc', {
+                schema: schema({ type: 'object', properties: [{ name: long, schema: schema({ type: 'string' }) }], required: [long] })
+              })
+            ]
+          }
+        ]
+      })
+    },
+    {
+      name: 'when_item',
+      draft: validDraft({ rules: [rule({ when: [{ item: long, value: 'x', kind: 'string' }], forbid: ['def'] })] })
+    }
+  ])('returns the same draft: $name', ({ draft }) => {
+    expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
+  })
+})

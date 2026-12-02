@@ -1,0 +1,488 @@
+import { describe, expect, it } from 'vitest'
+import { parseDocument } from 'yaml'
+import { emptyDraft, emptyResponse, emptySchema } from '../../../../src/shared/spec/draft'
+import { fromYaml } from '../../../../src/shared/spec/fromYaml'
+import { item, response, rule, schema, validDraft } from './helpers'
+
+const BAD = 'The form cannot show this value.'
+const unknown = (key: string): string => `The form has no field for the key "${key}".`
+const duplicate = (key: string): string => `The key "${key}" is written twice.`
+const yamlMessage = (text: string): string => `Could not read the file as YAML. ${parseDocument(text).errors[0]?.message}`
+
+const lines = (...rows: string[]): string => `${rows.join('\n')}\n`
+const HEAD = ['endpoint: abc', 'method: GET', 'path: /abc']
+const OUTPUT = [
+  'output:',
+  '  accepted:',
+  '    status: 200',
+  '    schema: { type: string }',
+  '  rejected:',
+  '    status: 400',
+  '    schema: { type: string }'
+]
+/** Three header lines, then the rows given, then a valid output. */
+const doc = (...rows: string[]): string => lines(...HEAD, ...rows, ...OUTPUT)
+/** The rows of an item `abc` under `body`, ending with the given schema rows (line 9 on). */
+const bodyItem = (...schemaRows: string[]): string =>
+  doc('input:', '  body:', '    abc:', '      required: true', '      schema:', ...schemaRows.map((row) => `        ${row}`))
+
+describe('fromYaml', () => {
+  it.each([
+    {
+      name: 'keyword_of_another_type',
+      text: bodyItem('type: string', 'minimum: 1'),
+      expected: [{ location: 'input.body.abc.schema.minimum', line: 10, message: unknown('minimum') }]
+    },
+    {
+      name: 'required_name_without_property',
+      text: bodyItem('type: object', 'properties:', '  ghi: { type: string }', 'required: [jkl]'),
+      expected: [{ location: 'input.body.abc.schema.required[0]', line: 12, message: BAD }]
+    },
+    {
+      name: 'required_name_twice',
+      text: bodyItem('type: object', 'properties:', '  ghi: { type: string }', 'required: [ghi, ghi]'),
+      expected: [{ location: 'input.body.abc.schema.required[1]', line: 12, message: BAD }]
+    },
+    {
+      name: 'required_not_a_name',
+      text: bodyItem('type: object', 'properties:', '  ghi: { type: string }', 'required: [5]'),
+      expected: [{ location: 'input.body.abc.schema.required[0]', line: 12, message: BAD }]
+    },
+    {
+      name: 'key_written_twice',
+      text: bodyItem('type: string', 'minLength: 1', 'minLength: 2'),
+      expected: [{ location: 'input.body.abc.schema.minLength', line: 11, message: duplicate('minLength') }]
+    },
+    {
+      name: 'examples_key_inside_item_schema',
+      text: bodyItem('type: string', 'examples: { valid: a, invalid: b }'),
+      expected: [{ location: 'input.body.abc.schema.examples', line: 10, message: unknown('examples') }]
+    },
+    {
+      name: 'empty_enum',
+      text: bodyItem('type: string', 'enum: []'),
+      expected: [{ location: 'input.body.abc.schema.enum', line: 10, message: BAD }]
+    },
+    {
+      name: 'enum_member_not_a_string',
+      text: bodyItem('type: string', 'enum: [a, 5]'),
+      expected: [{ location: 'input.body.abc.schema.enum[1]', line: 10, message: BAD }]
+    },
+    {
+      name: 'unknown_type',
+      text: bodyItem('type: foo'),
+      expected: [{ location: 'input.body.abc.schema.type', line: 9, message: BAD }]
+    },
+    {
+      name: 'unknown_format',
+      text: bodyItem('type: string', 'format: foo'),
+      expected: [{ location: 'input.body.abc.schema.format', line: 10, message: BAD }]
+    },
+    {
+      name: 'boolean_for_numeric_field',
+      text: bodyItem('type: integer', 'minimum: true'),
+      expected: [{ location: 'input.body.abc.schema.minimum', line: 10, message: BAD }]
+    },
+    {
+      name: 'numeric_text_in_a_string',
+      text: bodyItem('type: integer', 'minimum: "5"'),
+      expected: [{ location: 'input.body.abc.schema.minimum', line: 10, message: BAD }]
+    },
+    {
+      name: 'null_for_numeric_field',
+      text: bodyItem('type: integer', 'minimum:'),
+      expected: [{ location: 'input.body.abc.schema.minimum', line: 10, message: BAD }]
+    },
+    {
+      name: 'unknown_location',
+      text: doc('input:', '  cookie: {}'),
+      expected: [{ location: 'input.cookie', line: 5, message: unknown('cookie') }]
+    },
+    {
+      name: 'item_not_a_map',
+      text: doc('input:', '  body:', '    abc: 5'),
+      expected: [{ location: 'input.body.abc', line: 6, message: BAD }]
+    },
+    {
+      name: 'item_required_not_a_boolean',
+      text: doc('input:', '  body:', '    abc:', '      required: "yes"'),
+      expected: [{ location: 'input.body.abc.required', line: 7, message: BAD }]
+    },
+    {
+      name: 'examples_key_outside_the_format',
+      text: doc('input:', '  body:', '    abc:', '      examples: { valid: a, other: b }'),
+      expected: [{ location: 'input.body.abc.examples.other', line: 7, message: unknown('other') }]
+    },
+    {
+      name: 'merge_key_at_the_root',
+      text: lines(...HEAD, '<<: 1', ...OUTPUT),
+      expected: [{ location: '<<', line: 4, message: unknown('<<') }]
+    },
+    {
+      name: 'merge_key_inside_an_item',
+      text: doc('input:', '  body:', '    abc:', '      <<: 1'),
+      expected: [{ location: 'input.body.abc.<<', line: 7, message: unknown('<<') }]
+    },
+    {
+      name: 'examples_without_invalid',
+      text: doc('input:', '  body:', '    abc:', '      examples: { valid: a }'),
+      expected: [{ location: 'input.body.abc.examples', line: 7, message: BAD }]
+    },
+    {
+      name: 'examples_without_valid',
+      text: doc('input:', '  body:', '    abc:', '      examples: { invalid: b }'),
+      expected: [{ location: 'input.body.abc.examples', line: 7, message: BAD }]
+    },
+    {
+      name: 'nested_examples_without_invalid',
+      text: bodyItem('type: object', 'properties:', '  ghi: { type: string, examples: { valid: a } }'),
+      expected: [{ location: 'input.body.abc.schema.properties.ghi.examples', line: 11, message: BAD }]
+    },
+    {
+      name: 'root_key_outside_the_format',
+      text: lines(...HEAD, 'foo: 1', ...OUTPUT),
+      expected: [{ location: 'foo', line: 4, message: unknown('foo') }]
+    },
+    {
+      name: 'root_key_written_twice',
+      text: lines('endpoint: abc', 'endpoint: def', ...OUTPUT),
+      expected: [{ location: 'endpoint', line: 2, message: duplicate('endpoint') }]
+    },
+    {
+      name: 'root_not_a_map',
+      text: lines('- a'),
+      expected: [{ location: '', line: 1, message: BAD }]
+    },
+    {
+      name: 'empty_text',
+      text: '',
+      expected: [{ location: '', message: BAD }]
+    },
+    {
+      name: 'string_field_holds_a_number',
+      text: lines('endpoint: 5', 'method: GET', 'path: /abc', ...OUTPUT),
+      expected: [{ location: 'endpoint', line: 1, message: BAD }]
+    },
+    {
+      name: 'unknown_method',
+      text: lines('endpoint: abc', 'method: FOO', 'path: /abc', ...OUTPUT),
+      expected: [{ location: 'method', line: 2, message: BAD }]
+    },
+    {
+      name: 'combination_outside_the_select',
+      text: doc('combination: 4'),
+      expected: [{ location: 'combination', line: 4, message: BAD }]
+    },
+    {
+      name: 'combination_as_a_string',
+      text: doc('combination: "2"'),
+      expected: [{ location: 'combination', line: 4, message: BAD }]
+    },
+    {
+      name: 'rules_not_a_list',
+      text: doc('rules: 5'),
+      expected: [{ location: 'rules', line: 4, message: BAD }]
+    },
+    {
+      name: 'when_value_null',
+      text: doc('rules:', '  - id: abc', '    when: { a: ~ }', '    forbid: [b]'),
+      expected: [{ location: 'rules[0].when.a', line: 6, message: BAD }]
+    },
+    {
+      name: 'when_value_infinite',
+      text: doc('rules:', '  - id: abc', '    when: { a: .inf }', '    forbid: [b]'),
+      expected: [{ location: 'rules[0].when.a', line: 6, message: BAD }]
+    },
+    {
+      name: 'infinity_for_numeric_field',
+      text: bodyItem('type: number', 'minimum: .inf'),
+      expected: [{ location: 'input.body.abc.schema.minimum', line: 10, message: BAD }]
+    },
+    {
+      name: 'negative_infinity_for_numeric_field',
+      text: bodyItem('type: number', 'minimum: -.inf'),
+      expected: [{ location: 'input.body.abc.schema.minimum', line: 10, message: BAD }]
+    },
+    {
+      name: 'nan_for_numeric_field',
+      text: bodyItem('type: number', 'maximum: .nan'),
+      expected: [{ location: 'input.body.abc.schema.maximum', line: 10, message: BAD }]
+    },
+    {
+      name: 'empty_string_for_numeric_field',
+      text: bodyItem('type: string', 'minLength: ""'),
+      expected: [{ location: 'input.body.abc.schema.minLength', line: 10, message: BAD }]
+    },
+    {
+      name: 'require_member_not_a_string',
+      text: doc('rules:', '  - id: abc', '    require: [5]'),
+      expected: [{ location: 'rules[0].require[0]', line: 6, message: BAD }]
+    },
+    {
+      name: 'rule_key_outside_the_format',
+      text: doc('rules:', '  - id: abc', '    bar: 1'),
+      expected: [{ location: 'rules[0].bar', line: 6, message: unknown('bar') }]
+    },
+    {
+      name: 'output_not_a_map',
+      text: lines(...HEAD, 'output: 5'),
+      expected: [{ location: 'output', line: 4, message: BAD }]
+    },
+    {
+      name: 'status_boolean',
+      text: lines(...HEAD, 'output:', '  accepted:', '    status: true'),
+      expected: [{ location: 'output.accepted.status', line: 6, message: BAD }]
+    },
+    {
+      name: 'two_places',
+      text: lines('endpoint: abc', 'method: FOO', 'path: /abc', 'foo: 1', ...OUTPUT),
+      expected: [
+        { location: 'method', line: 2, message: BAD },
+        { location: 'foo', line: 4, message: unknown('foo') }
+      ]
+    }
+  ])('returns the problems of each place: $name', ({ text, expected }) => {
+    expect(fromYaml(text)).toEqual({ ok: false, problems: expected })
+  })
+
+  it.each([
+    { name: 'unclosed_flow_list', text: 'endpoint: [\n' },
+    { name: 'tab_indent', text: 'endpoint: abc\ninput:\n\tbody: {}\n' },
+    { name: 'second_document', text: `${doc()}---\n${doc()}` }
+  ])('returns a problem with the YAML library message: $name', ({ text }) => {
+    const result = fromYaml(text)
+
+    expect(result.ok).toBe(false)
+    if (!result.ok) {
+      expect(result.problems[0]?.message).toBe(yamlMessage(text))
+      expect(result.problems[0]?.location).toBe('')
+    }
+  })
+
+  it.each([
+    { name: 'valid_minimal_spec', text: doc(), expected: validDraft() },
+    {
+      name: 'missing_keys_give_empty_values',
+      text: 'endpoint: abc\n',
+      expected: { ...emptyDraft(), endpoint: 'abc' }
+    },
+    {
+      name: 'array_without_items',
+      text: bodyItem('type: array'),
+      expected: validDraft({
+        input: [{ location: 'body', items: [item('abc', { schema: schema({ type: 'array', items: emptySchema() }) })] }]
+      })
+    },
+    {
+      name: 'anchor_and_alias',
+      text: lines(
+        ...HEAD,
+        'output:',
+        '  accepted: &r',
+        '    status: 200',
+        '    schema: { type: string }',
+        '  rejected: *r'
+      ),
+      expected: validDraft({ output: { accepted: response('200'), rejected: response('200') } })
+    },
+    {
+      name: 'two_items_of_one_name',
+      text: doc(
+        'input:',
+        '  body:',
+        '    abc: { required: true, schema: { type: string } }',
+        '    abc: { required: false, schema: { type: boolean } }'
+      ),
+      expected: validDraft({
+        input: [
+          {
+            location: 'body',
+            items: [
+              item('abc'),
+              item('abc', { required: false, schema: schema({ type: 'boolean' }) })
+            ]
+          }
+        ]
+      })
+    },
+    {
+      name: 'two_when_rows_of_one_item',
+      text: doc('rules:', '  - id: abc', '    when: { a: x, a: 5 }', '    forbid: [b]'),
+      expected: validDraft({
+        rules: [
+          rule({
+            when: [
+              { item: 'a', value: 'x', kind: 'string' },
+              { item: 'a', value: '5', kind: 'number' }
+            ],
+            forbid: ['b']
+          })
+        ]
+      })
+    },
+    {
+      name: 'when_boolean_and_item_without_required',
+      text: doc(
+        'input:',
+        '  body:',
+        '    abc: { schema: { type: boolean } }',
+        'rules:',
+        '  - id: abc',
+        '    when: { abc: true }',
+        '    forbid: [def]'
+      ),
+      expected: validDraft({
+        input: [{ location: 'body', items: [item('abc', { required: null, schema: schema({ type: 'boolean' }) })] }],
+        rules: [rule({ when: [{ item: 'abc', value: 'true', kind: 'boolean' }], forbid: ['def'] })]
+      })
+    },
+    {
+      name: 'rule_response',
+      text: doc(
+        'rules:',
+        '  - id: abc',
+        '    when: { a: x }',
+        '    require: [b]',
+        '    response: { status: 409, schema: { type: boolean } }'
+      ),
+      expected: validDraft({
+        rules: [
+          rule({
+            when: [{ item: 'a', value: 'x', kind: 'string' }],
+            require: ['b'],
+            response: response('409', { type: 'boolean' })
+          })
+        ]
+      })
+    },
+    {
+      name: 'nested_examples_inside_a_property',
+      text: bodyItem(
+        'type: object',
+        'properties:',
+        '  ghi: { type: string, pattern: "^a$", examples: { valid: a, invalid: b } }'
+      ),
+      expected: validDraft({
+        input: [
+          {
+            location: 'body',
+            items: [
+              item('abc', {
+                schema: schema({
+                  type: 'object',
+                  properties: [
+                    {
+                      name: 'ghi',
+                      schema: schema({ type: 'string', pattern: '^a$', examples: { valid: 'a', invalid: 'b' } })
+                    }
+                  ]
+                })
+              })
+            ]
+          }
+        ]
+      })
+    },
+    {
+      name: 'response_without_status',
+      text: lines(...HEAD, 'output:', '  accepted:', '    schema: { type: string }', '  rejected:', '    status: 400', '    schema: { type: string }'),
+      expected: validDraft({ output: { accepted: response(''), rejected: response('400') } })
+    },
+    {
+      name: 'response_without_schema',
+      text: lines(...HEAD, 'output:', '  accepted:', '    status: 200', '  rejected:', '    status: 400', '    schema: { type: string }'),
+      expected: validDraft({ output: { accepted: { status: '200', schema: emptySchema() }, rejected: response('400') } })
+    },
+    {
+      name: 'accepted_missing_beside_rejected',
+      text: lines(...HEAD, 'output:', '  rejected:', '    status: 400', '    schema: { type: string }'),
+      expected: validDraft({ output: { accepted: emptyResponse(), rejected: response('400') } })
+    },
+    {
+      name: 'rule_without_when',
+      text: doc('rules:', '  - id: abc', '    forbid: [b]'),
+      expected: validDraft({ rules: [rule({ forbid: ['b'] })] })
+    },
+    {
+      name: 'tagged_string_scalar',
+      text: lines('endpoint: !!str 5', 'method: GET', 'path: /abc', ...OUTPUT),
+      expected: validDraft({ endpoint: '5' })
+    },
+    {
+      name: 'merge_key_as_item_name',
+      text: doc('input:', '  body:', '    <<: { required: true, schema: { type: string } }'),
+      expected: validDraft({ input: [{ location: 'body', items: [item('<<')] }] })
+    },
+    {
+      name: 'merge_key_as_property_name',
+      text: bodyItem('type: object', 'properties:', '  <<: { type: string }'),
+      expected: validDraft({
+        input: [
+          {
+            location: 'body',
+            items: [item('abc', { schema: schema({ type: 'object', properties: [{ name: '<<', schema: schema({ type: 'string' }) }] }) })]
+          }
+        ]
+      })
+    },
+    {
+      name: 'merge_key_as_when_item',
+      text: doc('rules:', '  - id: abc', '    when: { <<: x }', '    forbid: [b]'),
+      expected: validDraft({ rules: [rule({ when: [{ item: '<<', value: 'x', kind: 'string' }], forbid: ['b'] })] })
+    },
+    {
+      name: 'hexadecimal_when_value_is_a_number',
+      text: doc('rules:', '  - id: abc', '    when: { a: 0x10 }', '    forbid: [b]'),
+      expected: validDraft({ rules: [rule({ when: [{ item: 'a', value: '16', kind: 'number' }], forbid: ['b'] })] })
+    },
+    {
+      name: 'empty_output',
+      text: lines(...HEAD, 'output: {}'),
+      expected: validDraft({ output: { accepted: emptyResponse(), rejected: emptyResponse() } })
+    }
+  ])('returns the draft of the file: $name', ({ text, expected }) => {
+    expect(fromYaml(text)).toEqual({ ok: true, draft: expected, comments: false })
+  })
+
+  it.each([
+    { name: 'plain_integer', yaml: '18', expected: '18' },
+    { name: 'decimal_with_trailing_zero', yaml: '0.10', expected: '0.10' },
+    { name: 'exponent', yaml: '1e3', expected: '1e3' },
+    { name: 'leading_plus', yaml: '+5', expected: '+5' },
+    { name: 'beyond_safe_integer', yaml: '9007199254740993', expected: '9007199254740993' },
+    { name: 'letters_in_a_string', yaml: 'abc', expected: 'abc' },
+    { name: 'quoted_comma', yaml: '"1,5"', expected: '1,5' },
+    { name: 'hexadecimal_number', yaml: '0x10', expected: '16' },
+    { name: 'octal_number', yaml: '0o17', expected: '15' }
+  ])('returns the decimal text of a numeric field: $name', ({ yaml, expected }) => {
+    const result = fromYaml(bodyItem('type: number', `minimum: ${yaml}`))
+
+    expect(result).toMatchObject({ ok: true })
+    if (result.ok) expect(result.draft.input[0]?.items[0]?.schema.minimum).toBe(expected)
+  })
+
+  it.each([
+    { name: 'comment_line', text: `# abc\n${doc()}`, expected: true },
+    { name: 'trailing_comment', text: doc().replace('path: /abc', 'path: /abc # def'), expected: true },
+    { name: 'hash_in_quoted_string', text: doc().replace('path: /abc', 'path: "/a #b"'), expected: false },
+    { name: 'hash_in_block_scalar', text: doc().replace('path: /abc', 'path: |-\n  /a\n  # b'), expected: false },
+    { name: 'no_comment', text: doc(), expected: false }
+  ])('returns comments for $name', ({ text, expected }) => {
+    expect(fromYaml(text)).toMatchObject({ ok: true, comments: expected })
+  })
+
+  it('returns a problem for a file of nested aliases within one second', () => {
+    const levels = ['    i0:', '      schema: &s0 { type: string }']
+    for (let n = 1; n <= 16; n++) {
+      levels.push(`    i${n}:`, `      schema: &s${n} { type: object, properties: { a: *s${n - 1}, b: *s${n - 1} } }`)
+    }
+    const started = Date.now()
+    const result = fromYaml(doc('input:', '  body:', ...levels))
+
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(result).toEqual({
+      ok: false,
+      problems: [{ location: '', message: 'Could not read the file as YAML. The file resolves more than 100 aliases.' }]
+    })
+  })
+})

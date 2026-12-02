@@ -1,0 +1,27 @@
+appId: jp.tomkd.apitool-desktop
+directories:
+  output: dist
+files:
+  - out/**
+  - package.json
+  - THIRD-PARTY-NOTICES.txt
+electronLanguages:
+  - ja
+  - en-US
+win:
+  target:
+    - target: portable
+      arch:
+        - x64
+portable:
+  artifactName: ${productName}-${version}-portable.${ext}
+publish: null
+# The release build closes the Node.js entry points and loads code from the verified app.asar alone.
+# `npm run package:test` turns enableNodeCliInspectArguments on for a build that Playwright can launch.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false

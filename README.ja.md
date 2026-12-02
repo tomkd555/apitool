@@ -86,6 +86,10 @@ Claude Code や Codex から直接ツールを利用できます。
 claude mcp add apitool -- apitool mcp
 ```
 
+## デスクトップアプリ
+
+`desktop` フォルダーには、フォームから仕様ファイルを作成し、同じ仕様書とコードを生成する Electron アプリがあります。詳しくは [desktop/README.ja.md](desktop/README.ja.md) を参照してください。
+
 ## 生成物と対応ライブラリ
 
 | 言語 | バリデーション / 型定義 | テストフレームワーク | 

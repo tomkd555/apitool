@@ -1,0 +1,195 @@
+/* theme.css — generated from tokens.json. Edit tokens.json and regenerate.
+ *
+ * Two tiers, because @theme inline emits no global variable and so cannot be
+ * overridden later. Tier 1 holds the raw palette and swaps under .dark; tier 2
+ * binds semantic names to it and generates the utility classes.
+ *
+ * Placeholders below read {{ token.path }} (no spaces) and are filled from tokens.json by
+ * scripts/generate_theme.py. The lines of the optional colours (surface, input, success,
+ * warning, info) are dropped when tokens.json declares none of that colour;
+ * {{color_dark}} expands to one line per key color_dark carries, or to nothing;
+ * the type ramp and the spacing unit expand from typography.scale and
+ * spacing.base_px.
+ *
+ * accent follows shadcn: a hover and selected surface. The brand accent colour
+ * is the brand-accent utility (bg-brand-accent, text-brand-accent).
+ */
+
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* ---- Tier 1: raw values, overridable ---- */
+
+:root {
+  --brand-background: oklch(100% 0 0);
+  --brand-foreground: oklch(25% 0.003 260);
+  --brand-primary: oklch(27.9% 0.037 260);
+  --brand-primary-foreground: oklch(100% 0 0);
+  --brand-muted: oklch(96% 0.008 260);
+  --brand-muted-foreground: oklch(48% 0.01 260);
+  --brand-border: oklch(90% 0.01 260);
+  --brand-destructive: oklch(54% 0.208 25.3);
+  --brand-accent: oklch(69.3% 0.192 149.6);
+  --brand-input: oklch(62% 0.012 260);
+}
+
+.dark {
+  --brand-background: oklch(18% 0.01 260);
+  --brand-foreground: oklch(95% 0.004 260);
+  --brand-primary: oklch(86% 0.037 260);
+  --brand-primary-foreground: oklch(20% 0.02 260);
+  --brand-muted: oklch(24% 0.012 260);
+  --brand-muted-foreground: oklch(72% 0.01 260);
+  --brand-border: oklch(30% 0.012 260);
+  --brand-input: oklch(55% 0.012 260);
+  --brand-destructive: oklch(72% 0.17 25.3);
+}
+
+/* The raw names shadcn/ui components read inside arbitrary values, such as var(--secondary). */
+:root, .dark {
+  --background: var(--brand-background);
+  --foreground: var(--brand-foreground);
+  --card: var(--brand-background);
+  --card-foreground: var(--brand-foreground);
+  --popover: var(--brand-background);
+  --popover-foreground: var(--brand-foreground);
+  --primary: var(--brand-primary);
+  --primary-foreground: var(--brand-primary-foreground);
+  --secondary: var(--brand-muted);
+  --secondary-foreground: var(--brand-foreground);
+  --muted: var(--brand-muted);
+  --muted-foreground: var(--brand-muted-foreground);
+  --accent: var(--brand-muted);
+  --accent-foreground: var(--brand-foreground);
+  --destructive: var(--brand-destructive);
+  --border: var(--brand-border);
+  --input: var(--brand-input);
+  --ring: var(--brand-primary);
+  --chart-1: var(--brand-primary);
+  --chart-2: var(--brand-accent);
+  --chart-3: var(--brand-muted-foreground);
+  --chart-4: var(--brand-foreground);
+  --chart-5: var(--brand-border);
+}
+
+/* ---- Tier 2: semantic names and the utilities they generate ---- */
+
+@theme inline {
+  --color-background: var(--brand-background);
+  --color-foreground: var(--brand-foreground);
+  --color-primary: var(--brand-primary);
+  --color-primary-foreground: var(--brand-primary-foreground);
+  --color-muted: var(--brand-muted);
+  --color-muted-foreground: var(--brand-muted-foreground);
+  --color-border: var(--brand-border);
+  --color-destructive: var(--brand-destructive);
+  --color-accent: var(--brand-muted);
+  --color-accent-foreground: var(--brand-foreground);
+  --color-brand-accent: var(--brand-accent);
+
+  /* The names shadcn/ui components read. */
+  --color-card: var(--brand-background);
+  --color-card-foreground: var(--brand-foreground);
+  --color-popover: var(--brand-background);
+  --color-popover-foreground: var(--brand-foreground);
+  --color-secondary: var(--brand-muted);
+  --color-secondary-foreground: var(--brand-foreground);
+  --color-input: var(--brand-input);
+  --color-ring: var(--brand-primary);
+  --color-chart-1: var(--brand-primary);
+  --color-chart-2: var(--brand-accent);
+  --color-chart-3: var(--brand-muted-foreground);
+  --color-chart-4: var(--brand-foreground);
+  --color-chart-5: var(--brand-border);
+  --font-sans: var(--font-body);
+  --font-heading: var(--font-display);
+
+  --font-display: "Segoe UI Variable", "Yu Gothic UI", ui-sans-serif, sans-serif;
+  --font-body: "Segoe UI Variable", "Yu Gothic UI", ui-sans-serif, sans-serif;
+
+  /* Type scale. Reset so the checker reads the project's own steps; text-xs (12px) is
+   * for a Latin-only run of 24 characters or fewer, and Japanese text starts at
+   * text-sm (14px). See references/ban-list.md. text-base and up come from
+   * typography.scale (base_px times ratio^n). */
+  --text-*: initial;
+  --text-xs: 0.75rem;    --text-xs--line-height: 1rem;
+  --text-sm: 0.875rem;   --text-sm--line-height: 1.25rem;
+  --text-base: 1rem; --text-base--line-height: 1.5;
+  --text-lg: 1.12rem; --text-lg--line-height: 1.6;
+  --text-xl: 1.27rem; --text-xl--line-height: 1.5;
+  --text-2xl: 1.42rem; --text-2xl--line-height: 1.5;
+  --text-3xl: 1.6rem; --text-3xl--line-height: 1.5;
+  --text-4xl: 1.8rem; --text-4xl--line-height: 1.5;
+  --text-5xl: 2.03rem; --text-5xl--line-height: 1.5;
+  --text-6xl: 2.28rem; --text-6xl--line-height: 1.4;
+  --text-7xl: 2.57rem; --text-7xl--line-height: 1.4;
+  --text-8xl: 2.89rem; --text-8xl--line-height: 1.4;
+  --text-9xl: 3.25rem; --text-9xl--line-height: 1.4;
+
+  /* Radius and shadow are closed to the token steps: Tailwind's own steps are reset,
+   * then the extra ones point at the nearest token step, so rounded-2xl and shadow-xl
+   * cannot reach a default value. The DADS preset keeps its plugin's steps: the
+   * generator leaves the two reset lines out there. */
+  --radius-*: initial;
+  --radius-sm: 0.125rem;
+  --radius-md: 0.25rem;
+  --radius-lg: 0.5rem;
+  --radius-full: 9999px;
+  --radius-xs: var(--radius-sm);
+  --radius-xl: var(--radius-lg);
+  --radius-2xl: var(--radius-lg);
+  --radius-3xl: var(--radius-lg);
+  --radius-4xl: var(--radius-lg);
+
+  --spacing: 0.25rem;
+
+  --shadow-*: initial;
+  --shadow-sm: 0 1px 2px 0 oklch(0% 0 0 / 0.05);
+  --shadow-md: 0 4px 12px -2px oklch(0% 0 0 / 0.1);
+  --shadow-lg: 0 16px 40px -8px oklch(0% 0 0 / 0.16);
+  --shadow-2xs: var(--shadow-sm);
+  --shadow-xs: var(--shadow-sm);
+  --shadow-xl: var(--shadow-lg);
+  --shadow-2xl: var(--shadow-lg);
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* ---- Motion durations and the reduced-motion escape ---- */
+
+:root {
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --duration-slow: 320ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 1ms;
+    --duration-base: 1ms;
+    --duration-slow: 1ms;
+  }
+}
+
+/* ---- Base layer ---- */
+
+@layer base {
+  /* Tailwind v4 draws a bare border in currentColor; the token is the default here. */
+  *, ::before, ::after, ::backdrop, ::file-selector-button {
+    border-color: var(--color-border);
+    outline-color: color-mix(in oklab, var(--color-ring) 50%, transparent);
+  }
+
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-body);
+    line-height: 1.5;
+    letter-spacing: 0;
+  }
+
+  h1, h2, h3 {
+    font-family: var(--font-display);
+  }
+}
