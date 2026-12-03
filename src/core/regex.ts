@@ -325,7 +325,14 @@ export function translatePattern(pattern: string, target: RegexTarget): string {
   return emitAlt(parsePattern(pattern), target);
 }
 
+const compiled = new Map<string, RegExp>();
+
 /** A JavaScript regular expression that decides `pattern` by partial match. */
 export function compilePattern(pattern: string): RegExp {
-  return new RegExp(translatePattern(pattern, "js"), "u");
+  let regex = compiled.get(pattern);
+  if (regex === undefined) {
+    regex = new RegExp(translatePattern(pattern, "js"), "u");
+    compiled.set(pattern, regex);
+  }
+  return regex;
 }

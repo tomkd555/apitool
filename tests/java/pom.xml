@@ -68,6 +68,8 @@
             <param>XML</param>
           </outputFormats>
           <timestampedReports>false</timestampedReports>
+          <!-- No mutation of the generated code loops, so a run that reaches the limit is a slow machine. -->
+          <timeoutConstant>60000</timeoutConstant>
         </configuration>
       </plugin>
     </plugins>

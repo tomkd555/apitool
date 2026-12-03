@@ -40,6 +40,23 @@ describe("buildPatterns", () => {
   ])("returns $name", async ({ index, expected }) => {
     expect((await patterns.buildPatterns(usersCreate, rows))[index]).toMatchObject(expected);
   });
+
+  it.each([
+    {
+      name: "the last edge pattern at the end",
+      expected: { id: "users.create/E40", row: "location:body:null", input: { body: null }, expected: "reject", reason: "type:body", response: { status: 422 } },
+    },
+  ])("returns $name", async ({ expected }) => {
+    expect((await patterns.buildPatterns(usersCreate, rows)).at(-1)).toEqual(expected);
+  });
+
+  it.each([
+    { name: "the first edge pattern right after the combination patterns", expected: { id: "users.create/E1", row: "edge:age:boolean", expected: "reject" } },
+  ])("returns $name", async ({ expected }) => {
+    const all = await patterns.buildPatterns(usersCreate, rows);
+
+    expect(all[all.findLastIndex((pattern) => pattern.row === "combination") + 1]).toMatchObject(expected);
+  });
 });
 
 describe("checkCoverage", () => {

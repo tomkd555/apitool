@@ -372,7 +372,7 @@ Each response has two required keys:
 | `status` | The HTTP status code, an integer from 100 to 599 |
 | `schema` | The [schema](#schemas) of the response body |
 
-The schemas become the response sections of the OpenAPI and Markdown documents and the output types in the generated code. Each generated test pattern records the `status` of the response it expects.
+The schemas become the response sections of the OpenAPI and Markdown documents and the output types in the generated code. The generated tests give each output type a valid value and values that violate its constraints. The tool generates this test for each output type that has at least one valid value. Each generated test pattern records the `status` of the response it expects.
 
 A schema under `output`, or under the `response` of a rule, differs from a schema under `input` in these points:
 
