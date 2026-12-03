@@ -2,7 +2,7 @@
 import type { CommandSpec } from "@/lib/commands"
 
 export const COMMAND_SET: CommandSpec[] = [
-  { id: "save", place: "quick-access", tab: "", group: "", label: "上書き保存", size: "small", action: "save", keys: "Ctrl+S", keytip: "1", enabledWhen: "always" },
+  { id: "save", place: "quick-access", tab: "", group: "", label: "保存", size: "small", action: "save", keys: "Ctrl+S", keytip: "1", enabledWhen: "always" },
   { id: "undo", place: "quick-access", tab: "", group: "", label: "元に戻す", size: "small", action: "undo", keys: "Ctrl+Z", keytip: "2", enabledWhen: "元に戻せる操作がある" },
   { id: "redo", place: "quick-access", tab: "", group: "", label: "やり直し", size: "small", action: "redo", keys: "Ctrl+Y", keytip: "3", enabledWhen: "やり直せる操作がある" },
   { id: "back", place: "file-view", tab: "", group: "", label: "戻る", size: "", action: "back", keys: "none", keytip: "B", enabledWhen: "always" },

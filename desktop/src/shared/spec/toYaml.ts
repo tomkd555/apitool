@@ -63,6 +63,7 @@ function examplesNode(examples: ExamplesDraft): MapNode {
 function schemaNode(schema: SchemaDraft, nested: boolean): MapNode {
   if (schema.type === '') return { map: [] }
   const map: Entry[] = [['type', schema.type]]
+  if (schema.title !== '') map.push(['title', text(schema.title)])
   const numeric = (key: 'minLength' | 'maxLength' | 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum' | 'multipleOf' | 'minItems' | 'maxItems'): void => {
     if (schema[key] !== '') map.push([key, number(schema[key])])
   }

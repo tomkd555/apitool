@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as load from "../../src/core/load.js";
+import type { ArraySchema, ObjectSchema, Spec } from "../../src/core/schema.js";
 import { fixtureText } from "../helpers.js";
 
 const OUTPUT = `
@@ -39,6 +40,9 @@ function ruleWith(rule: string): string {
 }
 
 const formatError = (location: string) => expect.objectContaining({ errors: [expect.objectContaining({ code: "spec_format", location })] });
+
+const titleError = (location: string) =>
+  expect.objectContaining({ errors: [expect.objectContaining({ code: "spec_format", location, message: expect.stringMatching(/^Write "title" as a string/) })] });
 
 describe("parseSpec", () => {
   it.each([
@@ -99,6 +103,75 @@ describe("parseSpec", () => {
     { name: "a number bound that underflows to 0", text: schemaOf("{ type: number, minimum: 1e-400 }"), error: formatError("input.body.target.schema.minimum") },
     { name: "an integer bound written with a fraction past the 17th digit", text: schemaOf("{ type: integer, maximum: 10.00000000000000001 }"), error: formatError("input.body.target.schema.maximum") },
     { name: "groups nested 300 deep", text: schemaOf(`{ type: string, pattern: "${"(".repeat(300)}a${")".repeat(300)}" }`, "  examples: { valid: a, invalid: b }"), error: formatError("input.body.target.schema.pattern") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+
+  it.each([
+    { name: "a string", schema: "{ type: string, title: aaa }", read: (s: Spec) => s.items[0]?.schema },
+    { name: "an integer", schema: "{ type: integer, title: aaa }", read: (s: Spec) => s.items[0]?.schema },
+    { name: "a number", schema: "{ type: number, title: aaa }", read: (s: Spec) => s.items[0]?.schema },
+    { name: "a boolean", schema: "{ type: boolean, title: aaa }", read: (s: Spec) => s.items[0]?.schema },
+    { name: "an array", schema: "{ type: array, title: aaa, items: { type: string } }", read: (s: Spec) => s.items[0]?.schema },
+    { name: "an object", schema: "{ type: object, title: aaa }", read: (s: Spec) => s.items[0]?.schema },
+    {
+      name: "an array element",
+      schema: "{ type: array, items: { type: string, title: aaa } }",
+      read: (s: Spec) => (s.items[0]?.schema as ArraySchema).items,
+    },
+    {
+      name: "a property",
+      schema: "{ type: object, properties: { code: { type: string, title: aaa } } }",
+      read: (s: Spec) => (s.items[0]?.schema as ObjectSchema).properties[0]?.schema,
+    },
+  ])("keeps the title of $name", ({ schema, read }) => {
+    expect(read(load.parseSpec(schemaOf(schema)))?.title).toBe("aaa");
+  });
+
+  it.each([
+    { name: "an input item without a title", text: schemaOf("{ type: string }"), expected: false },
+    { name: "an input item with a title", text: schemaOf("{ type: string, title: aaa }"), expected: true },
+  ])("sets the title key only for $name", ({ text, expected }) => {
+    expect("title" in (load.parseSpec(text).items[0]?.schema as object)).toBe(expected);
+  });
+
+  it.each([
+    {
+      name: "an output schema",
+      text: specWith("a:\n  required: true\n  schema: { type: boolean }").replace("accepted: { status: 200, schema: { type: object } }", "accepted: { status: 200, schema: { type: object, title: aaa } }"),
+      read: (s: Spec) => s.output.accepted.schema.title,
+    },
+    {
+      name: "a rule response schema",
+      text: ruleWith("id: r\nwhen: { plan: free }\nforbid: [coupon]\nresponse: { status: 409, schema: { type: object, title: aaa } }"),
+      read: (s: Spec) => s.rules[0]?.response?.schema.title,
+    },
+  ])("keeps the title of $name", ({ text, read }) => {
+    expect(read(load.parseSpec(text))).toBe("aaa");
+  });
+
+  it.each([
+    { name: "an empty title", text: schemaOf('{ type: string, title: "" }'), error: titleError("input.body.target.schema.title") },
+    { name: "a number as title", text: schemaOf("{ type: integer, title: 1 }"), error: titleError("input.body.target.schema.title") },
+    { name: "a boolean as title", text: schemaOf("{ type: boolean, title: true }"), error: titleError("input.body.target.schema.title") },
+    { name: "a list as title", text: schemaOf("{ type: array, title: [a], items: { type: string } }"), error: titleError("input.body.target.schema.title") },
+    { name: "a mapping as title", text: schemaOf("{ type: object, title: { a: b } }"), error: titleError("input.body.target.schema.title") },
+    { name: "a null title", text: schemaOf("{ type: string, title: }"), error: titleError("input.body.target.schema.title") },
+    {
+      name: "an empty property title",
+      text: schemaOf('{ type: object, properties: { code: { type: string, title: "" } } }'),
+      error: titleError("input.body.target.schema.properties.code.title"),
+    },
+    {
+      name: "an empty output title",
+      text: specWith("a:\n  required: true\n  schema: { type: boolean }").replace("accepted: { status: 200, schema: { type: object } }", 'accepted: { status: 200, schema: { type: object, title: "" } }'),
+      error: titleError("output.accepted.schema.title"),
+    },
+    {
+      name: "a numeric rule response title",
+      text: ruleWith("id: r\nwhen: { plan: free }\nforbid: [coupon]\nresponse: { status: 409, schema: { type: object, title: 1 } }"),
+      error: titleError("rules[0].response.schema.title"),
+    },
   ])("raises $name", ({ text, error }) => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });

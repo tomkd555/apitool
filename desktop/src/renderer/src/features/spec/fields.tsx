@@ -2,8 +2,10 @@ import { useId, useRef, type ReactNode, type Ref } from 'react'
 import { FormField } from '@/components/form-field'
 import { useLanguage, useStrings } from '@/i18n'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { cn } from '@/lib/utils'
 import { useBlockErrors, useFieldErrors } from './errors'
 import { specStore } from './store'
 
@@ -15,6 +17,19 @@ export interface Option {
   label: string
 }
 
+/** Hides the label of a field whose column or group already names it; a screen reader still reads it. */
+export const LABEL_HIDDEN = '[&>label]:sr-only'
+
+/**
+ * A field shows its errors once the reader has changed it and left it with a value in it. A field left empty shows
+ * none until Generate runs: `changed` holds whether the reader changed the field since it took the focus.
+ */
+function settle(location: string, value: string, changed: { current: boolean }): void {
+  if (value === '') specStore.untouch(location)
+  else if (changed.current) specStore.touch(location)
+  changed.current = false
+}
+
 /** A text field reports its location as the coalescing key, or `coalesceKey` where the location moves with the text. */
 export function TextField({
   label,
@@ -22,20 +37,25 @@ export function TextField({
   onChange,
   location,
   coalesceKey,
+  hint,
   className,
-  inputRef
+  inputRef,
+  inputMode
 }: {
   label: string
   value: string
   onChange: (value: string, key: string) => void
   location: string
   coalesceKey?: string
+  hint?: string
   className?: string
   inputRef?: Ref<HTMLInputElement>
+  inputMode?: 'numeric' | 'decimal'
 }) {
   const errors = useFieldErrors(location)
+  const changed = useRef(false)
   return (
-    <FormField label={label} error={errors.join(' ') || undefined} errorLang="en" className={className}>
+    <FormField label={label} hint={hint} error={errors.join(' ') || undefined} errorLang="en" className={className}>
       {(control) => (
         <Input
           id={control.id}
@@ -43,9 +63,34 @@ export function TextField({
           aria-describedby={control['aria-describedby']}
           ref={inputRef}
           value={value}
-          onChange={(event) => onChange(event.target.value, coalesceKey ?? location)}
-          onBlur={() => specStore.touch(location)}
+          inputMode={inputMode}
+          onChange={(event) => {
+            changed.current = true
+            onChange(event.target.value, coalesceKey ?? location)
+          }}
+          onBlur={() => settle(location, value, changed)}
         />
+      )}
+    </FormField>
+  )
+}
+
+/** A text field of a value the form works out from other fields; it owns no error. */
+export function DerivedField({
+  label,
+  value,
+  onChange,
+  className
+}: {
+  label: string
+  value: string
+  onChange: (value: string) => void
+  className?: string
+}) {
+  return (
+    <FormField label={label} className={className}>
+      {(control) => (
+        <Input id={control.id} value={value} inputMode="numeric" onChange={(event) => onChange(event.target.value)} />
       )}
     </FormField>
   )
@@ -71,20 +116,28 @@ export function SelectField({
 }) {
   const errors = useFieldErrors(location)
   const strings = useStrings()
+  const changed = useRef(false)
   const items = [{ value: null, label: strings.form.notSelected }, ...options]
   return (
     <FormField label={label} error={errors.join(' ') || undefined} errorLang="en" className={className}>
       {(control) => (
         // The select's hidden input is a sibling of the trigger; the wrapper keeps it out of the field's vertical spacing.
         <div>
-          <Select value={value === '' ? null : value} onValueChange={(next) => onChange(next ?? '')} items={items}>
+          <Select
+            value={value === '' ? null : value}
+            onValueChange={(next) => {
+              changed.current = true
+              onChange(next ?? '')
+            }}
+            items={items}
+          >
             <SelectTrigger
               id={control.id}
               aria-invalid={control['aria-invalid']}
               aria-describedby={control['aria-describedby']}
               ref={triggerRef}
               className="w-full min-w-0"
-              onBlur={() => specStore.touch(location)}
+              onBlur={() => settle(location, value, changed)}
             >
               <SelectValue />
             </SelectTrigger>
@@ -102,18 +155,52 @@ export function SelectField({
   )
 }
 
-/** The choices of the required-or-optional select. */
-export function useRequiredOptions(): Option[] {
-  const { form } = useStrings()
-  return [
-    { value: 'true', label: form.requiredOption },
-    { value: 'false', label: form.optionalOption }
-  ]
+/** A checkbox with its label; `checked` null, a value the file leaves out, shows as the mixed state. */
+export function CheckField({
+  label,
+  checked,
+  onChange,
+  location,
+  className,
+  labelClassName
+}: {
+  label: string
+  checked: boolean | null
+  onChange: (checked: boolean) => void
+  location: string
+  className?: string
+  labelClassName?: string
+}) {
+  const errors = useFieldErrors(location)
+  const language = useLanguage()
+  const id = useId()
+  return (
+    <div className={cn('flex flex-col gap-1.5', className)}>
+      <label className="flex h-8 items-center gap-2 text-sm">
+        <Checkbox
+          checked={checked === true}
+          indeterminate={checked === null}
+          aria-invalid={errors.length > 0}
+          aria-describedby={errors.length > 0 ? id : undefined}
+          onCheckedChange={(next) => {
+            onChange(next)
+            specStore.touch(location)
+          }}
+        />
+        <span className={labelClassName}>{label}</span>
+      </label>
+      {errors.length > 0 && (
+        <p id={id} role="alert" lang={language !== 'en' ? 'en' : undefined} className="text-sm text-destructive">
+          {errors.join(' ')}
+        </p>
+      )}
+    </div>
+  )
 }
 
-export function ActionButton({ children, onClick }: { children: ReactNode; onClick: () => void }) {
+export function ActionButton({ children, onClick, className }: { children: ReactNode; onClick: () => void; className?: string }) {
   return (
-    <Button type="button" variant="outline" onClick={onClick} className="self-start">
+    <Button type="button" variant="outline" onClick={onClick} className={cn('self-start', className)}>
       {children}
     </Button>
   )
@@ -156,13 +243,8 @@ export function Section({ title, children }: { title: string; children: ReactNod
   )
 }
 
-export function EmptyState({ text, children }: { text: string; children?: ReactNode }) {
-  return (
-    <div className="flex flex-col items-start gap-2">
-      <p className="text-sm text-muted-foreground">{text}</p>
-      {children}
-    </div>
-  )
+export function EmptyText({ children }: { children: ReactNode }) {
+  return <p className="text-sm text-muted-foreground">{children}</p>
 }
 
 /**

@@ -34,12 +34,12 @@ const INHERITED_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype));
 const DECIMAL = /^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
 
 const SCHEMA_KEYS: Record<(typeof TYPES)[number], string[]> = {
-  string: ["type", "minLength", "maxLength", "enum", "pattern", "format"],
-  integer: ["type", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"],
-  number: ["type", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"],
-  boolean: ["type"],
-  array: ["type", "minItems", "maxItems", "items"],
-  object: ["type", "properties", "required"],
+  string: ["type", "title", "minLength", "maxLength", "enum", "pattern", "format"],
+  integer: ["type", "title", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"],
+  number: ["type", "title", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"],
+  boolean: ["type", "title"],
+  array: ["type", "title", "minItems", "maxItems", "items"],
+  object: ["type", "title", "properties", "required"],
 };
 
 function formatLocation(path: Path): string {
@@ -405,6 +405,11 @@ class Loader {
     else if (typeName === "boolean") schema = { type: "boolean" };
     else if (typeName === "array") schema = this.arraySchema(raw, path, ctx);
     else schema = this.objectSchema(raw, path, ctx);
+    const title = lookup(raw, "title");
+    if (title !== undefined) {
+      if (typeof title !== "string" || title === "") this.error([...path, "title"], 'Write "title" as a string of at least one character.');
+      else if (schema) schema.title = title;
+    }
     return this.errors.length === before ? schema : undefined;
   }
 

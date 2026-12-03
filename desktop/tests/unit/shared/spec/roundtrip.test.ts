@@ -322,3 +322,22 @@ describe('fromYaml of toYaml of a draft with names of 1100 characters', () => {
     expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
   })
 })
+
+describe('fromYaml of toYaml of a draft with titles', () => {
+  it.each([
+    { name: 'plain_text', title: 'あああ' },
+    { name: 'digits', title: '123' },
+    { name: 'yaml_boolean_word', title: 'true' },
+    { name: 'colon_and_hash', title: 'abc: def # ghi' },
+    { name: 'leading_and_trailing_space', title: ' abc ' },
+    { name: 'line_feed', title: 'abc\ndef' }
+  ])('returns the same draft: $name', ({ title }) => {
+    const element = schema({ type: 'string', title })
+    const body = schema({ type: 'object', title, properties: [{ name: 'abc', schema: schema({ type: 'array', title, items: element }) }] })
+    const draft = validDraft({
+      input: [{ location: 'body', items: [item('xyz', { schema: body })] }],
+      output: { accepted: response('200', { type: 'integer', title }), rejected: response('400', { type: 'boolean', title }) }
+    })
+    expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
+  })
+})

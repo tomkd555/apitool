@@ -24,9 +24,9 @@ const choice = (patch: Partial<Choice>): Choice => ({
   ...patch
 })
 
-const NO_PRODUCT = '生成するものを選択してください。'
-const NO_LANG = '言語を選択してください。'
-const NO_FOLDER = '出力先フォルダーを選択してください。'
+const NO_PRODUCT = ja.generate.noProduct
+const NO_LANG = ja.generate.noLanguage
+const NO_FOLDER = ja.generate.noFolder
 
 describe('choiceMessages', () => {
   it.each([
@@ -60,7 +60,7 @@ describe('failureText', () => {
   it.each([
     { name: 'spec', failure: { ok: false as const, code: 'spec' as const, messages: ['あああ', 'abc'] }, expected: 'あああ\nabc' },
     { name: 'write', failure: { ok: false as const, code: 'write' as const, messages: ['abc'] }, expected: 'abc' },
-    { name: 'request', failure: { ok: false as const, code: 'request' as const, messages: [] }, expected: '生成の指定を確認してください。' }
+    { name: 'request', failure: { ok: false as const, code: 'request' as const, messages: [] }, expected: ja.generate.badRequest }
   ])('returns the text of the error dialog for the $name code', ({ failure, expected }) => {
     expect(failureText(failure, ja)).toBe(expected)
   })
@@ -123,9 +123,9 @@ describe('choiceMessages in English', () => {
     {
       name: 'nothing_ticked_and_no_folder',
       patch: { documents: false, validators: false, tests: false, langs: [], outDir: '' },
-      expected: { products: 'Select what to generate.', langs: null, folder: 'Select an output folder.' }
+      expected: { products: en.generate.noProduct, langs: null, folder: en.generate.noFolder }
     },
-    { name: 'code_without_language', patch: { langs: [] }, expected: { products: null, langs: 'Select a language.', folder: null } }
+    { name: 'code_without_language', patch: { langs: [] }, expected: { products: null, langs: en.generate.noLanguage, folder: null } }
   ])('returns the message under each field for $name', ({ patch, expected }) => {
     expect(choiceMessages(choice(patch), en)).toEqual(expected)
   })
@@ -149,13 +149,13 @@ describe('failureMessage', () => {
       name: 'request_in_japanese',
       strings: ja,
       failure: { ok: false as const, code: 'request' as const, messages: [] },
-      expected: '生成の指定を確認してください。'
+      expected: ja.generate.badRequest
     },
     {
       name: 'request_in_english',
       strings: en,
       failure: { ok: false as const, code: 'request' as const, messages: [] },
-      expected: 'Check the choices for the generation.'
+      expected: en.generate.badRequest
     }
   ])('returns the dialog text of the $name case', ({ strings, failure, expected }) => {
     expect(failureMessage(failure, strings)).toEqual(expected)

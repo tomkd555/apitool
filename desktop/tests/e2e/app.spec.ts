@@ -3,12 +3,14 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { _electron as electron, expect, test } from '@playwright/test'
-import type { ElectronApplication, Page } from '@playwright/test'
+import type { ElectronApplication, Locator, Page } from '@playwright/test'
 
 const mainEntry = join(__dirname, '..', '..', 'out', 'main', 'index.js')
 const fixture = join(__dirname, '..', '..', '..', 'tests', 'fixtures', 'specs', 'users.create.yaml')
 // Set to the exe under dist-test/win-unpacked to run the same tests on the packaged test build.
 const packagedExecutable = process.env.E2E_EXECUTABLE
+// Set to 1 to watch a run: the window shows, and each test waits before it closes the window.
+const shown = process.env.E2E_SHOW_WINDOW === '1'
 
 let userDataDir: string
 let outputDir: string
@@ -20,7 +22,7 @@ async function launch(): Promise<void> {
   const args = ['--lang=ja', `--user-data-dir=${userDataDir}`]
   app = await electron.launch({
     ...(packagedExecutable ? { executablePath: packagedExecutable, args } : { args: [mainEntry, ...args] }),
-    env: { ...process.env, E2E_HIDE_WINDOW: '1' }
+    env: { ...process.env, E2E_HIDE_WINDOW: shown ? '0' : '1' }
   })
   page = await app.firstWindow()
   await page.waitForLoadState('load')
@@ -48,9 +50,32 @@ async function closeApp(): Promise<void> {
 }
 
 const endpointField = () => page.getByLabel('endpoint', { exact: true })
+const pathField = () => page.getByLabel('path', { exact: true })
 const statusBar = () => page.locator('[data-region="status-bar"]')
 const commandArea = () => page.locator('[data-region="command-area"]')
 const fileView = () => page.locator('[data-region="file-view"]')
+const yamlPane = () => page.getByRole('region', { name: 'YAML' })
+const category = (name: string) => page.getByRole('tab', { name: new RegExp(`^${name}`) })
+const body = () => page.getByRole('region', { name: 'リクエストボディ' })
+
+async function openFixture(): Promise<void> {
+  await answerOpenDialog(fixture)
+  await page.locator('[data-file-tab]').click()
+  await fileView().locator('[data-command="open"]').click()
+  await expect(endpointField()).toHaveValue('users.create')
+}
+
+/** Adds an item under the body and returns the body, where the fields of its one row are. */
+async function addBodyItem(): Promise<Locator> {
+  await category('インプット').click()
+  await body().getByRole('button', { name: '項目を追加' }).click()
+  return body()
+}
+
+async function chooseType(row: Locator, type: string): Promise<void> {
+  await row.getByRole('combobox', { name: 'データ型' }).click()
+  await page.getByRole('option', { name: type, exact: true }).click()
+}
 
 test.beforeEach(async () => {
   userDataDir = mkdtempSync(join(tmpdir(), 'app-e2e-'))
@@ -59,6 +84,7 @@ test.beforeEach(async () => {
 })
 
 test.afterEach(async () => {
+  if (shown) await page.waitForTimeout(1500)
   await closeApp()
   rmSync(userDataDir, { recursive: true, force: true })
   rmSync(outputDir, { recursive: true, force: true })
@@ -72,26 +98,265 @@ test.describe('main window', () => {
 
   test('shows the save prompt for a changed form and stays open when it is cancelled', async () => {
     await endpointField().fill('あああ')
-    await expect(page.getByRole('region', { name: 'YAML' })).toContainText('endpoint: あああ')
+    await expect(yamlPane()).toContainText('endpoint: あああ')
 
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
 
-    await expect(page.getByText('このファイルの変更内容を保存しますか?')).toBeVisible()
+    await expect(page.getByText('変更内容を保存しますか?')).toBeVisible()
     await page.getByRole('button', { name: 'キャンセル' }).click()
 
-    await expect(page.getByText('このファイルの変更内容を保存しますか?')).toBeHidden()
+    await expect(page.getByText('変更内容を保存しますか?')).toBeHidden()
     expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1)
+  })
+
+  test('enables copy on the ribbon once the text of endpoint is selected', async () => {
+    await endpointField().fill('あああ')
+    const copy = commandArea().locator('[data-command="copy"]')
+    await expect(copy).toHaveAttribute('aria-disabled', 'true')
+
+    await endpointField().press('Control+a')
+
+    await expect(copy).not.toHaveAttribute('aria-disabled', /.*/)
+  })
+})
+
+test.describe('categories', () => {
+  test('shows the basic fields at start', async () => {
+    await expect(category('基本情報')).toHaveAttribute('aria-selected', 'true')
+    await expect(endpointField()).toBeVisible()
+  })
+
+  test('shows the input category in place of the basic fields once it is chosen', async () => {
+    await category('インプット').click()
+
+    await expect(body()).toBeVisible()
+    await expect(endpointField()).toBeHidden()
+  })
+
+  test('shows the count of items beside the input category', async () => {
+    await openFixture()
+
+    await expect(category('インプット')).toHaveText(/インプット\s*4/)
+  })
+
+  test('returns to the basic fields when a file is opened', async () => {
+    await category('レスポンス').click()
+
+    await openFixture()
+
+    await expect(category('基本情報')).toHaveAttribute('aria-selected', 'true')
+  })
+})
+
+test.describe('messages', () => {
+  test('shows no message for an empty endpoint that took the focus and lost it', async () => {
+    await endpointField().focus()
+    await pathField().focus()
+
+    await expect(endpointField()).toHaveAttribute('aria-invalid', 'false')
+    await expect(statusBar()).toHaveText(/エラー: 0/)
+  })
+
+  test('shows a message under endpoint once a value outside its format is typed and left', async () => {
+    await endpointField().fill('ABC')
+    await pathField().focus()
+
+    await expect(endpointField()).toHaveAttribute('aria-invalid', 'true')
+  })
+
+  test('removes the message under endpoint once its value is cleared and left', async () => {
+    await endpointField().fill('ABC')
+    await pathField().focus()
+    await endpointField().fill('')
+    await pathField().focus()
+
+    await expect(endpointField()).toHaveAttribute('aria-invalid', 'false')
+  })
+
+  test('shows no message in an item row just added', async () => {
+    const row = await addBodyItem()
+    await row.getByRole('textbox', { name: '論理名' }).fill('あああ')
+    await row.getByRole('textbox', { name: '物理名' }).focus()
+
+    await expect(row.locator('[aria-invalid="true"]')).toHaveCount(0)
+    await expect(statusBar()).toHaveText(/エラー: 0/)
+  })
+
+  test('moves to the category and the field of the first message when generate runs', async () => {
+    await openFixture()
+    await category('インプット').click()
+    await body().getByRole('textbox', { name: '物理名' }).first().fill('a.b')
+    await category('基本情報').click()
+
+    await commandArea().locator('[data-command="app-01"]').click()
+
+    await expect(category('インプット')).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('[data-category="input"] :focus')).toHaveCount(1)
+  })
+})
+
+test.describe('input', () => {
+  test('puts the focus in the logical name of an item row just added', async () => {
+    const row = await addBodyItem()
+
+    await expect(row.getByRole('textbox', { name: '論理名' })).toBeFocused()
+  })
+
+  test('writes the logical name, the physical name and the date format of one item row', async () => {
+    const row = await addBodyItem()
+    await row.getByRole('textbox', { name: '論理名' }).fill('あああ')
+    await row.getByRole('textbox', { name: '物理名' }).fill('abc')
+    await chooseType(row, 'date')
+
+    await expect(yamlPane()).toContainText('abc:')
+    await expect(yamlPane()).toContainText('title: あああ')
+    await expect(yamlPane()).toContainText('format: date')
+  })
+
+  test('offers the nine data types', async () => {
+    const row = await addBodyItem()
+    await row.getByRole('combobox', { name: 'データ型' }).click()
+
+    await expect(page.getByRole('option')).toHaveText([
+      '選択してください',
+      'integer',
+      'decimal',
+      'string',
+      'date',
+      'datetime',
+      'boolean',
+      'uuid',
+      'array',
+      'object'
+    ])
+  })
+
+  test('writes the range from 0 to 999 for an integer of 3 digits', async () => {
+    const row = await addBodyItem()
+    await chooseType(row, 'integer')
+    await row.getByRole('textbox', { name: '整数部の桁数' }).fill('3')
+
+    await expect(row.getByRole('textbox', { name: '最小値' })).toHaveValue('0')
+    await expect(row.getByRole('textbox', { name: '最大値' })).toHaveValue('999')
+    await expect(yamlPane()).toContainText('minimum: 0')
+    await expect(yamlPane()).toContainText('maximum: 999')
+  })
+
+  test('writes the range to 99999.99 and multipleOf 0.01 for a decimal of 5 and 2 digits', async () => {
+    const row = await addBodyItem()
+    await chooseType(row, 'decimal')
+    await row.getByRole('textbox', { name: '整数部の桁数' }).fill('5')
+    await row.getByRole('textbox', { name: '小数点以下の桁数' }).fill('2')
+
+    await expect(yamlPane()).toContainText('type: number')
+    await expect(yamlPane()).toContainText('minimum: 0')
+    await expect(yamlPane()).toContainText('maximum: 99999.99')
+    await expect(yamlPane()).toContainText('multipleOf: 0.01')
+  })
+
+  test('keeps a range typed after the digits', async () => {
+    const row = await addBodyItem()
+    await chooseType(row, 'integer')
+    await row.getByRole('textbox', { name: '整数部の桁数' }).fill('3')
+    await row.getByRole('textbox', { name: '最大値' }).fill('120')
+
+    await expect(yamlPane()).toContainText('maximum: 120')
+    await expect(row.getByRole('textbox', { name: '整数部の桁数' })).toHaveValue('3')
+  })
+
+  test('writes minLength and maxLength for the digits of a string', async () => {
+    const row = await addBodyItem()
+    await chooseType(row, 'string')
+    await row.getByRole('textbox', { name: '最小文字数' }).fill('1')
+    await row.getByRole('textbox', { name: '最大文字数' }).fill('50')
+
+    await expect(yamlPane()).toContainText('minLength: 1')
+    await expect(yamlPane()).toContainText('maxLength: 50')
+  })
+
+  test('writes required false once the required box of an item is unticked', async () => {
+    const row = await addBodyItem()
+    await row.getByRole('checkbox', { name: '必須' }).click()
+
+    await expect(yamlPane()).toContainText('required: false')
+  })
+
+  test('writes a property of an object with its logical name', async () => {
+    const row = await addBodyItem()
+    await row.getByRole('textbox', { name: '物理名' }).fill('abc')
+    await chooseType(row, 'object')
+    await row.getByRole('button', { name: 'プロパティを追加' }).click()
+    await row.getByRole('textbox', { name: '論理名' }).nth(1).fill('あああ')
+    await row.getByRole('textbox', { name: '物理名' }).nth(1).fill('def')
+    await row.getByRole('combobox', { name: 'データ型' }).nth(1).click()
+    await page.getByRole('option', { name: 'boolean', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('properties:')
+    await expect(yamlPane()).toContainText('def:')
+    await expect(yamlPane()).toContainText('title: あああ')
+  })
+
+  test('takes the body out of the file once its last item is removed', async () => {
+    const row = await addBodyItem()
+    await expect(yamlPane()).toContainText('body:')
+
+    await row.getByRole('button', { name: /を削除$/ }).click()
+
+    await expect(yamlPane()).not.toContainText('input:')
+    await expect(body()).toContainText('項目がありません。')
+  })
+})
+
+test.describe('rules', () => {
+  test('shows the condition row and both item lists of a rule just added', async () => {
+    await category('バリデーション').click()
+    await page.getByRole('button', { name: '条件を追加' }).click()
+
+    await expect(page.getByRole('combobox', { name: '対象項目' })).toBeVisible()
+    await expect(page.getByRole('group', { name: '必須項目' })).toContainText('任意項目がありません。')
+    await expect(page.getByRole('group', { name: '禁止項目' })).toContainText('任意項目がありません。')
+  })
+
+  test('lists an optional item with its logical name under both item lists', async () => {
+    const row = await addBodyItem()
+    await row.getByRole('textbox', { name: '論理名' }).fill('あああ')
+    await row.getByRole('textbox', { name: '物理名' }).fill('abc')
+    await row.getByRole('checkbox', { name: '必須' }).click()
+    await category('バリデーション').click()
+    await page.getByRole('button', { name: '条件を追加' }).click()
+
+    await expect(page.getByRole('group', { name: '必須項目' }).getByRole('checkbox', { name: 'あああ (abc)' })).toBeVisible()
+    await expect(page.getByRole('group', { name: '禁止項目' }).getByRole('checkbox', { name: 'あああ (abc)' })).toBeVisible()
+  })
+
+  test('writes the item ticked under the required items of a rule', async () => {
+    await openFixture()
+    await category('バリデーション').click()
+    await page.getByRole('button', { name: '条件を追加' }).click()
+    const added = page.locator('[data-category="rules"] li').last()
+    await added.getByRole('group', { name: '必須項目' }).getByRole('checkbox', { name: 'coupon' }).click()
+
+    await expect(yamlPane()).toContainText('require: - coupon')
+  })
+})
+
+test.describe('output', () => {
+  test('writes the status code and the data type of the accepted response', async () => {
+    await category('レスポンス').click()
+    const output = page.locator('[data-category="output"]')
+    await output.getByRole('textbox', { name: 'ステータスコード' }).first().fill('201')
+    await output.getByRole('combobox', { name: 'データ型' }).first().click()
+    await page.getByRole('option', { name: 'object', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('status: 201')
+    await expect(yamlPane()).toContainText('type: object')
   })
 })
 
 test.describe('generate', () => {
   test('writes the documents and the TypeScript code of an opened and edited spec', async () => {
-    await answerOpenDialog(fixture)
-    await page.locator('[data-file-tab]').click()
-    await fileView().locator('[data-command="open"]').click()
-
-    await expect(endpointField()).toHaveValue('users.create')
-    await expect(page.getByRole('region', { name: 'YAML' })).toContainText('endpoint: users.create')
+    await openFixture()
+    await expect(yamlPane()).toContainText('endpoint: users.create')
 
     await endpointField().fill('users.signup')
     await commandArea().locator('[data-command="app-01"]').click()
@@ -99,11 +364,11 @@ test.describe('generate', () => {
     const dialog = page.getByRole('dialog')
     await dialog.getByRole('checkbox', { name: 'TypeScript' }).click()
     await answerOpenDialog(outputDir)
-    await dialog.getByRole('button', { name: '参照' }).click()
+    await dialog.getByRole('button', { name: '参照...' }).click()
     await expect(dialog.getByLabel('出力先フォルダー')).toHaveValue(outputDir)
-    await dialog.getByRole('button', { name: '生成', exact: true }).click()
+    await dialog.getByRole('button', { name: 'コード生成', exact: true }).click()
 
-    await expect(dialog.getByText('生成しました')).toBeVisible()
+    await expect(dialog.getByText('生成が完了しました')).toBeVisible()
     const written = [
       'docs/openapi.yaml',
       'docs/api-spec.md',
@@ -120,6 +385,23 @@ test.describe('generate', () => {
     expect(readFileSync(join(outputDir, 'docs', 'openapi.yaml'), 'utf-8')).toContain('operationId: users.signup')
   })
 
+  test('writes the logical name of an item into the generated documents', async () => {
+    await openFixture()
+    await category('インプット').click()
+    await body().getByRole('textbox', { name: '論理名' }).first().fill('あああ')
+    await commandArea().locator('[data-command="app-01"]').click()
+
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('checkbox', { name: 'TypeScript' }).click()
+    await answerOpenDialog(outputDir)
+    await dialog.getByRole('button', { name: '参照...' }).click()
+    await dialog.getByRole('button', { name: 'コード生成', exact: true }).click()
+    await expect(dialog.getByText('生成が完了しました')).toBeVisible()
+
+    expect(readFileSync(join(outputDir, 'docs', 'openapi.yaml'), 'utf-8')).toContain('title: あああ')
+    expect(readFileSync(join(outputDir, 'docs', 'api-spec.md'), 'utf-8')).toContain('| `あああ` |')
+  })
+
   test('shows a message under endpoint and no dialog for a blank document', async () => {
     await commandArea().locator('[data-command="app-01"]').click()
 
@@ -127,27 +409,7 @@ test.describe('generate', () => {
     await expect(endpointField()).toBeFocused()
     await expect(page.getByRole('dialog')).toHaveCount(0)
     // The count item returns when the result message, shown for 5 seconds, ends.
-    await expect(statusBar()).toHaveText(/エラー\s*[1-9]\d*/, { timeout: 15000 })
-  })
-})
-
-test.describe('form', () => {
-  test('puts the focus in the item name of a row added under a new location', async () => {
-    await page.getByRole('combobox', { name: '場所を追加' }).click()
-    await page.getByRole('option', { name: 'body' }).click()
-    await page.getByRole('button', { name: '項目を追加' }).click()
-
-    await expect(page.getByRole('textbox', { name: '項目名' })).toBeFocused()
-  })
-
-  test('enables copy on the ribbon once the text of endpoint is selected', async () => {
-    await endpointField().fill('あああ')
-    const copy = commandArea().locator('[data-command="copy"]')
-    await expect(copy).toHaveAttribute('aria-disabled', 'true')
-
-    await endpointField().press('Control+a')
-
-    await expect(copy).not.toHaveAttribute('aria-disabled', /.*/)
+    await expect(statusBar()).toHaveText(/エラー: [1-9]\d*/, { timeout: 15000 })
   })
 })
 

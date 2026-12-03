@@ -1,7 +1,7 @@
 import type { ResponseDraft, SpecDraft } from '../../../../shared/spec/draft'
 import { useStrings } from '@/i18n'
 import { BlockErrors, Section, TextField, type Change } from './fields'
-import { SchemaEditor } from './SchemaEditor'
+import { SchemaHeader, SchemaRow } from './SchemaRows'
 
 /** A response: its status code and its schema. */
 export function ResponseEditor({
@@ -24,12 +24,17 @@ export function ResponseEditor({
         onChange={(status, key) => onChange({ ...response, status }, key)}
         className="max-w-48"
       />
-      <SchemaEditor
-        schema={response.schema}
-        onChange={(schema, key) => onChange({ ...response, schema }, key)}
-        location={`${location}.schema`}
-        input={false}
-      />
+      <div className="flex flex-col gap-2">
+        <SchemaHeader />
+        <SchemaRow
+          schema={response.schema}
+          onChange={(schema, key) => onChange({ ...response, schema }, key)}
+          location={`${location}.schema`}
+          input={false}
+          depth={0}
+          lead={{ fixedName: form.responseBody }}
+        />
+      </div>
     </div>
   )
 }
@@ -48,7 +53,7 @@ export function OutputSection({ draft, onChange }: { draft: SpecDraft; onChange:
           onChange={(next, key) => onChange({ ...draft, output: { ...draft.output, accepted: next } }, key)}
         />
       </div>
-      <div className="flex flex-col gap-4 border-t border-border pt-4">
+      <div className="flex flex-col gap-4 border-t border-border pt-6">
         <h3 className="text-base font-medium">{form.rejectedResponse}</h3>
         <ResponseEditor
           response={rejected}

@@ -32,6 +32,8 @@ export interface PropertyDraft {
  */
 export interface SchemaDraft {
   type: TypeName | ''
+  /** The logical name; '' stands for no `title`. */
+  title: string
   minLength: string
   maxLength: string
   /** The members in order; an empty list stands for no `enum`. */
@@ -108,6 +110,7 @@ export interface SpecDraft {
 export function emptySchema(): SchemaDraft {
   return {
     type: '',
+    title: '',
     minLength: '',
     maxLength: '',
     enum: [],

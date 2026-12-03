@@ -132,3 +132,22 @@ describe('specStore touch and revealAll', () => {
     expect(specStore.get().showAll).toEqual(true)
   })
 })
+
+describe('specStore.untouch', () => {
+  it.each([
+    { name: 'touched_location', touched: ['endpoint', 'path'], location: 'endpoint', expected: ['path'] },
+    { name: 'location_never_touched', touched: ['path'], location: 'endpoint', expected: ['path'] }
+  ])('returns the other touched locations for $name', ({ touched, location, expected }) => {
+    for (const entry of touched) specStore.touch(entry)
+    specStore.untouch(location)
+    expect([...specStore.get().touched]).toEqual(expected)
+  })
+})
+
+describe('specStore.replace opened count', () => {
+  it('counts one more opened document', () => {
+    const before = specStore.get().opened
+    specStore.replace(named('bbb'), { showAll: false })
+    expect(specStore.get().opened).toEqual(before + 1)
+  })
+})

@@ -356,3 +356,40 @@ describe('toYaml', () => {
     expect(text.endsWith('\n\n')).toBe(false)
   })
 })
+
+describe('toYaml of a title', () => {
+  const body = (fields: Parameters<typeof schema>[0]): string =>
+    toYaml(validDraft({ input: [{ location: 'body', items: [item('abc', { schema: schema(fields) })] }] }))
+
+  it.each([
+    {
+      name: 'a title after the type',
+      fields: { type: 'integer' as const, title: 'あああ', minimum: '1' },
+      expected: lines('      schema:', '        type: integer', '        title: あああ', '        minimum: 1')
+    },
+    {
+      name: 'no key for an empty title',
+      fields: { type: 'integer' as const, title: '', minimum: '1' },
+      expected: lines('      schema:', '        type: integer', '        minimum: 1')
+    },
+    {
+      name: 'a title of digits in quotes',
+      fields: { type: 'boolean' as const, title: '123' },
+      expected: lines('      schema:', '        type: boolean', '        title: "123"')
+    },
+    {
+      name: 'the titles of an array and of its element',
+      fields: { type: 'array' as const, title: 'あああ', items: schema({ type: 'string', title: 'いいい' }) },
+      expected: lines(
+        '      schema:',
+        '        type: array',
+        '        title: あああ',
+        '        items:',
+        '          type: string',
+        '          title: いいい'
+      )
+    }
+  ])('writes $name', ({ fields, expected }) => {
+    expect(body(fields)).toContain(expected)
+  })
+})

@@ -215,11 +215,21 @@ class Reader {
       if (type === '') return out
       out.type = type
     }
-    const allowed = ['type', ...(out.type === '' ? [] : KEYWORDS[out.type]), ...(out.type === 'string' && nested ? ['examples'] : [])]
+    const allowed = [
+      'type',
+      ...(out.type === '' ? [] : ['title', ...KEYWORDS[out.type]]),
+      ...(out.type === 'string' && nested ? ['examples'] : [])
+    ]
     const map = this.formatMap(node, location, allowed)
     const at = (key: string): string => join(location, key)
     const numeric = (key: 'minLength' | 'maxLength' | 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum' | 'multipleOf' | 'minItems' | 'maxItems'): void => {
       if (map.has(key)) out[key] = this.number(map.get(key), at(key))
+    }
+    if (map.has('title')) {
+      const title = this.string(map.get('title'), at('title'))
+      // The form writes no key for an empty title, so a file that holds one cannot be shown.
+      if (title === '') this.bad(at('title'), map.get('title'))
+      out.title = title ?? ''
     }
     if (out.type === 'string') {
       numeric('minLength')

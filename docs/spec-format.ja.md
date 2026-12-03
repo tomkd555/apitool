@@ -164,7 +164,7 @@ __defineGetter__  __defineSetter__  __lookupGetter__  __lookupSetter__
 
 ## スキーマ
 
-スキーマは、`type` と、そのデータ型のキーワードを持つキーと値の組です。キーワードは JSON Schema に従いますが、使用できるキーワードは次の表のとおりで、`uniqueItems` のようなほかのキーワードはエラーになります。
+スキーマは、`type` と、そのデータ型のキーワードを持つキーと値の組です。キーワードは JSON Schema に従いますが、使用できるキーワードは次の表のキーワードと [`title`](#title) で、`uniqueItems` のようなほかのキーワードはエラーになります。
 
 | `type` | キーワード |
 | --- | --- |
@@ -176,6 +176,18 @@ __defineGetter__  __defineSetter__  __lookupGetter__  __lookupSetter__
 | `object` | `properties`、`required` |
 
 また、スキーマは、`items` と `properties` を通して、何階層でも入れ子にできます。
+
+### `title`
+
+どのデータ型のスキーマにも、表のキーワードに加えて、任意のキーワード `title` を記述できます。`title` は、そのスキーマが表す項目、プロパティ、配列の要素、レスポンスの論理名で、1文字以上の文字列です。
+
+```yaml
+age:
+  required: true
+  schema: { type: integer, title: 年齢, minimum: 18, maximum: 120 }
+```
+
+`export-openapi` は、`title` を OpenAPI の文書のスキーマと、Markdown の仕様書の項目の表の `Title` 列に出力します。`title` を記述しても、バリデーションコードと生成されるテストは変わりません。
 
 ### `string`
 
