@@ -8,16 +8,16 @@
 
 [English](README.md) | [日本語](README.ja.md)
 
-apitool is a CLI and MCP server that deterministically generates API documents, validation code and test code from an API's input and output spec written in YAML.
+apitool is a command-line tool and an MCP server. From a YAML spec of an API's input and output, it deterministically generates the API documents, the validation code and the test code.
 
 ## Features
 
-* One YAML spec produces the API documents, the type definitions and the test code.
-* The generated code targets TypeScript, Python and Java.
-* The tool also generates a handler for AWS Lambda or Azure Functions that passes each HTTP request to the validation code and answers with the response of the spec.
-* The tool generates exhaustive pattern tests with PICT, a combinatorial testing tool.
-* The generated tests also try the edges of each data type, format and pattern, such as 29 February and a lone surrogate, on the input and on the output data types.
-* Claude Code and Codex can use the tool through MCP.
+* From one YAML spec, apitool generates the API documents, the type definitions and the test code.
+* Generated code targets TypeScript, Python and Java.
+* For AWS Lambda and Azure Functions, apitool also generates a handler. The handler passes each HTTP request to the validation code and returns the status that the spec defines for the result, with the body that your callback returns.
+* apitool uses PICT, a combinatorial testing tool, to choose test inputs that cover every pair of values of any two inputs, or every triple with `combination: 3`.
+* Edge-case tests try boundary values for each data type, `format` and regex `pattern` in both the input and the output schema, such as 29 February and a lone surrogate.
+* Claude Code and Codex can use apitool through MCP.
 
 ## Installation
 
@@ -81,16 +81,16 @@ apitool generate-tests --endpoint users.create --lang typescript --out ./generat
 
 ### 3. Generate a serverless handler
 
-Add `--platform aws-lambda` or `--platform azure-functions` to the two generate commands:
+Add `--platform aws-lambda` or `--platform azure-functions` to `generate-stubs` and `generate-tests`:
 
 ```bash
 apitool generate-stubs --endpoint users.create --lang typescript --platform aws-lambda --out ./generated
 apitool generate-tests --endpoint users.create --lang typescript --platform aws-lambda --out ./generated
 ```
 
-`generate-stubs` then also writes `generated/users.create.aws-lambda.ts`, and `generate-tests` also writes `generated/users.create.aws-lambda.test.ts` and `generated/users.create.requests.json`. You write the callbacks that return the response bodies.
+`generate-stubs` then also writes `generated/users.create.aws-lambda.ts`, and `generate-tests` also writes `generated/users.create.aws-lambda.test.ts` and `generated/users.create.requests.json`. You write the callbacks that return the response bodies, and the handler calls them.
 
-The keys `language` and `platform` in the spec file set the same choices, and the commands then work without `--lang` and `--platform`:
+The keys `language` and `platform` in the spec file set the same choices as `--lang` and `--platform`. When the spec sets them, you can run the commands without those options:
 
 ```yaml
 endpoint: users.create
@@ -106,7 +106,7 @@ platform: aws-lambda
 
 ## Use as an MCP server
 
-Claude Code and Codex can call the tools directly.
+Register apitool as an MCP server so that Claude Code and Codex can call its commands as MCP tools.
 
 ```bash
 # Register with Claude Code
@@ -115,15 +115,17 @@ claude mcp add apitool -- apitool mcp
 
 ## Desktop application
 
-The `desktop` folder holds an Electron application that writes a spec file from a form and generates the same documents and code. See [desktop/README.md](desktop/README.md).
+The `desktop` folder holds an Electron application. It writes a spec file from the values entered in its form, and from that spec it generates the same documents and code as the CLI. See [desktop/README.md](desktop/README.md).
 
 ## Generated code and libraries
 
-| Language | Validation / type definitions | Test framework | AWS Lambda handler | Azure Functions handler |
+The generated code depends on these libraries in each target language.
+
+| Language | Validation and type library | Test library | AWS Lambda handler dependencies | Azure Functions handler dependencies |
 | ----- | ----- | ----- | ----- | ----- |
 | **TypeScript** | Zod 4.6+ | Vitest / fast-check | @types/aws-lambda 8.10.164 | @azure/functions 4.17.1 |
 | **Python** | Pydantic 2 | pytest / Hypothesis | Pydantic 2 | azure-functions 2.4.0 |
-| **Java** (21+) | Jakarta Validation / Jackson 3 | JUnit 6 | aws-lambda-java-core 1.4.1 | azure-functions-java-library 3.3.0 |
+| **Java** | Jakarta Validation / Jackson 3 | JUnit 6 | aws-lambda-java-core 1.4.1 | azure-functions-java-library 3.3.0 |
 
 ## Development
 

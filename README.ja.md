@@ -8,15 +8,15 @@
 
 [English](README.md) | [日本語](README.ja.md)
 
-API の入出力仕様（YAML）から、仕様書・バリデーションコード・テストコードを決定論的に自動生成する CLI / MCP サーバーツールです。
+API の入出力仕様（YAML）から、仕様書・バリデーションコード・テストコードを決定論的に自動生成する CLI ツールと MCP サーバーです。
 
 ## 特長
 
-* 単一の YAML 仕様から、仕様書、型定義、テストコードを一括で生成します。
+* YAML で書いた仕様ファイル 1 つから、仕様書、型定義、テストコードを一括で生成します。
 * TypeScript、Python、Java に対応しています。
-* AWS Lambda と Azure Functions のハンドラーも生成します。ハンドラーは HTTP リクエストをバリデーションコードに渡し、仕様のレスポンスを返します。
-* PICT（組合せテストツール）を利用して、全パターンを網羅するテストを自動生成します。
-* 生成されるテストは、データ型、フォーマット、パターンの境界値（2月29日や、対になっていないサロゲートなど）も、Input と Output のデータ型に入力します。
+* AWS Lambda と Azure Functions のハンドラーも生成します。ハンドラーは HTTP リクエストをバリデーションコードに渡し、仕様に定義したレスポンスを返します。
+* PICT（組合せテストツール）を利用して、どの 2 つの入力項目についても値の組合せをすべて網羅するテストを自動生成します（`combination: 3` では 3 項目の組合せ）。
+* 生成されるテストでは、データ型、`format`、正規表現の `pattern` ごとの境界値（2月29日、対になっていないサロゲートなど）も、入力値と出力値に使います。
 * Claude Code や Codex から、MCP で利用できます。
 
 ## インストール
@@ -63,7 +63,7 @@ output:
       properties: { errors: { type: array, items: { type: string } } }
 ```
 
-仕様ファイルのすべてのキーは、[仕様ファイルの形式](docs/spec-format.ja.md) で定義しています。
+仕様ファイルで使えるすべてのキーは、[仕様ファイルの形式](docs/spec-format.ja.md) で説明しています。
 
 ### 2. コマンド実行
 
@@ -81,14 +81,14 @@ apitool generate-tests --endpoint users.create --lang typescript --out ./generat
 
 ### 3. サーバーレスのハンドラーの生成
 
-2つの生成コマンドに、`--platform aws-lambda` または `--platform azure-functions` を追加します。
+`generate-stubs` と `generate-tests` に、`--platform` で `aws-lambda` または `azure-functions` を指定します。
 
 ```bash
 apitool generate-stubs --endpoint users.create --lang typescript --platform aws-lambda --out ./generated
 apitool generate-tests --endpoint users.create --lang typescript --platform aws-lambda --out ./generated
 ```
 
-このとき、`generate-stubs` は `generated/users.create.aws-lambda.ts` も出力します。また、`generate-tests` は `generated/users.create.aws-lambda.test.ts` と `generated/users.create.requests.json` も出力します。レスポンスのボディを返すコールバックは、開発者が記述します。
+このとき、`generate-stubs` は `generated/users.create.aws-lambda.ts` も出力します。`generate-tests` は、`generated/users.create.aws-lambda.test.ts` も出力します。リクエストケースファイル `generated/users.create.requests.json` も、`generate-tests` が出力します。ただし、レスポンスのボディを返すコールバックは、開発者が記述します。
 
 仕様ファイルにキー `language` と `platform` を記述すると、`--lang` と `--platform` を省略できます。
 
@@ -106,7 +106,7 @@ platform: aws-lambda
 
 ## MCP サーバーとしての利用
 
-Claude Code や Codex から直接ツールを利用できます。
+Claude Code や Codex に apitool を MCP サーバーとして登録すると、apitool の機能を MCP のツールとして利用できます。
 
 ```bash
 # Claude Code への登録
@@ -115,15 +115,17 @@ claude mcp add apitool -- apitool mcp
 
 ## デスクトップアプリ
 
-`desktop` フォルダーには、フォームから仕様ファイルを作成し、同じ仕様書とコードを生成する Electron アプリがあります。詳しくは [desktop/README.ja.md](desktop/README.ja.md) を参照してください。
+`desktop` フォルダーには Electron アプリがあります。このアプリでは、フォームに入力して仕様ファイルを作成し、CLI と同じ仕様書とコードを生成できます。詳しくは [desktop/README.ja.md](desktop/README.ja.md) を参照してください。
 
 ## 生成物と対応ライブラリ
 
-| 言語 | バリデーション / 型定義 | テストフレームワーク | AWS Lambda のハンドラー | Azure Functions のハンドラー |
+生成されるコードは、言語ごとに次のライブラリを使います。
+
+| 言語 | バリデーションと型定義のライブラリ | テストのライブラリ | AWS Lambda のハンドラーが使うライブラリ | Azure Functions のハンドラーが使うライブラリ |
 | ----- | ----- | ----- | ----- | ----- |
 | **TypeScript** | Zod 4.6+ | Vitest / fast-check | @types/aws-lambda 8.10.164 | @azure/functions 4.17.1 |
 | **Python** | Pydantic 2 | pytest / Hypothesis | Pydantic 2 | azure-functions 2.4.0 |
-| **Java** (21+) | Jakarta Validation / Jackson 3 | JUnit 6 | aws-lambda-java-core 1.4.1 | azure-functions-java-library 3.3.0 |
+| **Java** | Jakarta Validation / Jackson 3 | JUnit 6 | aws-lambda-java-core 1.4.1 | azure-functions-java-library 3.3.0 |
 
 ## 開発
 
