@@ -14,6 +14,8 @@ export interface SpecState {
   touched: ReadonlySet<string>
   /** Whether every error shows, as after Generate has run once and in a document opened from a file. */
   showAll: boolean
+  /** Counts the documents opened; the form starts its own state anew when it changes. */
+  opened: number
 }
 
 let clock: () => number = Date.now
@@ -21,7 +23,7 @@ let undoStack: SpecDraft[] = []
 let redoStack: SpecDraft[] = []
 let lastKey: string | null = null
 let lastAt = 0
-let state: SpecState = { draft: emptyDraft(), undoDepth: 0, redoDepth: 0, touched: new Set(), showAll: false }
+let state: SpecState = { draft: emptyDraft(), undoDepth: 0, redoDepth: 0, touched: new Set(), showAll: false, opened: 0 }
 const listeners = new Set<() => void>()
 
 function publish(patch: Partial<SpecState>): void {
@@ -79,11 +81,15 @@ export const specStore = {
     undoStack = []
     redoStack = []
     lastKey = null
-    publish({ draft, touched: new Set(), showAll: options.showAll })
+    publish({ draft, touched: new Set(), showAll: options.showAll, opened: state.opened + 1 })
   },
   touch: (location: string) => {
     if (state.touched.has(location)) return
     publish({ touched: new Set([...state.touched, location]) })
+  },
+  untouch: (location: string) => {
+    if (!state.touched.has(location)) return
+    publish({ touched: new Set([...state.touched].filter((entry) => entry !== location)) })
   },
   revealAll: () => {
     if (!state.showAll) publish({ showAll: true })

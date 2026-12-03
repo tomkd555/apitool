@@ -2,46 +2,60 @@ import { useId } from 'react'
 import { Checkbox } from '@/components/ui/checkbox'
 import { useStrings } from '@/i18n'
 import { emptyResponse, type RuleDraft, type SpecDraft, type WhenDraft } from '../../../../shared/spec/draft'
-import { checklistNames, itemSchemaOf, newRule, toggleName, whenItemNames, whenKind } from './edits'
-import { ActionButton, BlockErrors, EmptyState, RemoveButton, SelectField, Section, TextField, useNewRow, type Change } from './fields'
+import { checklistNames, itemSchemaOf, itemTitleOf, newRule, toggleName, whenItemNames, whenKind } from './edits'
+import { ActionButton, BlockErrors, EmptyText, RemoveButton, SelectField, Section, TextField, useNewRow, type Change } from './fields'
 import { ResponseEditor } from './ResponseEditor'
 
-const ROW = 'flex flex-wrap items-end gap-2'
+const ROW = 'flex flex-wrap items-start gap-2'
+/** The button of a row sits beside the fields, under the height of their labels. */
+const BESIDE = 'pt-6.5'
 const BOOLEAN_OPTIONS = [
   { value: 'true', label: 'true' },
   { value: 'false', label: 'false' }
 ]
+
+/** An item as a choice: its logical name with the physical name after it, or the physical name alone. */
+function itemLabel(draft: SpecDraft, name: string): string {
+  const title = itemTitleOf(draft, name)
+  return title === '' ? name : `${title} (${name})`
+}
 
 /** The checkboxes over the optional items, and each name the list already holds. */
 function Checklist({
   legend,
   names,
   held,
+  draft,
   onChange,
   location
 }: {
   legend: string
   names: string[]
   held: string[]
+  draft: SpecDraft
   onChange: (next: string[]) => void
   location: string
 }) {
+  const { form } = useStrings()
   const id = useId()
-  if (names.length === 0) return null
   return (
     <div role="group" aria-labelledby={id} className="flex flex-col gap-2">
       <p id={id} className="text-sm font-medium">
         {legend}
       </p>
       <BlockErrors location={location} />
-      <div className="flex flex-wrap gap-x-4 gap-y-2">
-        {names.map((name) => (
-          <label key={name} className="flex items-center gap-2 text-sm">
-            <Checkbox checked={held.includes(name)} onCheckedChange={(checked) => onChange(toggleName(held, name, checked))} />
-            {name}
-          </label>
-        ))}
-      </div>
+      {names.length === 0 ? (
+        <EmptyText>{form.noOptionalItems}</EmptyText>
+      ) : (
+        <div className="flex flex-wrap gap-x-4 gap-y-2">
+          {names.map((name) => (
+            <label key={name} className="flex items-center gap-2 text-sm">
+              <Checkbox checked={held.includes(name)} onCheckedChange={(checked) => onChange(toggleName(held, name, checked))} />
+              {itemLabel(draft, name)}
+            </label>
+          ))}
+        </div>
+      )}
     </div>
   )
 }
@@ -65,7 +79,7 @@ function WhenRow({
   const schema = itemSchemaOf(draft, row.item)
   const type = schema?.type ?? ''
   const at = `${location}.${row.item}`
-  const names = whenItemNames(draft, row.item).map((name) => ({ value: name, label: name }))
+  const names = whenItemNames(draft, row.item).map((name) => ({ value: name, label: itemLabel(draft, name) }))
   const members = schema?.type === 'string' ? schema.enum : []
   const setValue = (value: string, key?: string) => onChange({ ...row, value, kind: whenKind(type, value) }, key)
   return (
@@ -80,7 +94,7 @@ function WhenRow({
           onChange({ item, value: '', kind: whenKind(next?.type ?? '', '') })
         }}
         triggerRef={firstField}
-        className="min-w-36 flex-1"
+        className="min-w-36 max-w-xs flex-1"
       />
       {type === 'boolean' ? (
         <SelectField
@@ -89,7 +103,7 @@ function WhenRow({
           options={BOOLEAN_OPTIONS}
           location={at}
           onChange={(value) => setValue(value)}
-          className="min-w-36 flex-1"
+          className="min-w-36 max-w-xs flex-1"
         />
       ) : members.length > 0 ? (
         <SelectField
@@ -101,7 +115,7 @@ function WhenRow({
           }))}
           location={at}
           onChange={(value) => setValue(value)}
-          className="min-w-36 flex-1"
+          className="min-w-36 max-w-xs flex-1"
         />
       ) : (
         <TextField
@@ -110,10 +124,12 @@ function WhenRow({
           location={at}
           coalesceKey={`${location}[${row.item}]`}
           onChange={(value, key) => setValue(value, key)}
-          className="min-w-36 flex-1"
+          className="min-w-36 max-w-xs flex-1"
         />
       )}
-      <RemoveButton name={row.item === '' ? form.whenItem : row.item} onClick={onRemove} />
+      <div className={BESIDE}>
+        <RemoveButton name={row.item === '' ? form.whenItem : row.item} onClick={onRemove} />
+      </div>
     </div>
   )
 }
@@ -140,17 +156,19 @@ function RuleBlock({
   const whenRow = useNewRow()
   const setWhen = (when: WhenDraft[], key?: string) => onChange({ ...rule, when }, key)
   return (
-    <li className="flex flex-col gap-4 py-4 first:pt-0 last:pb-0">
+    <li className="flex flex-col gap-4 py-6 first:pt-0 last:pb-0">
       <div className={ROW}>
         <TextField
           label="id"
           value={rule.id}
           location={`${at}.id`}
           onChange={(id, key) => onChange({ ...rule, id }, key)}
-          className="min-w-36 flex-1"
+          className="min-w-36 max-w-md flex-1"
           inputRef={firstField}
         />
-        <RemoveButton name={rule.id === '' ? 'id' : rule.id} onClick={onRemove} />
+        <div className={BESIDE}>
+          <RemoveButton name={rule.id === '' ? 'id' : rule.id} onClick={onRemove} />
+        </div>
       </div>
       <BlockErrors location={at} />
       <div role="group" aria-labelledby={whenId} className="flex flex-col gap-2">
@@ -182,6 +200,7 @@ function RuleBlock({
         legend={form.requireItems}
         names={checklistNames(draft, rule.require)}
         held={rule.require}
+        draft={draft}
         onChange={(require) => onChange({ ...rule, require })}
         location={`${at}.require`}
       />
@@ -189,13 +208,14 @@ function RuleBlock({
         legend={form.forbidItems}
         names={checklistNames(draft, rule.forbid)}
         held={rule.forbid}
+        draft={draft}
         onChange={(forbid) => onChange({ ...rule, forbid })}
         location={`${at}.forbid`}
       />
       <div className="flex flex-col gap-2">
-        <h3 id={responseId} className="text-base font-medium">
+        <p id={responseId} className="text-sm font-medium">
           {form.violationResponse}
-        </h3>
+        </p>
         {rule.response === null ? (
           <ActionButton onClick={() => onChange({ ...rule, response: emptyResponse() })}>{form.addResponse}</ActionButton>
         ) : (
@@ -225,27 +245,23 @@ export function RulesSection({ draft, onChange }: { draft: SpecDraft; onChange: 
   return (
     <Section title={form.rules}>
       {draft.rules.length === 0 ? (
-        <EmptyState text={form.noRules}>
-          <ActionButton onClick={add}>{form.addRule}</ActionButton>
-        </EmptyState>
+        <EmptyText>{form.noRules}</EmptyText>
       ) : (
-        <>
-          <ul className="flex flex-col divide-y divide-border">
-            {draft.rules.map((rule, index) => (
-              <RuleBlock
-                key={index}
-                rule={rule}
-                index={index}
-                draft={draft}
-                onChange={(next, key) => setRules(draft.rules.map((entry, i) => (i === index ? next : entry)), key)}
-                onRemove={() => setRules(draft.rules.filter((_, i) => i !== index))}
-                firstField={row.ref(index)}
-              />
-            ))}
-          </ul>
-          <ActionButton onClick={add}>{form.addRule}</ActionButton>
-        </>
+        <ul className="flex flex-col divide-y divide-border">
+          {draft.rules.map((rule, index) => (
+            <RuleBlock
+              key={index}
+              rule={rule}
+              index={index}
+              draft={draft}
+              onChange={(next, key) => setRules(draft.rules.map((entry, i) => (i === index ? next : entry)), key)}
+              onRemove={() => setRules(draft.rules.filter((_, i) => i !== index))}
+              firstField={row.ref(index)}
+            />
+          ))}
+        </ul>
       )}
+      <ActionButton onClick={add}>{form.addRule}</ActionButton>
     </Section>
   )
 }

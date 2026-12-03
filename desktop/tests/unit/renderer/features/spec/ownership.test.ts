@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isWithin, ownerOf, shownErrors } from '../../../../../src/renderer/src/features/spec/ownership'
+import { categoryOf, isWithin, ownerOf, shownErrors } from '../../../../../src/renderer/src/features/spec/ownership'
 
 describe('isWithin', () => {
   it.each([
@@ -143,5 +143,21 @@ describe('shownErrors', () => {
     }
   ])('returns the shown errors for $name', ({ errors, touched, showAll, expected }) => {
     expect(shownErrors(errors, fields, blocks, new Set(touched), showAll)).toEqual(expected)
+  })
+})
+
+describe('categoryOf', () => {
+  it.each([
+    { name: 'endpoint', location: 'endpoint', expected: 'basic' },
+    { name: 'method', location: 'method', expected: 'basic' },
+    { name: 'path', location: 'path', expected: 'basic' },
+    { name: 'combination', location: 'combination', expected: 'basic' },
+    { name: 'item_under_input', location: 'input.body.abc.schema.type', expected: 'input' },
+    { name: 'item_named_rules_under_input', location: 'input.body.rules', expected: 'input' },
+    { name: 'rule', location: 'rules[0].when', expected: 'rules' },
+    { name: 'response', location: 'output.accepted.status', expected: 'output' },
+    { name: 'whole_file', location: '', expected: null }
+  ])('returns $expected for $name', ({ location, expected }) => {
+    expect(categoryOf(location)).toEqual(expected)
   })
 })

@@ -10,6 +10,7 @@ export type Json = null | boolean | number | string | Json[] | { [key: string]: 
 
 export interface StringSchema {
   type: "string";
+  title?: string;
   minLength?: number;
   maxLength?: number;
   enum?: string[];
@@ -21,6 +22,7 @@ export interface StringSchema {
 
 export interface NumericSchema {
   type: "integer" | "number";
+  title?: string;
   minimum?: number;
   maximum?: number;
   exclusiveMinimum?: number;
@@ -30,10 +32,12 @@ export interface NumericSchema {
 
 export interface BooleanSchema {
   type: "boolean";
+  title?: string;
 }
 
 export interface ArraySchema {
   type: "array";
+  title?: string;
   minItems?: number;
   maxItems?: number;
   items: Schema;
@@ -41,6 +45,7 @@ export interface ArraySchema {
 
 export interface ObjectSchema {
   type: "object";
+  title?: string;
   /** In the order the spec file lists them. */
   properties: Array<{ name: string; schema: Schema }>;
   required: string[];

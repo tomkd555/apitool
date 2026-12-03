@@ -8,9 +8,9 @@ The application runs the apitool core in `../src`, so it produces the same files
 
 ## Use
 
-1. Fill in the form. Its parts are the endpoint, the input items, the rules and the output, and the pane at the right shows the YAML the form writes.
+1. Fill in the form. The list at its left switches between **General**, **Input Parameters**, **Validation Rules** and **Response**, and the pane at the right shows the YAML the form writes.
 2. Save the document as `<endpoint>.yaml`, or open an existing spec file.
-3. Select **Generate** on the ribbon, then choose the files to generate, the languages and an output folder.
+3. Select **Generate** on the ribbon, then choose the target items, the languages and an output folder.
 
 The application writes the documents to `docs` in the output folder and the code of each language to `typescript`, `python` and `java`.
 

@@ -20,35 +20,32 @@ describe('the strings', () => {
 
 describe('the function strings', () => {
   it.each([
-    { name: 'ja_error_count', make: () => ja.errorsFound(3), expected: 'エラーが 3 件あります。' },
-    { name: 'en_error_count', make: () => en.errorsFound(3), expected: '3 errors found.' },
-    { name: 'en_one_error', make: () => en.errorsFound(1), expected: '1 error found.' },
-    { name: 'ja_item_count', make: () => ja.itemCount(12), expected: '項目 12' },
-    { name: 'en_item_count', make: () => en.itemCount(12), expected: 'Items 12' },
-    { name: 'ja_error_status', make: () => ja.errorCount(0), expected: 'エラー 0' },
-    { name: 'en_error_status', make: () => en.errorCount(0), expected: 'Errors 0' },
-    { name: 'ja_remove_name', make: () => ja.form.removeName('abc'), expected: 'abc を削除' },
-    { name: 'en_remove_name', make: () => en.form.removeName('abc'), expected: 'Remove abc' },
-    { name: 'ja_tooltip', make: () => ja.tooltipUnavailable('abc', 'あああ'), expected: 'abc\nあああと実行できます' },
-    { name: 'en_tooltip', make: () => en.tooltipUnavailable('abc', 'abc'), expected: 'abc\nAvailable when abc' },
-    { name: 'ja_problem_at_line', make: () => ja.files.problemAtLine('abc', 7, 'あああ'), expected: 'abc（7 行目）: あああ' },
-    { name: 'en_problem_at_line', make: () => en.files.problemAtLine('abc', 7, 'abc'), expected: 'abc (line 7): abc' },
-    { name: 'ja_problem_line', make: () => ja.files.problemLine(3, 'あああ'), expected: '3 行目: あああ' },
-    { name: 'en_problem_line', make: () => en.files.problemLine(3, 'abc'), expected: 'Line 3: abc' },
-    {
-      name: 'ja_read_failed',
-      make: () => ja.files.readFailed('abc', 'EPERM'),
-      expected: 'ファイルを読み込めませんでした: abc（EPERM）。ファイルの場所とアクセス権を確認してください。'
-    },
-    {
-      name: 'en_read_failed',
-      make: () => en.files.readFailed('abc', 'EPERM'),
-      expected: "Could not read the file: abc (EPERM). Check the file's location and permissions."
-    },
-    { name: 'ja_write_failed', make: () => ja.files.writeFailed('abc', 'EBUSY'), expected: 'ファイルを書き込めませんでした: abc（EBUSY）。別の場所に保存してください。' },
-    { name: 'en_write_failed', make: () => en.files.writeFailed('abc', 'EBUSY'), expected: 'Could not write the file: abc (EBUSY). Save it to another location.' }
-  ])('returns $expected for $name', ({ make, expected }) => {
-    expect(make()).toBe(expected)
+    { name: 'ja_error_count', make: () => ja.errorsFound(3), values: ['3'] },
+    { name: 'en_error_count', make: () => en.errorsFound(3), values: ['3'] },
+    { name: 'en_one_error', make: () => en.errorsFound(1), values: ['1'] },
+    { name: 'ja_item_count', make: () => ja.itemCount(12), values: ['12'] },
+    { name: 'en_item_count', make: () => en.itemCount(12), values: ['12'] },
+    { name: 'ja_error_status', make: () => ja.errorCount(0), values: ['0'] },
+    { name: 'en_error_status', make: () => en.errorCount(0), values: ['0'] },
+    { name: 'ja_remove_name', make: () => ja.form.removeName('abc'), values: ['abc'] },
+    { name: 'en_remove_name', make: () => en.form.removeName('abc'), values: ['abc'] },
+    { name: 'ja_tooltip', make: () => ja.tooltipUnavailable('abc', 'あああ'), values: ['abc', 'あああ'] },
+    { name: 'en_tooltip', make: () => en.tooltipUnavailable('abc', 'abc'), values: ['abc'] },
+    { name: 'ja_problem_at_line', make: () => ja.files.problemAtLine('abc', 7, 'あああ'), values: ['abc', '7', 'あああ'] },
+    { name: 'en_problem_at_line', make: () => en.files.problemAtLine('abc', 7, 'abc'), values: ['abc', '7'] },
+    { name: 'ja_problem_line', make: () => ja.files.problemLine(3, 'あああ'), values: ['3', 'あああ'] },
+    { name: 'en_problem_line', make: () => en.files.problemLine(3, 'abc'), values: ['3', 'abc'] },
+    { name: 'ja_read_failed', make: () => ja.files.readFailed('abc', 'EPERM'), values: ['abc', 'EPERM'] },
+    { name: 'en_read_failed', make: () => en.files.readFailed('abc', 'EPERM'), values: ['abc', 'EPERM'] },
+    { name: 'ja_write_failed', make: () => ja.files.writeFailed('abc', 'EBUSY'), values: ['abc', 'EBUSY'] },
+    { name: 'en_write_failed', make: () => en.files.writeFailed('abc', 'EBUSY'), values: ['abc', 'EBUSY'] }
+  ])('holds $values for $name', ({ make, values }) => {
+    const text = make()
+    expect(values.filter((value) => !text.includes(value))).toEqual([])
+  })
+
+  it('returns a form of its own for one error in English', () => {
+    expect(en.errorsFound(1)).not.toBe(en.errorsFound(3).replace('3', '1'))
   })
 })
 

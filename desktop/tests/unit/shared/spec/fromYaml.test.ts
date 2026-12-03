@@ -486,3 +486,46 @@ describe('fromYaml', () => {
     })
   })
 })
+
+describe('fromYaml of a title', () => {
+  const body = (fields: Parameters<typeof schema>[0]) =>
+    validDraft({ input: [{ location: 'body', items: [item('abc', { schema: schema(fields) })] }] })
+
+  it.each([
+    { name: 'integer', text: bodyItem('type: integer', 'title: あああ'), expected: body({ type: 'integer', title: 'あああ' }) },
+    { name: 'boolean', text: bodyItem('type: boolean', 'title: あああ'), expected: body({ type: 'boolean', title: 'あああ' }) },
+    {
+      name: 'array_and_its_element',
+      text: bodyItem('type: array', 'title: あああ', 'items: { type: string, title: いいい }'),
+      expected: body({ type: 'array', title: 'あああ', items: schema({ type: 'string', title: 'いいい' }) })
+    },
+    {
+      name: 'property',
+      text: bodyItem('type: object', 'properties:', '  ghi: { type: number, title: あああ }'),
+      expected: body({ type: 'object', properties: [{ name: 'ghi', schema: schema({ type: 'number', title: 'あああ' }) }] })
+    },
+    { name: 'quoted_number', text: bodyItem('type: string', 'title: "123"'), expected: body({ type: 'string', title: '123' }) }
+  ])('returns the draft with the title for $name', ({ text, expected }) => {
+    expect(fromYaml(text)).toEqual({ ok: true, draft: expected, comments: false })
+  })
+
+  it.each([
+    {
+      name: 'empty_title',
+      text: bodyItem('type: string', 'title: ""'),
+      expected: [{ location: 'input.body.abc.schema.title', line: 10, message: BAD }]
+    },
+    {
+      name: 'number_as_title',
+      text: bodyItem('type: string', 'title: 5'),
+      expected: [{ location: 'input.body.abc.schema.title', line: 10, message: BAD }]
+    },
+    {
+      name: 'title_without_type',
+      text: bodyItem('title: あああ'),
+      expected: [{ location: 'input.body.abc.schema.title', line: 9, message: unknown('title') }]
+    }
+  ])('returns a problem at the title for $name', ({ text, expected }) => {
+    expect(fromYaml(text)).toEqual({ ok: false, problems: expected })
+  })
+})

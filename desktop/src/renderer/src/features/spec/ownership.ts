@@ -11,6 +11,17 @@ export interface ShownError {
   message: string
 }
 
+/** The categories of the form, in the order the list at its left shows them. */
+export const CATEGORIES = ['basic', 'input', 'rules', 'output'] as const
+export type Category = (typeof CATEGORIES)[number]
+
+/** The category whose fields hold `location`, and null for the empty location, which belongs to the whole file. */
+export function categoryOf(location: string): Category | null {
+  const head = location.split(/[.[]/, 1)[0]
+  if (head === '') return null
+  return head === 'input' || head === 'rules' || head === 'output' ? head : 'basic'
+}
+
 /** Whether `location` equals `container` or lies inside it, at a `.` or `[` boundary. The empty container holds every location. */
 export function isWithin(location: string, container: string): boolean {
   if (container === '') return true

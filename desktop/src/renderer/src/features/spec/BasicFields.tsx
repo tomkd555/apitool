@@ -8,7 +8,7 @@ const COMBINATION_OPTIONS = [
   { value: '3', label: '3' }
 ]
 
-/** The first group of the form: `endpoint`, `method`, `path` and `combination`. */
+/** The category of the endpoint itself: `endpoint`, `method`, `path` and `combination`. */
 export function BasicFields({ draft, onChange }: { draft: SpecDraft; onChange: Change<SpecDraft> }) {
   const { form } = useStrings()
   return (
@@ -18,6 +18,7 @@ export function BasicFields({ draft, onChange }: { draft: SpecDraft; onChange: C
           label="endpoint"
           value={draft.endpoint}
           location="endpoint"
+          hint={form.endpointHint}
           onChange={(endpoint, key) => onChange({ ...draft, endpoint }, key)}
           className="min-w-48 flex-1"
         />
@@ -35,11 +36,12 @@ export function BasicFields({ draft, onChange }: { draft: SpecDraft; onChange: C
           label="path"
           value={draft.path}
           location="path"
+          hint={form.pathHint}
           onChange={(path, key) => onChange({ ...draft, path }, key)}
           className="min-w-48 flex-1"
         />
         <SelectField
-          label="combination"
+          label={form.combination}
           value={draft.combination}
           options={COMBINATION_OPTIONS}
           location="combination"

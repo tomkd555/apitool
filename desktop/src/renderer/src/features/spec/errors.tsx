@@ -13,20 +13,26 @@ import {
 } from 'react'
 import { check, type CheckError } from '../../../../shared/spec/check'
 import type { SpecDraft } from '../../../../shared/spec/draft'
-import { shownErrors } from './ownership'
+import { categoryStore } from './category'
+import { CATEGORIES, categoryOf, shownErrors, type Category } from './ownership'
 import { useSpec } from './store'
 
 export { isWithin, ownerOf, shownErrors } from './ownership'
 
 type Kind = 'field' | 'block'
 
+type Counts = Record<Category, number>
+
 interface ErrorsContextValue {
   register: (kind: Kind, location: string) => () => void
   shown: ReadonlyMap<string, string[]>
+  /** The number of errors each category shows. */
+  counts: Counts
 }
 
 const NONE: string[] = []
-const ErrorsContext = createContext<ErrorsContextValue>({ register: () => () => {}, shown: new Map() })
+const noCounts = (): Counts => ({ basic: 0, input: 0, rules: 0, output: 0 })
+const ErrorsContext = createContext<ErrorsContextValue>({ register: () => () => {}, shown: new Map(), counts: noCounts() })
 
 let checked: { draft: SpecDraft; errors: CheckError[] } | null = null
 
@@ -58,12 +64,23 @@ export function useShownCount(): number {
   )
 }
 
-/** Moves the focus to the first field in error, or to the first message of a block, once the errors are on the page. */
+/**
+ * Moves the focus to the first field in error, or to the first message of a block, once the errors are on the page.
+ * The form shows the category that holds it first.
+ */
 export function focusFirstError(): void {
   requestAnimationFrame(() => {
-    document
-      .querySelector<HTMLElement>('[data-region="document"] [aria-invalid="true"], [data-region="document"] [data-block-error]')
-      ?.focus()
+    const target = document.querySelector<HTMLElement>(
+      '[data-region="document"] [aria-invalid="true"], [data-region="document"] [data-block-error]'
+    )
+    if (!target) return
+    const category = target.closest<HTMLElement>('[data-category]')?.dataset.category
+    if (category === undefined || category === categoryStore.get()) {
+      target.focus()
+      return
+    }
+    if ((CATEGORIES as readonly string[]).includes(category)) categoryStore.set(category as Category)
+    requestAnimationFrame(() => target.focus())
   })
 }
 
@@ -93,11 +110,14 @@ export function ErrorsProvider({ children }: { children: ReactNode }) {
   )
   const value = useMemo(() => {
     const shown = new Map<string, string[]>()
+    const counts = noCounts()
     for (const { owner, message } of resolved) {
       const key = `${owner.kind}:${owner.location}`
       shown.set(key, [...(shown.get(key) ?? []), message])
+      const category = categoryOf(owner.location)
+      if (category) counts[category] += 1
     }
-    return { register, shown }
+    return { register, shown, counts }
   }, [register, resolved])
 
   useEffect(() => {
@@ -112,6 +132,11 @@ function useShown(kind: Kind, location: string): string[] {
   const { register, shown } = useContext(ErrorsContext)
   useLayoutEffect(() => register(kind, location), [register, kind, location])
   return shown.get(`${kind}:${location}`) ?? NONE
+}
+
+/** The number of errors each category shows; the list at the left of the form prints them. */
+export function useCategoryErrors(): Counts {
+  return useContext(ErrorsContext).counts
 }
 
 /** Registers a field at `location` and returns the messages it shows. */

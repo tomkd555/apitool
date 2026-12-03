@@ -164,7 +164,7 @@ Hyphens, spaces and upper-case letters are valid, as in `X-Request-Date` and `fr
 
 ## Schemas
 
-A schema is a mapping with a `type` and the keywords of that type. The keywords follow JSON Schema, and the set is limited to this table. Any other keyword, such as `uniqueItems`, is an error.
+A schema is a mapping with a `type` and the keywords of that type. The keywords follow JSON Schema, and the set is limited to this table and [`title`](#title). Any other keyword, such as `uniqueItems`, is an error.
 
 | `type` | Keywords |
 | --- | --- |
@@ -176,6 +176,18 @@ A schema is a mapping with a `type` and the keywords of that type. The keywords 
 | `object` | `properties`, `required` |
 
 Schemas nest to any depth through `items` and `properties`.
+
+### `title`
+
+A schema of every type also takes the optional keyword `title`, the logical name of what the schema describes. An item, a property, an array element and a response can each have one. It is a string of one or more characters.
+
+```yaml
+age:
+  required: true
+  schema: { type: integer, title: Age, minimum: 18, maximum: 120 }
+```
+
+`export-openapi` writes `title` into the schema of the OpenAPI document and into the `Title` column of the item table of the Markdown document. A `title` changes neither the validation code nor the generated tests.
 
 ### `string`
 

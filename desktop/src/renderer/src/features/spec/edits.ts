@@ -17,8 +17,110 @@ export function newItem(): ItemDraft {
   return { name: '', required: true, schema: emptySchema(), examples: null }
 }
 
+/** A new rule: one empty row under `when`, which a rule needs at least one of. */
 export function newRule(): RuleDraft {
-  return { id: '', when: [], require: [], forbid: [], response: null }
+  return { id: '', when: [{ item: '', value: '', kind: 'string' }], require: [], forbid: [], response: null }
+}
+
+/** The choices of the data type pull-down: a `type`, or a `format` of a string. `decimal` stands for the type `number`. */
+export const KINDS = ['integer', 'decimal', 'string', 'date', 'datetime', 'boolean', 'uuid', 'array', 'object'] as const
+export type Kind = (typeof KINDS)[number]
+
+const KIND_TYPE: Record<Kind, TypeName> = {
+  integer: 'integer',
+  decimal: 'number',
+  string: 'string',
+  date: 'string',
+  datetime: 'string',
+  boolean: 'boolean',
+  uuid: 'string',
+  array: 'array',
+  object: 'object'
+}
+const KIND_FORMAT: Record<Kind, SchemaDraft['format']> = {
+  integer: '',
+  decimal: '',
+  string: '',
+  date: 'date',
+  datetime: 'date-time',
+  boolean: '',
+  uuid: 'uuid',
+  array: '',
+  object: ''
+}
+
+/** The choice of the data type pull-down that shows a schema, and '' for a schema without a type. */
+export function kindOf(schema: SchemaDraft): Kind | '' {
+  if (schema.type === '') return ''
+  if (schema.type === 'number') return 'decimal'
+  if (schema.type !== 'string') return schema.type
+  if (schema.format === 'date-time') return 'datetime'
+  return schema.format === '' ? 'string' : schema.format
+}
+
+/** The schema of a changed data type: the title stays, every other keyword starts empty, and a format choice sets `format`. */
+export function changeKind(schema: SchemaDraft, kind: Kind | ''): SchemaDraft {
+  if (kindOf(schema) === kind) return schema
+  if (kind === '') return { ...emptySchema(), title: schema.title }
+  const type = KIND_TYPE[kind]
+  return { ...emptySchema(), type, title: schema.title, format: KIND_FORMAT[kind], items: type === 'array' ? emptySchema() : null }
+}
+
+/** The most digits a number holds in all, which is the limit of the significant digits of a bound. */
+const MAX_DIGITS = 15
+/** The most digits after the decimal point that `multipleOf` holds. */
+const MAX_FRACTION_DIGITS = 6
+const PLAIN_BOUND = /^([0-9]+)(\.[0-9]+)?$/
+const ALL_NINES = /^9+(\.9+)?$/
+const POWER_OF_TEN = /^(1|0\.(0*)1)$/
+
+function nines(whole: number, fraction: number): string {
+  return '9'.repeat(whole) + (fraction > 0 ? `.${'9'.repeat(fraction)}` : '')
+}
+
+function count(text: string, least: number, most: number): number | null {
+  if (!/^[0-9]+$/.test(text)) return null
+  const value = Number(text)
+  return value >= least && value <= most ? value : null
+}
+
+/**
+ * The digits a numeric schema shows: `whole` counts the digits before the decimal point of `maximum`, and `fraction`
+ * the digits after the point that a `multipleOf` of 1, 0.1, 0.01 and so on allows. Each is '' where the schema gives none.
+ */
+export function digitsOf(schema: SchemaDraft): { whole: string; fraction: string } {
+  const bound = PLAIN_BOUND.exec(schema.maximum)
+  const step = POWER_OF_TEN.exec(schema.multipleOf)
+  return {
+    whole: bound ? String(bound[1].replace(/^0+(?=[0-9])/, '').length) : '',
+    fraction: step ? String(step[2] === undefined ? 0 : step[2].length + 1) : ''
+  }
+}
+
+/**
+ * The schema with `text` digits before the decimal point: `maximum` becomes that many nines, with the nines of the
+ * fraction digits after them, and an absent lower bound becomes 0. An empty `text` removes `maximum`; a text that is
+ * no count from 1 to the digits a number can hold changes nothing.
+ */
+export function setWholeDigits(schema: SchemaDraft, text: string): SchemaDraft {
+  if (text === '') return { ...schema, maximum: '' }
+  const fraction = Number(digitsOf(schema).fraction)
+  const whole = count(text, 1, MAX_DIGITS - fraction)
+  if (whole === null) return schema
+  const open = schema.minimum === '' && schema.exclusiveMinimum === ''
+  return { ...schema, maximum: nines(whole, fraction), exclusiveMaximum: '', minimum: open ? '0' : schema.minimum }
+}
+
+/**
+ * The schema of a decimal with `text` digits after the decimal point: `multipleOf` becomes 1, 0.1, 0.01 and so on, and
+ * a `maximum` made of nines alone takes that many nines after its point. An empty `text` removes `multipleOf`.
+ */
+export function setFractionDigits(schema: SchemaDraft, text: string): SchemaDraft {
+  const whole = ALL_NINES.test(schema.maximum) ? schema.maximum.split('.')[0].length : null
+  const fraction = text === '' ? 0 : count(text, 0, Math.min(MAX_FRACTION_DIGITS, MAX_DIGITS - (whole ?? 0)))
+  if (fraction === null) return schema
+  const multipleOf = text === '' ? '' : fraction === 0 ? '1' : `0.${'0'.repeat(fraction - 1)}1`
+  return { ...schema, multipleOf, maximum: whole === null ? schema.maximum : nines(whole, fraction) }
 }
 
 /** The schema of a changed `type`: every keyword starts empty, and an `array` gets an empty element schema. */
@@ -104,6 +206,11 @@ function itemsOf(draft: SpecDraft): ItemDraft[] {
 /** The schema of the first item directly under a location with this name. */
 export function itemSchemaOf(draft: SpecDraft, name: string): SchemaDraft | undefined {
   return itemsOf(draft).find((item) => item.name === name)?.schema
+}
+
+/** The logical name of the first item directly under a location with this name, and '' where it has none. */
+export function itemTitleOf(draft: SpecDraft, name: string): string {
+  return itemSchemaOf(draft, name)?.title ?? ''
 }
 
 /** The names a `when` row can choose: items of type string, integer, number or boolean, and the row's own item. */

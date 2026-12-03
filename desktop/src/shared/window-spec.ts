@@ -56,7 +56,7 @@ export const WINDOW_SPEC: WindowSpec = {
     "生成"
   ],
   "closePrompt": {
-    "sentence": "このファイルの変更内容を保存しますか?",
+    "sentence": "変更内容を保存しますか?",
     "buttons": [
       "保存",
       "保存しない",

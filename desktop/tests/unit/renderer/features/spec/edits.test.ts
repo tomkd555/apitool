@@ -1,14 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import {
   addProperty,
+  changeKind,
   changeType,
   checklistNames,
+  digitsOf,
   examplesFor,
   itemSchemaOf,
+  itemTitleOf,
+  kindOf,
   newItem,
+  newRule,
   removeProperty,
   renameProperty,
+  setFractionDigits,
   setPropertyRequired,
+  setWholeDigits,
   suggestedFileName,
   toggleName,
   whenItemNames,
@@ -344,5 +351,213 @@ describe('withInput', () => {
     for (const name of ['xy', 'xyz', 'xyz2']) draft = withInput(draft, body(typed(name, 'string'), typed('xyz', 'integer')))
 
     expect(draft.rules).toEqual(rows)
+  })
+})
+
+describe('newRule', () => {
+  it('returns a rule with one empty row under when', () => {
+    expect(newRule()).toEqual({ id: '', when: [{ item: '', value: '', kind: 'string' }], require: [], forbid: [], response: null })
+  })
+})
+
+describe('kindOf', () => {
+  it.each([
+    { name: 'no_type', from: emptySchema(), expected: '' },
+    { name: 'integer', from: schema({ type: 'integer' }), expected: 'integer' },
+    { name: 'number', from: schema({ type: 'number' }), expected: 'decimal' },
+    { name: 'string_without_format', from: schema({ type: 'string', maxLength: '5' }), expected: 'string' },
+    { name: 'string_with_date', from: schema({ type: 'string', format: 'date' }), expected: 'date' },
+    { name: 'string_with_date_time', from: schema({ type: 'string', format: 'date-time' }), expected: 'datetime' },
+    { name: 'string_with_uuid', from: schema({ type: 'string', format: 'uuid' }), expected: 'uuid' },
+    { name: 'boolean', from: schema({ type: 'boolean' }), expected: 'boolean' },
+    { name: 'array', from: schema({ type: 'array', items: emptySchema() }), expected: 'array' },
+    { name: 'object', from: schema({ type: 'object' }), expected: 'object' }
+  ])('returns $expected for $name', ({ from, expected }) => {
+    expect(kindOf(from)).toEqual(expected)
+  })
+})
+
+describe('changeKind', () => {
+  it.each([
+    { name: 'integer', kind: 'integer' as const, expected: schema({ type: 'integer' }) },
+    { name: 'decimal', kind: 'decimal' as const, expected: schema({ type: 'number' }) },
+    { name: 'date', kind: 'date' as const, expected: schema({ type: 'string', format: 'date' }) },
+    { name: 'datetime', kind: 'datetime' as const, expected: schema({ type: 'string', format: 'date-time' }) },
+    { name: 'uuid', kind: 'uuid' as const, expected: schema({ type: 'string', format: 'uuid' }) },
+    { name: 'boolean', kind: 'boolean' as const, expected: schema({ type: 'boolean' }) },
+    { name: 'array', kind: 'array' as const, expected: schema({ type: 'array', items: emptySchema() }) },
+    { name: 'object', kind: 'object' as const, expected: schema({ type: 'object' }) },
+    { name: 'not_selected', kind: '' as const, expected: emptySchema() }
+  ])('returns the empty schema of the data type for $name', ({ kind, expected }) => {
+    expect(changeKind(schema({ type: 'string', minLength: '1', enum: ['abc'], pattern: 'abc' }), kind)).toEqual(expected)
+  })
+
+  it.each([
+    {
+      name: 'string_to_date',
+      from: schema({ type: 'string', maxLength: '5' }),
+      kind: 'date' as const,
+      expected: schema({ type: 'string', format: 'date' })
+    },
+    {
+      name: 'date_to_string',
+      from: schema({ type: 'string', format: 'date' }),
+      kind: 'string' as const,
+      expected: schema({ type: 'string' })
+    }
+  ])('drops the keywords of the earlier choice for $name', ({ from, kind, expected }) => {
+    expect(changeKind(from, kind)).toEqual(expected)
+  })
+
+  it.each([
+    { name: 'to_integer', kind: 'integer' as const, expected: schema({ type: 'integer', title: 'あああ' }) },
+    { name: 'to_not_selected', kind: '' as const, expected: schema({ title: 'あああ' }) }
+  ])('keeps the title for $name', ({ kind, expected }) => {
+    expect(changeKind(schema({ type: 'string', title: 'あああ', maxLength: '5' }), kind)).toEqual(expected)
+  })
+
+  it('returns the same schema for the same data type', () => {
+    const from = schema({ type: 'string', format: 'date' })
+    expect(changeKind(from, 'date')).toBe(from)
+  })
+})
+
+describe('digitsOf', () => {
+  it.each([
+    { name: 'no_bound', from: schema({ type: 'integer' }), expected: { whole: '', fraction: '' } },
+    { name: 'maximum_999', from: schema({ type: 'integer', maximum: '999' }), expected: { whole: '3', fraction: '' } },
+    { name: 'maximum_120', from: schema({ type: 'integer', maximum: '120' }), expected: { whole: '3', fraction: '' } },
+    { name: 'maximum_0', from: schema({ type: 'integer', maximum: '0' }), expected: { whole: '1', fraction: '' } },
+    { name: 'maximum_with_leading_zeros', from: schema({ type: 'integer', maximum: '007' }), expected: { whole: '1', fraction: '' } },
+    { name: 'negative_maximum', from: schema({ type: 'integer', maximum: '-5' }), expected: { whole: '', fraction: '' } },
+    { name: 'exponent_maximum', from: schema({ type: 'number', maximum: '1e3' }), expected: { whole: '', fraction: '' } },
+    {
+      name: 'decimal_5_and_2',
+      from: schema({ type: 'number', maximum: '99999.99', multipleOf: '0.01' }),
+      expected: { whole: '5', fraction: '2' }
+    },
+    { name: 'multiple_of_1', from: schema({ type: 'number', multipleOf: '1' }), expected: { whole: '', fraction: '0' } },
+    { name: 'multiple_of_0_000001', from: schema({ type: 'number', multipleOf: '0.000001' }), expected: { whole: '', fraction: '6' } },
+    { name: 'multiple_of_0_5', from: schema({ type: 'number', multipleOf: '0.5' }), expected: { whole: '', fraction: '' } }
+  ])('returns the digits for $name', ({ from, expected }) => {
+    expect(digitsOf(from)).toEqual(expected)
+  })
+})
+
+describe('setWholeDigits', () => {
+  it.each([
+    {
+      name: 'integer_3',
+      from: schema({ type: 'integer' }),
+      text: '3',
+      expected: schema({ type: 'integer', minimum: '0', maximum: '999' })
+    },
+    {
+      name: 'integer_15',
+      from: schema({ type: 'integer' }),
+      text: '15',
+      expected: schema({ type: 'integer', minimum: '0', maximum: '999999999999999' })
+    },
+    {
+      name: 'existing_minimum',
+      from: schema({ type: 'integer', minimum: '-5', maximum: '9' }),
+      text: '2',
+      expected: schema({ type: 'integer', minimum: '-5', maximum: '99' })
+    },
+    {
+      name: 'existing_exclusive_minimum',
+      from: schema({ type: 'integer', exclusiveMinimum: '0' }),
+      text: '2',
+      expected: schema({ type: 'integer', exclusiveMinimum: '0', maximum: '99' })
+    },
+    {
+      name: 'existing_exclusive_maximum',
+      from: schema({ type: 'integer', minimum: '1', exclusiveMaximum: '50' }),
+      text: '2',
+      expected: schema({ type: 'integer', minimum: '1', maximum: '99' })
+    },
+    {
+      name: 'decimal_5_beside_2_fraction_digits',
+      from: schema({ type: 'number', multipleOf: '0.01' }),
+      text: '5',
+      expected: schema({ type: 'number', minimum: '0', maximum: '99999.99', multipleOf: '0.01' })
+    },
+    {
+      name: 'empty_text',
+      from: schema({ type: 'integer', minimum: '0', maximum: '999' }),
+      text: '',
+      expected: schema({ type: 'integer', minimum: '0' })
+    }
+  ])('returns the range for $name', ({ from, text, expected }) => {
+    expect(setWholeDigits(from, text)).toEqual(expected)
+  })
+
+  it.each([
+    { name: 'zero', from: schema({ type: 'integer', maximum: '9' }), text: '0' },
+    { name: 'sixteen', from: schema({ type: 'integer', maximum: '9' }), text: '16' },
+    { name: 'letters', from: schema({ type: 'integer', maximum: '9' }), text: 'abc' },
+    { name: 'negative', from: schema({ type: 'integer', maximum: '9' }), text: '-1' },
+    { name: 'fourteen_beside_2_fraction_digits', from: schema({ type: 'number', multipleOf: '0.01' }), text: '14' }
+  ])('returns the same schema for $name', ({ from, text }) => {
+    expect(setWholeDigits(from, text)).toBe(from)
+  })
+})
+
+describe('setFractionDigits', () => {
+  it.each([
+    {
+      name: '2_beside_nines',
+      from: schema({ type: 'number', minimum: '0', maximum: '99999' }),
+      text: '2',
+      expected: schema({ type: 'number', minimum: '0', maximum: '99999.99', multipleOf: '0.01' })
+    },
+    {
+      name: '0_beside_nines',
+      from: schema({ type: 'number', maximum: '99.99', multipleOf: '0.01' }),
+      text: '0',
+      expected: schema({ type: 'number', maximum: '99', multipleOf: '1' })
+    },
+    {
+      name: '6_without_maximum',
+      from: schema({ type: 'number' }),
+      text: '6',
+      expected: schema({ type: 'number', multipleOf: '0.000001' })
+    },
+    {
+      name: 'maximum_of_other_digits',
+      from: schema({ type: 'number', maximum: '120' }),
+      text: '1',
+      expected: schema({ type: 'number', maximum: '120', multipleOf: '0.1' })
+    },
+    {
+      name: 'empty_text',
+      from: schema({ type: 'number', minimum: '0', maximum: '99999.99', multipleOf: '0.01' }),
+      text: '',
+      expected: schema({ type: 'number', minimum: '0', maximum: '99999' })
+    }
+  ])('returns multipleOf and the maximum for $name', ({ from, text, expected }) => {
+    expect(setFractionDigits(from, text)).toEqual(expected)
+  })
+
+  it.each([
+    { name: 'seven', from: schema({ type: 'number' }), text: '7' },
+    { name: 'letters', from: schema({ type: 'number' }), text: 'abc' },
+    { name: '6_beside_10_whole_digits', from: schema({ type: 'number', maximum: '9999999999' }), text: '6' }
+  ])('returns the same schema for $name', ({ from, text }) => {
+    expect(setFractionDigits(from, text)).toBe(from)
+  })
+})
+
+describe('itemTitleOf', () => {
+  const draft = validDraft({
+    input: [{ location: 'body', items: [item('abc', { schema: schema({ type: 'string', title: 'あああ' }) }), item('xyz')] }]
+  })
+
+  it.each([
+    { name: 'item_with_a_title', item: 'abc', expected: 'あああ' },
+    { name: 'item_without_a_title', item: 'xyz', expected: '' },
+    { name: 'unknown_item', item: 'def', expected: '' }
+  ])('returns the title for $name', ({ item: name, expected }) => {
+    expect(itemTitleOf(draft, name)).toEqual(expected)
   })
 })

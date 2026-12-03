@@ -1,6 +1,7 @@
 import { Validator } from "@seriousme/openapi-schema-validator";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { parseSpec } from "../src/core/load.js";
 import { buildMatrix } from "../src/core/matrix.js";
 import * as docs from "../src/emit/docs.js";
 import { fixtureSpec } from "./helpers.js";
@@ -72,7 +73,73 @@ describe("openapiDocument", () => {
   });
 });
 
+const titled = (() => {
+  const spec = parseSpec(`endpoint: t.check
+method: POST
+path: /t
+input:
+  query:
+    q:
+      required: true
+      schema: { type: string, title: aaa }
+  body:
+    b:
+      required: true
+      schema: { type: object, title: bbb, properties: { c: { type: integer, title: "c|c", minimum: 1 } }, required: [c] }
+    n:
+      required: true
+      schema: { type: integer, minimum: 1 }
+    t:
+      required: false
+      schema: { type: array, items: { type: boolean, title: ddd } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  return [{ spec, rows: buildMatrix(spec) }];
+})();
+
+describe("openapiDocument titles", () => {
+  it.each([
+    { name: "an item under query", path: ["paths", "/t", "post", "parameters", 0, "schema"], expected: { type: "string", title: "aaa" } },
+    { name: "an item of the body", path: ["paths", "/t", "post", "requestBody", "content", "application/json", "schema", "properties", "b"], expected: { type: "object", title: "bbb" } },
+    {
+      name: "a property of a body item",
+      path: ["paths", "/t", "post", "requestBody", "content", "application/json", "schema", "properties", "b", "properties", "c"],
+      expected: { type: "integer", title: "c|c", minimum: 1 },
+    },
+    {
+      name: "an array element",
+      path: ["paths", "/t", "post", "requestBody", "content", "application/json", "schema", "properties", "t", "items"],
+      expected: { type: "boolean", title: "ddd" },
+    },
+  ])("writes the title of $name", ({ path, expected }) => {
+    const document = parse(docs.openapiDocument(titled));
+
+    expect(path.reduce((node: any, key) => node[key], document)).toMatchObject(expected);
+  });
+
+  it.each([
+    { name: "a body item without a title", path: ["paths", "/t", "post", "requestBody", "content", "application/json", "schema", "properties", "n"] },
+  ])("leaves out the title of $name", ({ path }) => {
+    const document = parse(docs.openapiDocument(titled));
+
+    expect(path.reduce((node: any, key) => node[key], document)).not.toHaveProperty("title");
+  });
+});
+
 describe("markdownDocument", () => {
+  it.each([
+    { name: "a title as the last cell of an item", expected: "| `q` | query | required | string |  | `aaa` |" },
+    { name: "a title as the last cell of an object item", expected: "| `b` | body | required | object |  | `bbb` |" },
+    { name: "an escaped pipe in the title of a property", expected: "| `b.c` | body | required | integer | at least 1 | `c\\|c` |" },
+    { name: "the title of an array element", expected: "| `t[]` | body |  | boolean |  | `ddd` |" },
+    { name: "an empty last cell for an item without a title", expected: "| `n` | body | required | integer | at least 1 |  |" },
+    { name: "the Title header", expected: "| Item | Location | Required | Type | Values | Title |" },
+  ])("returns $name", ({ expected }) => {
+    expect(docs.markdownDocument(titled)).toContain(expected);
+  });
+
   it.each([
     { name: "a heading per endpoint", expected: "## orders.update" },
     { name: "an item with its values and whether it is required", expected: "| `age` | body | required | integer | at least 18, at most 120 |" },

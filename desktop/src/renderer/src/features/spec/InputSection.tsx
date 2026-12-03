@@ -1,22 +1,9 @@
 import { useId } from 'react'
-import { Button } from '@/components/ui/button'
 import { useStrings } from '@/i18n'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { LOCATIONS, type ItemDraft, type LocationDraft, type Location, type SpecDraft } from '../../../../shared/spec/draft'
 import { examplesFor, newItem, withInput } from './edits'
-import {
-  ActionButton,
-  BlockErrors,
-  EmptyState,
-  RemoveButton,
-  SelectField,
-  Section,
-  TextField,
-  useNewRow,
-  useRequiredOptions,
-  type Change
-} from './fields'
-import { SchemaEditor } from './SchemaEditor'
+import { ActionButton, BlockErrors, EmptyText, Section, useNewRow, type Change } from './fields'
+import { SchemaHeader, SchemaRow } from './SchemaRows'
 
 function ItemRow({
   item,
@@ -33,34 +20,10 @@ function ItemRow({
   onRemove: () => void
   firstField: (element: HTMLElement | null) => void
 }) {
-  const { form } = useStrings()
-  const requiredOptions = useRequiredOptions()
   const at = `input.${location}.${item.name}`
   return (
-    <li className="flex flex-col gap-4 py-4 first:pt-0 last:pb-0">
-      <SchemaEditor
-        lead={
-          <>
-            <TextField
-              label={form.itemName}
-              value={item.name}
-              location={at}
-              coalesceKey={`input.${location}[${index}]`}
-              onChange={(name, key) => onChange({ ...item, name }, key)}
-              className="min-w-36 flex-[2]"
-              inputRef={firstField}
-            />
-            <SelectField
-              label={form.required}
-              value={item.required === null ? '' : String(item.required)}
-              options={requiredOptions}
-              location={`${at}.required`}
-              onChange={(required) => onChange({ ...item, required: required === '' ? null : required === 'true' })}
-              className="min-w-28 flex-1"
-            />
-          </>
-        }
-        trail={<RemoveButton name={item.name === '' ? form.itemName : item.name} onClick={onRemove} />}
+    <li className="py-3 first:pt-2 last:pb-0">
+      <SchemaRow
         schema={item.schema}
         onChange={(schema, key) =>
           onChange(
@@ -75,111 +38,104 @@ function ItemRow({
           onChange: (examples, key) => onChange({ ...item, examples }, key),
           location: `${at}.examples`
         }}
+        depth={0}
+        lead={{
+          name: {
+            value: item.name,
+            location: at,
+            coalesceKey: `input.${location}[${index}]`,
+            onChange: (name, key) => onChange({ ...item, name }, key)
+          },
+          required: {
+            checked: item.required,
+            location: `${at}.required`,
+            onChange: (required) => onChange({ ...item, required })
+          },
+          onRemove,
+          firstField
+        }}
       />
     </li>
   )
 }
 
+/** One location with its items. A location the file leaves out shows without items, and its first item puts it in the file. */
 function LocationGroup({
+  location,
   group,
   onChange,
   onRemove
 }: {
-  group: LocationDraft
+  location: Location
+  group: LocationDraft | undefined
   onChange: Change<LocationDraft>
   onRemove: () => void
 }) {
   const { form } = useStrings()
   const id = useId()
   const row = useNewRow()
-  const setItems = (items: ItemDraft[], key?: string) => onChange({ ...group, items }, key)
+  const items = group?.items ?? []
+  // The file names a location while it holds an item: taking its last item away takes the location out of the file.
+  const setItems = (next: ItemDraft[], key?: string) => (next.length === 0 ? onRemove() : onChange({ location, items: next }, key))
   const add = () => {
-    row.mark(group.items.length)
-    setItems([...group.items, newItem()])
+    row.mark(items.length)
+    setItems([...items, newItem()])
   }
   return (
-    <section aria-labelledby={id} className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-2">
+    <section aria-labelledby={id} className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 id={id} className="text-base font-medium">
-          {group.location}
+          {form.locations[location]}
         </h3>
-        <Button type="button" variant="ghost" onClick={onRemove}>
-          {form.removeLocation}
-        </Button>
+        <ActionButton onClick={add}>{form.addItem}</ActionButton>
       </div>
-      <BlockErrors location={`input.${group.location}`} />
-      {group.items.length === 0 ? (
-        <EmptyState text={form.noItems}>
-          <ActionButton onClick={add}>{form.addItem}</ActionButton>
-        </EmptyState>
+      <BlockErrors location={`input.${location}`} />
+      {items.length === 0 ? (
+        <EmptyText>{form.noItems}</EmptyText>
       ) : (
         <>
+          <SchemaHeader />
           <ul className="flex flex-col divide-y divide-border">
-            {group.items.map((item, index) => (
+            {items.map((item, index) => (
               <ItemRow
                 key={index}
                 item={item}
-                location={group.location}
+                location={location}
                 index={index}
-                onChange={(next, key) => setItems(group.items.map((entry, i) => (i === index ? next : entry)), key)}
-                onRemove={() => setItems(group.items.filter((_, i) => i !== index))}
+                onChange={(next, key) => setItems(items.map((entry, i) => (i === index ? next : entry)), key)}
+                onRemove={() => setItems(items.filter((_, i) => i !== index))}
                 firstField={row.ref(index)}
               />
             ))}
           </ul>
-          <ActionButton onClick={add}>{form.addItem}</ActionButton>
         </>
       )}
     </section>
   )
 }
 
-function AddLocation({ missing, onAdd }: { missing: Location[]; onAdd: (location: Location) => void }) {
-  const { form } = useStrings()
-  const items = missing.map((location) => ({ value: location, label: location }))
-  return (
-    <Select value={null} onValueChange={(next) => next && onAdd(next as Location)} items={items}>
-      <SelectTrigger aria-label={form.addLocation} className="w-fit self-start border-border font-medium data-placeholder:text-foreground">
-        <SelectValue placeholder={form.addLocation} />
-      </SelectTrigger>
-      <SelectContent>
-        {items.map((item) => (
-          <SelectItem key={item.value} value={item.value}>
-            {item.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  )
-}
-
-/** The group Input: one group per declared location, each with its items. */
+/** The category Input: the four locations, each with its items. */
 export function InputSection({ draft, onChange }: { draft: SpecDraft; onChange: Change<SpecDraft> }) {
   const { form } = useStrings()
-  const missing = LOCATIONS.filter((location) => !draft.input.some((group) => group.location === location))
   const setInput = (input: LocationDraft[], key?: string) => onChange(withInput(draft, input), key)
-  const add = (location: Location) => setInput([...draft.input, { location, items: [] }])
   return (
     <Section title={form.input}>
-      {draft.input.length === 0 ? (
-        <EmptyState text={form.noLocations}>
-          <AddLocation missing={missing} onAdd={add} />
-        </EmptyState>
-      ) : (
-        <>
-          <div className="flex flex-col gap-10">
-            {draft.input.map((group, index) => (
-              <LocationGroup
-                key={group.location}
-                group={group}
-                onChange={(next, key) => setInput(draft.input.map((entry, i) => (i === index ? next : entry)), key)}
-                onRemove={() => setInput(draft.input.filter((_, i) => i !== index))}
-              />
-            ))}
-          </div>
-          {missing.length > 0 && <AddLocation missing={missing} onAdd={add} />}
-        </>
-      )}
+      <div className="flex flex-col gap-8">
+        {LOCATIONS.map((location) => {
+          const group = draft.input.find((entry) => entry.location === location)
+          return (
+            <LocationGroup
+              key={location}
+              location={location}
+              group={group}
+              onChange={(next, key) =>
+                setInput(group ? draft.input.map((entry) => (entry === group ? next : entry)) : [...draft.input, next], key)
+              }
+              onRemove={() => setInput(draft.input.filter((entry) => entry !== group))}
+            />
+          )
+        })}
+      </div>
     </Section>
   )
 }

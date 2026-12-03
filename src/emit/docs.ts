@@ -31,6 +31,7 @@ export function jsonSchema(schema: Schema): JsonObject {
     }
     case "object": {
       const out: JsonObject = { type: "object" };
+      if (schema.title !== undefined) out.title = schema.title;
       if (schema.properties.length > 0) {
         out.properties = Object.fromEntries(schema.properties.map((property) => [property.name, jsonSchema(property.schema)]));
       }
@@ -185,7 +186,7 @@ function itemRows(spec: Spec): string[][] {
   for (const item of spec.items) {
     const walk = (node: ItemNode): void => {
       const required = node.required === null ? "" : node.required ? "required" : "optional";
-      rows.push([code(node.name), item.location, required, node.schema.type, constraints(node.schema)]);
+      rows.push([code(node.name), item.location, required, node.schema.type, constraints(node.schema), node.schema.title === undefined ? "" : code(node.schema.title)]);
       node.children.forEach(walk);
     };
     walk(itemNode(item));
@@ -212,7 +213,7 @@ export function markdownDocument(endpoints: Endpoint[]): string {
   for (const { spec, rows } of endpoints) {
     lines.push(`## ${spec.endpoint}`, "", code(`${spec.method} ${spec.path}`), "");
     lines.push("### Items", "");
-    lines.push(...table(["Item", "Location", "Required", "Type", "Values"], itemRows(spec)), "");
+    lines.push(...table(["Item", "Location", "Required", "Type", "Values", "Title"], itemRows(spec)), "");
     lines.push("### Rules", "");
     lines.push(...table(["id", "When", "Required items", "Forbidden items", "Status code on violation"], ruleRows(spec)), "");
     lines.push("### Output", "");

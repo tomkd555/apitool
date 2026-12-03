@@ -42,12 +42,12 @@ const localized = (strings: Strings, id: string, place: CommandSpec['place'] = '
 
 describe('localizeCommands', () => {
   it.each([
-    { name: 'cut_label', id: 'cut', field: 'label', expected: 'Cut' },
-    { name: 'cut_tab', id: 'cut', field: 'tab', expected: 'Home' },
-    { name: 'cut_group', id: 'cut', field: 'group', expected: 'Clipboard' },
-    { name: 'cut_condition', id: 'cut', field: 'enabledWhen', expected: 'text is selected in the document' },
-    { name: 'generate_group', id: 'app-01', field: 'group', expected: 'Generate' },
-    { name: 'yaml_group', id: 'app-02', field: 'group', expected: 'View' },
+    { name: 'cut_label', id: 'cut', field: 'label', expected: en.words.切り取り },
+    { name: 'cut_tab', id: 'cut', field: 'tab', expected: en.words.ホーム },
+    { name: 'cut_group', id: 'cut', field: 'group', expected: en.words.クリップボード },
+    { name: 'cut_condition', id: 'cut', field: 'enabledWhen', expected: en.words.文書内で範囲を選択している },
+    { name: 'generate_group', id: 'app-01', field: 'group', expected: en.words.生成 },
+    { name: 'yaml_group', id: 'app-02', field: 'group', expected: en.words.表示 },
     { name: 'yaml_label', id: 'app-02', field: 'label', expected: 'YAML' },
     { name: 'paste_always', id: 'paste', field: 'enabledWhen', expected: 'always' },
     { name: 'paste_keys', id: 'paste', field: 'keys', expected: 'Ctrl+V' }
@@ -56,12 +56,12 @@ describe('localizeCommands', () => {
   })
 
   it.each([
-    { name: 'save_as', id: 'save-as', place: 'file-view' as const, expected: 'Save As' },
-    { name: 'options', id: 'app-03', place: 'file-view' as const, expected: 'Options' },
-    { name: 'back', id: 'back', place: 'file-view' as const, expected: 'Back' },
-    { name: 'undo_quick_access', id: 'undo', place: 'quick-access' as const, expected: 'Undo' },
-    { name: 'redo_quick_access', id: 'redo', place: 'quick-access' as const, expected: 'Redo' },
-    { name: 'save_quick_access', id: 'save', place: 'quick-access' as const, expected: 'Save' }
+    { name: 'save_as', id: 'save-as', place: 'file-view' as const, expected: en.words.名前を付けて保存 },
+    { name: 'options', id: 'app-03', place: 'file-view' as const, expected: en.words.オプション },
+    { name: 'back', id: 'back', place: 'file-view' as const, expected: en.words.戻る },
+    { name: 'undo_quick_access', id: 'undo', place: 'quick-access' as const, expected: en.words.元に戻す },
+    { name: 'redo_quick_access', id: 'redo', place: 'quick-access' as const, expected: en.words.やり直し },
+    { name: 'save_quick_access', id: 'save', place: 'quick-access' as const, expected: en.words.上書き保存 }
   ])('returns the English label $expected for $name', ({ id, place, expected }) => {
     expect(localized(en, id, place).label).toBe(expected)
   })
@@ -73,15 +73,15 @@ describe('localizeCommands', () => {
 
 describe('localizeWindow', () => {
   it.each([
-    { name: 'tabs', pick: (spec: typeof WINDOW_SPEC) => spec.tabs.map((tab) => tab.name), expected: ['Home', 'View'] },
+    { name: 'tabs', pick: (spec: typeof WINDOW_SPEC) => spec.tabs.map((tab) => tab.name), expected: [en.words.ホーム, en.words.表示] },
     { name: 'tab_key_tips', pick: (spec: typeof WINDOW_SPEC) => spec.tabs.map((tab) => tab.keytip), expected: ['H', 'W'] },
-    { name: 'collapse', pick: (spec: typeof WINDOW_SPEC) => spec.collapse, expected: ['Clipboard', 'Generate'] },
+    { name: 'collapse', pick: (spec: typeof WINDOW_SPEC) => spec.collapse, expected: [en.words.クリップボード, en.words.生成] },
     { name: 'status_bar', pick: (spec: typeof WINDOW_SPEC) => spec.statusBar, expected: WINDOW_SPEC.statusBar },
     { name: 'title', pick: (spec: typeof WINDOW_SPEC) => spec.title, expected: '{file} - apitool' },
     {
       name: 'close_prompt',
       pick: (spec: typeof WINDOW_SPEC) => spec.closePrompt,
-      expected: { sentence: 'Save your changes to this file?', buttons: ['Save', "Don't Save", 'Cancel'] }
+      expected: { sentence: en.savePrompt.sentence, buttons: [en.savePrompt.save, en.savePrompt.discard, en.savePrompt.cancel] }
     }
   ])('returns $name in English', ({ pick, expected }) => {
     expect(pick(localizeWindow(WINDOW_SPEC, en))).toEqual(expected)
@@ -94,18 +94,18 @@ describe('localizeWindow', () => {
 
 describe('tooltipText', () => {
   it.each([
-    { name: 'ja_enabled', strings: ja, spec: localized(ja, 'cut'), enabled: true, expected: '切り取り (Ctrl+X)' },
-    { name: 'ja_disabled', strings: ja, spec: localized(ja, 'cut'), enabled: false, expected: '切り取り (Ctrl+X)\n文書内で範囲を選択していると実行できます' },
-    { name: 'en_enabled', strings: en, spec: localized(en, 'cut'), enabled: true, expected: 'Cut (Ctrl+X)' },
+    { name: 'ja_enabled', strings: ja, spec: localized(ja, 'cut'), enabled: true, expected: `${ja.words.切り取り} (Ctrl+X)` },
+    { name: 'ja_disabled', strings: ja, spec: localized(ja, 'cut'), enabled: false, expected: ja.tooltipUnavailable(`${ja.words.切り取り} (Ctrl+X)`, ja.words.文書内で範囲を選択している) },
+    { name: 'en_enabled', strings: en, spec: localized(en, 'cut'), enabled: true, expected: `${en.words.切り取り} (Ctrl+X)` },
     {
       name: 'en_disabled',
       strings: en,
       spec: localized(en, 'cut'),
       enabled: false,
-      expected: 'Cut (Ctrl+X)\nAvailable when text is selected in the document'
+      expected: en.tooltipUnavailable(`${en.words.切り取り} (Ctrl+X)`, en.words.文書内で範囲を選択している)
     },
-    { name: 'always_disabled', strings: en, spec: localized(en, 'paste'), enabled: false, expected: 'Paste (Ctrl+V)' },
-    { name: 'no_keys', strings: en, spec: localized(en, 'app-01'), enabled: true, expected: 'Generate' }
+    { name: 'always_disabled', strings: en, spec: localized(en, 'paste'), enabled: false, expected: `${en.words.貼り付け} (Ctrl+V)` },
+    { name: 'no_keys', strings: en, spec: localized(en, 'app-01'), enabled: true, expected: en.words.生成 }
   ])('returns $expected for $name', ({ strings, spec, enabled, expected }) => {
     expect(tooltipText(spec, enabled, strings)).toBe(expected)
   })
