@@ -152,6 +152,8 @@ describe('categoryOf', () => {
     { name: 'method', location: 'method', expected: 'basic' },
     { name: 'path', location: 'path', expected: 'basic' },
     { name: 'combination', location: 'combination', expected: 'basic' },
+    { name: 'language', location: 'language', expected: 'basic' },
+    { name: 'platform', location: 'platform', expected: 'basic' },
     { name: 'item_under_input', location: 'input.body.abc.schema.type', expected: 'input' },
     { name: 'item_named_rules_under_input', location: 'input.body.rules', expected: 'input' },
     { name: 'rule', location: 'rules[0].when', expected: 'rules' },

@@ -5,6 +5,7 @@ import {
   FORMATS,
   LOCATIONS,
   METHODS,
+  PLATFORMS,
   TYPES,
   type ExamplesDraft,
   type ItemDraft,
@@ -17,6 +18,7 @@ import {
   type TypeName,
   type WhenDraft
 } from './draft'
+import { LANGS } from '../api'
 import { NUMBER_TEXT } from './toYaml'
 
 export interface Problem {
@@ -337,7 +339,7 @@ class Reader {
       rules: [],
       output: { accepted: emptyResponse(), rejected: emptyResponse() }
     }
-    const root = this.formatMap(this.doc.contents, '', ['endpoint', 'method', 'path', 'combination', 'input', 'rules', 'output'])
+    const root = this.formatMap(this.doc.contents, '', ['endpoint', 'method', 'path', 'combination', 'language', 'platform', 'input', 'rules', 'output'])
     if (root.has('endpoint')) out.endpoint = this.string(root.get('endpoint'), 'endpoint') ?? ''
     if (root.has('method')) out.method = this.select(root.get('method'), 'method', METHODS, true)
     if (root.has('path')) out.path = this.string(root.get('path'), 'path') ?? ''
@@ -345,6 +347,14 @@ class Reader {
       const scalar = this.res(root.get('combination'))
       if (isScalar(scalar) && (scalar.value === 2 || scalar.value === 3)) out.combination = scalar.value === 2 ? '2' : '3'
       else this.bad('combination', root.get('combination'))
+    }
+    if (root.has('language')) {
+      const language = this.select(root.get('language'), 'language', LANGS, false)
+      if (language !== '') out.language = language
+    }
+    if (root.has('platform')) {
+      const platform = this.select(root.get('platform'), 'platform', PLATFORMS, false)
+      if (platform !== '') out.platform = platform
     }
     if (root.has('input')) {
       const locations = this.formatMap(root.get('input'), 'input', LOCATIONS)

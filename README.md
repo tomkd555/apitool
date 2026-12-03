@@ -14,6 +14,7 @@ apitool is a CLI and MCP server that deterministically generates API documents, 
 
 * One YAML spec produces the API documents, the type definitions and the test code.
 * The generated code targets TypeScript, Python and Java.
+* The tool also generates a handler for AWS Lambda or Azure Functions that passes each HTTP request to the validation code and answers with the response of the spec.
 * The tool generates exhaustive pattern tests with PICT, a combinatorial testing tool.
 * The generated tests also try the edges of each data type, format and pattern, such as 29 February and a lone surrogate, on the input and on the output data types.
 * Claude Code and Codex can use the tool through MCP.
@@ -78,6 +79,31 @@ apitool generate-stubs --endpoint users.create --lang typescript --out ./generat
 apitool generate-tests --endpoint users.create --lang typescript --out ./generated
 ```
 
+### 3. Generate a serverless handler
+
+Add `--platform aws-lambda` or `--platform azure-functions` to the two generate commands:
+
+```bash
+apitool generate-stubs --endpoint users.create --lang typescript --platform aws-lambda --out ./generated
+apitool generate-tests --endpoint users.create --lang typescript --platform aws-lambda --out ./generated
+```
+
+`generate-stubs` then also writes `generated/users.create.aws-lambda.ts`, and `generate-tests` also writes `generated/users.create.aws-lambda.test.ts` and `generated/users.create.requests.json`. You write the callbacks that return the response bodies.
+
+The keys `language` and `platform` in the spec file set the same choices, and the commands then work without `--lang` and `--platform`:
+
+```yaml
+endpoint: users.create
+method: POST
+path: /users
+combination: 2
+language: typescript
+platform: aws-lambda
+# input and output as in step 1
+```
+
+[Handlers](docs/spec-format.md#handlers) describes what the handler does with a request and the code you write for each language and platform.
+
 ## Use as an MCP server
 
 Claude Code and Codex can call the tools directly.
@@ -93,11 +119,11 @@ The `desktop` folder holds an Electron application that writes a spec file from 
 
 ## Generated code and libraries
 
-| Language | Validation / type definitions | Test framework |
-| ----- | ----- | ----- |
-| **TypeScript** | Zod 4.6+ | Vitest / fast-check |
-| **Python** | Pydantic 2 | pytest / Hypothesis |
-| **Java** (21+) | Jakarta Validation / Jackson 3 | JUnit 6 |
+| Language | Validation / type definitions | Test framework | AWS Lambda handler | Azure Functions handler |
+| ----- | ----- | ----- | ----- | ----- |
+| **TypeScript** | Zod 4.6+ | Vitest / fast-check | @types/aws-lambda 8.10.164 | @azure/functions 4.17.1 |
+| **Python** | Pydantic 2 | pytest / Hypothesis | Pydantic 2 | azure-functions 2.4.0 |
+| **Java** (21+) | Jakarta Validation / Jackson 3 | JUnit 6 | aws-lambda-java-core 1.4.1 | azure-functions-java-library 3.3.0 |
 
 ## Development
 

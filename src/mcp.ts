@@ -4,6 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { ApitoolError, type ErrorItem } from "./core/errors.js";
 import { ARG_HELP, type ArgName, LANGS, OPERATIONS, type OperationName, runOperation } from "./core/operations.js";
+import { PLATFORMS } from "./core/schema.js";
 
 type JsonSchema = Record<string, unknown>;
 
@@ -12,12 +13,13 @@ const ARG_SCHEMAS: Record<ArgName, JsonSchema> = {
   spec: { type: "string", description: ARG_HELP.spec },
   endpoint: { type: "string", description: ARG_HELP.endpoint },
   lang: { type: "string", enum: [...LANGS], description: ARG_HELP.lang },
+  platform: { type: "string", enum: [...PLATFORMS], description: ARG_HELP.platform },
   out: { type: "string", description: ARG_HELP.out },
   offset: { type: "integer", minimum: 0, description: ARG_HELP.offset },
   limit: { type: "integer", minimum: 0, description: ARG_HELP.limit },
 };
 
-const OPTIONAL_ARGS: ArgName[] = ["spec_dir", "offset", "limit"];
+const OPTIONAL_ARGS: ArgName[] = ["spec_dir", "lang", "platform", "offset", "limit"];
 
 const strings: JsonSchema = { type: "array", items: { type: "string" } };
 

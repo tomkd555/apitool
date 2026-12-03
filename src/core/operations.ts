@@ -8,11 +8,11 @@ import { typescriptEmitter } from "../emit/typescript.js";
 import { ApitoolError, type ErrorItem, fail } from "./errors.js";
 import { parseSpec } from "./load.js";
 import { buildMatrix, type Row } from "./matrix.js";
-import { buildPatterns, type Check, checkCoverage, type Missing, patternsJson } from "./patterns.js";
-import { ENDPOINT_ID, type Json, type Spec } from "./schema.js";
+import { buildPatterns, type Check, checkCoverage, type Missing, type Pattern, patternsJson } from "./patterns.js";
+import { handlerProblems, requestsJson } from "./requests.js";
+import { ENDPOINT_ID, type Json, LANGS, type Lang, PLATFORMS, type Platform, type Spec } from "./schema.js";
 
-export const LANGS = ["typescript", "python", "java"] as const;
-export type Lang = (typeof LANGS)[number];
+export { LANGS, type Lang };
 
 const EMITTERS: Record<Lang, Emitter> = {
   typescript: typescriptEmitter,
@@ -20,7 +20,7 @@ const EMITTERS: Record<Lang, Emitter> = {
   java: javaEmitter,
 };
 
-export type ArgName = "spec_dir" | "spec" | "endpoint" | "lang" | "out" | "offset" | "limit";
+export type ArgName = "spec_dir" | "spec" | "endpoint" | "lang" | "platform" | "out" | "offset" | "limit";
 
 export interface OperationInfo {
   /** Arguments besides `spec_dir`, which every operation takes. */
@@ -45,13 +45,17 @@ export const OPERATIONS = {
     summary: "return the pattern table, the number of test patterns and the result of the coverage check",
   },
   generate_stubs: {
-    args: ["endpoint", "lang", "out"],
+    args: ["endpoint", "lang", "platform", "out"],
     writes: true,
-    summary: "write the validation code and the Output type definitions",
+    summary: "write the validation code and the Output type definitions, and the handler of a platform",
   },
-  generate_tests: { args: ["endpoint", "lang", "out"], writes: true, summary: "write the test code and the test pattern file" },
+  generate_tests: {
+    args: ["endpoint", "lang", "platform", "out"],
+    writes: true,
+    summary: "write the test code and the test pattern file, and the tests of the handler of a platform",
+  },
   verify: {
-    args: ["endpoint", "lang", "out"],
+    args: ["endpoint", "lang", "platform", "out"],
     writes: false,
     summary: "compare the files generated from the registered spec with the files already written",
   },
@@ -63,7 +67,8 @@ export const ARG_HELP: Record<ArgName, string> = {
   spec_dir: "directory of the spec files (default: specs)",
   spec: "content of the spec file, as a YAML string",
   endpoint: "identifier of the endpoint",
-  lang: "one of typescript, python and java",
+  lang: "one of typescript, python and java (default: the language of the spec)",
+  platform: "one of aws-lambda and azure-functions (default: the platform of the spec)",
   out: "directory to write the generated files to",
   offset: "number of entries to skip from the start of the list (default: 0)",
   limit: "maximum number of entries to return (default: 100)",
@@ -73,7 +78,8 @@ interface Args {
   spec_dir: string;
   spec: string;
   endpoint: string;
-  lang: Lang;
+  lang: Lang | undefined;
+  platform: Platform | undefined;
   out: string;
   offset: number;
   limit: number;
@@ -114,7 +120,8 @@ function readArgs(name: OperationName, raw: Record<string, unknown>): Args {
     spec_dir: text("spec_dir", "specs"),
     spec: text("spec"),
     endpoint: text("endpoint"),
-    lang: "typescript",
+    lang: undefined,
+    platform: undefined,
     out: text("out"),
     offset: count("offset", 0),
     limit: count("limit", 100),
@@ -122,9 +129,13 @@ function readArgs(name: OperationName, raw: Record<string, unknown>): Args {
   if (allowed.includes("endpoint") && args.endpoint !== "" && !ENDPOINT_ID.test(args.endpoint)) {
     bad(`Specify an endpoint identifier for the argument "endpoint": ${args.endpoint}`);
   }
-  if (allowed.includes("lang")) {
+  if (allowed.includes("lang") && raw.lang !== undefined) {
     if (!LANGS.includes(raw.lang as Lang)) bad(`Specify one of ${LANGS.join(", ")} for the argument "lang".`);
     else args.lang = raw.lang as Lang;
+  }
+  if (allowed.includes("platform") && raw.platform !== undefined) {
+    if (!PLATFORMS.includes(raw.platform as Platform)) bad(`Specify one of ${PLATFORMS.join(", ")} for the argument "platform".`);
+    else args.platform = raw.platform as Platform;
   }
   if (errors.length > 0) throw new ApitoolError(errors);
   return args;
@@ -185,20 +196,37 @@ function describeMissing(missing: Missing): string {
   return `No accept test pattern holds this combination of values: ${values.join(", ")}`;
 }
 
-async function prepare(spec: Spec): Promise<{ rows: Row[]; patterns: string; total: number; check: Check }> {
+async function prepare(spec: Spec): Promise<{ rows: Row[]; list: Pattern[]; patterns: string; total: number; check: Check }> {
   const rows = buildMatrix(spec);
-  const patterns = await buildPatterns(spec, rows);
-  return { rows, patterns: patternsJson(patterns), total: patterns.length, check: checkCoverage(spec, rows, patterns) };
+  const list = await buildPatterns(spec, rows);
+  return { rows, list, patterns: patternsJson(list), total: list.length, check: checkCoverage(spec, rows, list) };
+}
+
+/** The language and the platform of a run: an argument wins over the spec file. */
+function resolveTarget(args: Args, spec: Spec): { lang: Lang; platform: Platform | undefined } {
+  const lang = args.lang ?? spec.language;
+  if (lang === undefined) fail("argument", `Specify one of ${LANGS.join(", ")} for the argument "lang".`);
+  const platform = args.platform ?? spec.platform;
+  if (platform !== undefined) {
+    const problems = handlerProblems(spec, platform);
+    if (problems.length > 0) throw new ApitoolError(problems);
+  }
+  return { lang, platform };
+}
+
+function stubFiles(spec: Spec, lang: Lang, platform: Platform | undefined): GeneratedFile[] {
+  const target = EMITTERS[lang];
+  return [...target.stubs(spec), ...(platform === undefined ? [] : target.handler(spec, platform))];
 }
 
 /** @throws ApitoolError with `coverage` errors when the patterns miss a row or a combination. */
-async function testFiles(spec: Spec, lang: Lang): Promise<GeneratedFile[]> {
+async function testFiles(spec: Spec, lang: Lang, platform: Platform | undefined): Promise<GeneratedFile[]> {
   const target = EMITTERS[lang];
-  const { patterns, check } = await prepare(spec);
+  const { list, patterns, check } = await prepare(spec);
   if (!check.ok) {
     throw new ApitoolError(check.missing.map((missing) => ({ code: "coverage", message: describeMissing(missing) })));
   }
-  return target.tests(spec, patterns);
+  return [...target.tests(spec, patterns), ...(platform === undefined ? [] : target.handlerTests(spec, platform, requestsJson(spec, list)))];
 }
 
 function rowResult(row: Row): Json {
@@ -257,14 +285,19 @@ export async function runOperation(name: OperationName, raw: Record<string, unkn
       };
     }
     case "generate_stubs": {
-      const target = EMITTERS[args.lang];
-      return { files: writeFiles(args.out, target.stubs(loadSpec(args.spec_dir, args.endpoint))) };
+      const spec = loadSpec(args.spec_dir, args.endpoint);
+      const { lang, platform } = resolveTarget(args, spec);
+      return { files: writeFiles(args.out, stubFiles(spec, lang, platform)) };
     }
-    case "generate_tests":
-      return { files: writeFiles(args.out, await testFiles(loadSpec(args.spec_dir, args.endpoint), args.lang)) };
+    case "generate_tests": {
+      const spec = loadSpec(args.spec_dir, args.endpoint);
+      const { lang, platform } = resolveTarget(args, spec);
+      return { files: writeFiles(args.out, await testFiles(spec, lang, platform)) };
+    }
     case "verify": {
       const spec = loadSpec(args.spec_dir, args.endpoint);
-      const files = [...EMITTERS[args.lang].stubs(spec), ...(await testFiles(spec, args.lang))];
+      const { lang, platform } = resolveTarget(args, spec);
+      const files = [...stubFiles(spec, lang, platform), ...(await testFiles(spec, lang, platform))];
       const differences: string[] = [];
       for (const file of files) {
         const path = posix.join(toPosix(args.out), file.path);

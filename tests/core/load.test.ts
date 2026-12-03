@@ -191,3 +191,74 @@ describe("parseSpec", () => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
 });
+
+const BASIC = specWith("a:\n  required: true\n  schema: { type: boolean }");
+
+/** A spec that declares `platform` and holds the path item `pathName` and the header items `headers`. */
+function platformSpec(pathName: string, headers: string[]): string {
+  const header = headers.map((name) => `    ${name}:\n      required: false\n      schema: { type: string }\n`).join("");
+  return `endpoint: sample.check\nmethod: POST\npath: /sample/{${pathName}}\nplatform: aws-lambda\ninput:\n  path:\n    ${pathName}:\n      required: true\n      schema: { type: string }\n  header:\n${header}${OUTPUT}`;
+}
+
+const QUERY = "  query:\n    a:\n      required: true\n      schema: { type: boolean }\n";
+const BODY = "  body:\n    a:\n      required: true\n      schema: { type: boolean }\n";
+
+/** A spec that declares the platform azure-functions, the method `method` and the input lines `items`. */
+function azureSpec(method: string, items: string): string {
+  return `endpoint: sample.check\nmethod: ${method}\npath: /sample\nplatform: azure-functions\ninput:\n${items}${OUTPUT}`;
+}
+
+describe("parseSpec language and platform", () => {
+  it.each([
+    { name: "language typescript", text: `${BASIC}language: typescript\n`, read: (s: Spec) => s.language, expected: "typescript" },
+    { name: "language python", text: `${BASIC}language: python\n`, read: (s: Spec) => s.language, expected: "python" },
+    { name: "language java", text: `${BASIC}language: java\n`, read: (s: Spec) => s.language, expected: "java" },
+    { name: "platform aws-lambda", text: `${BASIC}platform: aws-lambda\n`, read: (s: Spec) => s.platform, expected: "aws-lambda" },
+    { name: "platform azure-functions", text: `${BASIC}platform: azure-functions\n`, read: (s: Spec) => s.platform, expected: "azure-functions" },
+  ])("returns $name", ({ text, read, expected }) => {
+    expect(read(load.parseSpec(text))).toBe(expected);
+  });
+
+  it.each([
+    { name: "language", key: "language" },
+    { name: "platform", key: "platform" },
+  ])("leaves the $name key out of a spec without it", ({ key }) => {
+    expect(Object.hasOwn(load.parseSpec(BASIC), key)).toBe(false);
+  });
+
+  it.each([
+    { name: "a language outside the list", text: `${BASIC}language: ruby\n`, error: formatError("language") },
+    { name: "a language in upper case", text: `${BASIC}language: Python\n`, error: formatError("language") },
+    { name: "a null language", text: `${BASIC}language: null\n`, error: formatError("language") },
+    { name: "a number as language", text: `${BASIC}language: 1\n`, error: formatError("language") },
+    { name: "a platform outside the list", text: `${BASIC}platform: gcp\n`, error: formatError("platform") },
+    { name: "a null platform", text: `${BASIC}platform: null\n`, error: formatError("platform") },
+    { name: "a list as platform", text: `${BASIC}platform: [aws-lambda]\n`, error: formatError("platform") },
+    { name: "a path item with a hyphen under a platform", text: platformSpec("a-b", ["X-Id"]), error: formatError("input.path.a-b") },
+    { name: "a header name with an at sign under a platform", text: platformSpec("a", ["X@Y"]), error: formatError("input.header.X@Y") },
+    { name: "two header names that differ in case under a platform", text: platformSpec("a", ["X-Id", "x-id"]), error: formatError("input.header.x-id") },
+    { name: "the method TRACE under azure-functions", text: azureSpec("TRACE", QUERY), error: formatError("method") },
+    { name: "a body of a GET endpoint under azure-functions", text: azureSpec("GET", BODY), error: formatError("input.body") },
+    { name: "a body of a HEAD endpoint under azure-functions", text: azureSpec("HEAD", BODY), error: formatError("input.body") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+
+  it.each([
+    { name: "the line of a header name that a handler cannot use", text: platformSpec("a", ["X-Id", "x-id"]), error: expect.objectContaining({ errors: [expect.objectContaining({ location: "input.header.x-id", line: 14 })] }) },
+    { name: "the line of the method TRACE under azure-functions", text: azureSpec("TRACE", QUERY), error: expect.objectContaining({ errors: [expect.objectContaining({ location: "method", line: 2 })] }) },
+    { name: "the line of a language outside the list", text: `${BASIC}language: ruby\n`, error: expect.objectContaining({ errors: [expect.objectContaining({ location: "language", line: 13 })] }) },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+
+  it.each([
+    { name: "a path item with a hyphen without a platform", text: platformSpec("a-b", ["X-Id"]).replace("platform: aws-lambda\n", "") },
+    { name: "a header name with an at sign without a platform", text: platformSpec("a", ["X@Y"]).replace("platform: aws-lambda\n", "") },
+    { name: "the method TRACE under aws-lambda", text: azureSpec("TRACE", QUERY).replace("azure-functions", "aws-lambda") },
+    { name: "a body of a GET endpoint under aws-lambda", text: azureSpec("GET", BODY).replace("azure-functions", "aws-lambda") },
+    { name: "the method TRACE without a platform", text: azureSpec("TRACE", QUERY).replace("platform: azure-functions\n", "") },
+  ])("returns the spec for $name", ({ text }) => {
+    expect(load.parseSpec(text).endpoint).toBe("sample.check");
+  });
+});

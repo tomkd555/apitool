@@ -150,3 +150,62 @@ describe("markdownDocument", () => {
     expect(docs.markdownDocument(endpoints)).toContain(expected);
   });
 });
+
+const listing = (platform: string) => {
+  const spec = parseSpec(`endpoint: l.check
+method: GET
+path: /l
+${platform}input:
+  query:
+    tags:
+      required: false
+      schema: { type: array, items: { type: string } }
+    filter:
+      required: false
+      schema: { type: object, properties: { a: { type: string } } }
+    limit:
+      required: false
+      schema: { type: integer, minimum: 1 }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  return [{ spec, rows: buildMatrix(spec) }];
+};
+
+describe("openapiDocument parameters of a spec with a platform", () => {
+  const parameter = (platform: string, index: number) => parse(docs.openapiDocument(listing(platform))).paths["/l"].get.parameters[index];
+
+  it.each([
+    { name: "an array parameter as a media type", platform: "platform: aws-lambda\n", index: 0, expected: ["content", "in", "name", "required"] },
+    { name: "an object parameter as a media type", platform: "platform: azure-functions\n", index: 1, expected: ["content", "in", "name", "required"] },
+    { name: "an integer parameter with its schema", platform: "platform: aws-lambda\n", index: 2, expected: ["examples", "in", "name", "required", "schema"] },
+    { name: "an array parameter with its schema for a spec without a platform", platform: "", index: 0, expected: ["examples", "in", "name", "required", "schema"] },
+    { name: "an array parameter with its schema for a spec with a language only", platform: "language: python\n", index: 0, expected: ["examples", "in", "name", "required", "schema"] },
+  ])("returns the keys of $name", ({ platform, index, expected }) => {
+    expect(Object.keys(parameter(platform, index)).sort()).toEqual(expected);
+  });
+
+  it.each([
+    { name: "the schema and the examples of an array parameter", index: 0, expected: ["examples", "schema"] },
+    { name: "the schema and the examples of an object parameter", index: 1, expected: ["examples", "schema"] },
+  ])("returns $name in the media type", ({ index, expected }) => {
+    expect(Object.keys(parameter("platform: aws-lambda\n", index).content["application/json"]).sort()).toEqual(expected);
+  });
+
+  it.each([
+    { name: "the array schema inside the media type", index: 0, expected: { type: "array", items: { type: "string" } } },
+    { name: "the object schema inside the media type", index: 1, expected: { type: "object", properties: { a: { type: "string" } } } },
+  ])("returns $name", ({ index, expected }) => {
+    expect(parameter("platform: aws-lambda\n", index).content["application/json"].schema).toMatchObject(expected);
+  });
+
+  it.each([
+    { name: "a document that passes the OpenAPI 3.1 schema with a platform", platform: "platform: aws-lambda\n" },
+    { name: "a document that passes the OpenAPI 3.1 schema without a platform", platform: "" },
+  ])("returns $name", async ({ platform }) => {
+    const result = await new Validator().validate(parse(docs.openapiDocument(listing(platform))));
+
+    expect(result.valid).toBe(true);
+  });
+});

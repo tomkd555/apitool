@@ -20,7 +20,7 @@ if (lang === "typescript") {
   npx("tsc", "-p", `${dir}/tsconfig.json`);
   npx("vitest", "run", "--root", dir);
 } else if (lang === "python") {
-  run("uv", ["run", "--no-project", "--with", "pydantic", "--with", "hypothesis", "--with", "pytest", "pytest", dir, "-q", "-p", "no:cacheprovider"]);
+  run("uv", ["run", "--no-project", "--with", "pydantic", "--with", "azure-functions", "--with", "hypothesis", "--with", "pytest", "pytest", dir, "-q", "-p", "no:cacheprovider"]);
 } else if (lang === "java") {
   run("node", ["scripts/java-build.mjs", "test"]);
 } else {

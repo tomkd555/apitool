@@ -115,7 +115,14 @@ function operation({ spec, rows }: Endpoint): JsonObject {
         examples[`P${row.no}`] = { summary: row.row, value: container[item.name] as Json };
       }
     }
-    parameters.push({ name: item.name, in: item.location, required: item.required, schema: jsonSchema(item.schema), examples });
+    const schema = jsonSchema(item.schema);
+    // A handler reads an array or object parameter as JSON text, which OpenAPI writes as a media type.
+    const asJson = spec.platform !== undefined && (item.schema.type === "array" || item.schema.type === "object");
+    parameters.push(
+      asJson
+        ? { name: item.name, in: item.location, required: item.required, content: { "application/json": { schema, examples } } }
+        : { name: item.name, in: item.location, required: item.required, schema, examples },
+    );
   }
   if (parameters.length > 0) out.parameters = parameters;
   if (spec.locations.includes("body")) {

@@ -14,6 +14,13 @@ The application runs the apitool core in `../src`, so it produces the same files
 
 The application writes the documents to `docs` in the output folder and the code of each language to `typescript`, `python` and `java`.
 
+**General** also has the fields **Language** and **Platform**, which write the keys `language` and `platform` of the spec file. The first option of each field leaves the key out of the file.
+
+- **Language** (TypeScript, Python or Java): when no language is ticked, the Generate dialog opens with this language ticked.
+- **Platform** (AWS Lambda or Azure Functions): the generation also writes the handler of that platform for each chosen language. **Validation code** adds the handler, such as `typescript/<endpoint>.aws-lambda.ts`, and **Test code** adds the handler tests and the request case file `<endpoint>.requests.json`.
+
+[Handlers](../docs/spec-format.md#handlers) describes the handler and its files.
+
 Error messages about a spec are in English, as apitool prints them. The window shows Japanese or English: choose the display language under **File** > **Options**.
 
 The application does not open a spec file that holds a key or a value the form has no field for, and it lists each such place. Comments in a spec file are removed when the form saves it. For that reason the application asks before it opens a file with comments.

@@ -78,6 +78,8 @@ export const en: Strings = {
     rules: 'Validation Rules',
     output: 'Response',
     combination: 'Pairwise Testing Depth',
+    language: 'Language',
+    platform: 'Platform',
     endpointHint: 'Use lowercase letters, digits, and periods (.). Example: users.create',
     pathHint: 'Must start with "/". Use the {name} format for path parameters. Example: /orders/{order_id}',
     locations: { path: 'Path Parameters', query: 'Query Parameters', header: 'Headers', body: 'Request Body' },

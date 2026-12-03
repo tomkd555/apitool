@@ -172,3 +172,161 @@ describe("apitool", () => {
     expect(existsSync(join(dir, path))).toBe(expected);
   });
 });
+
+const HEADER = "input:\n  header:\n    X@Y:\n      required: false\n      schema: { type: string }\n";
+
+/** A working directory whose spec specs/users.create.yaml is the users.create fixture with `change` applied. */
+async function workspaceWith(change: (text: string) => string): Promise<string> {
+  const dir = mkdtempSync(join("build", "tmp", "cli-"));
+  await runOperation("register_endpoint", { spec: change(fixtureText("users.create")), spec_dir: join(dir, "specs") });
+  return dir;
+}
+
+const withKeys = (keys: string) => (text: string) => `${text}${keys}`;
+
+describe("apitool language and platform", () => {
+  it.each<{ name: string; change: (text: string) => string; argv: string[]; expected: unknown }>([
+    { name: "the language of the spec for generate-stubs", change: withKeys("language: python\n"), argv: ["generate-stubs", "--endpoint", "users.create", "--out", "out"], expected: ["out/users_create_validator.py"] },
+    {
+      name: "the language argument over the language of the spec",
+      change: withKeys("language: python\n"),
+      argv: ["generate-stubs", "--endpoint", "users.create", "--lang", "typescript", "--out", "out"],
+      expected: ["out/users.create.validator.ts"],
+    },
+    {
+      name: "no handler file for a spec without a platform",
+      change: withKeys("language: typescript\n"),
+      argv: ["generate-tests", "--endpoint", "users.create", "--out", "out"],
+      expected: ["out/users.create.validator.test.ts", "out/users.create.patterns.json"],
+    },
+  ])("returns $name", async ({ change, argv, expected }) => {
+    const result = cli(argv, await workspaceWith(change));
+
+    expect(JSON.parse(result.out).files).toEqual(expected);
+  });
+
+  it.each<{ name: string; change: (text: string) => string; argv: string[]; head: string[]; last: string | undefined; names: string; absent: string }>([
+    {
+      name: "the validator file first and the handler of the spec platform for generate-stubs",
+      change: withKeys("language: typescript\nplatform: aws-lambda\n"),
+      argv: ["generate-stubs", "--endpoint", "users.create", "--out", "out"],
+      head: ["out/users.create.validator.ts"],
+      last: undefined,
+      names: "aws-lambda",
+      absent: "azure-functions",
+    },
+    {
+      name: "the test files first and the request case file last for generate-tests",
+      change: withKeys("language: typescript\nplatform: aws-lambda\n"),
+      argv: ["generate-tests", "--endpoint", "users.create", "--out", "out"],
+      head: ["out/users.create.validator.test.ts", "out/users.create.patterns.json"],
+      last: "out/users.create.requests.json",
+      names: "aws-lambda",
+      absent: "azure-functions",
+    },
+    {
+      name: "the platform argument over the platform of the spec",
+      change: withKeys("platform: aws-lambda\n"),
+      argv: ["generate-tests", "--endpoint", "users.create", "--lang", "typescript", "--platform", "azure-functions", "--out", "out"],
+      head: ["out/users.create.validator.test.ts", "out/users.create.patterns.json"],
+      last: "out/users.create.requests.json",
+      names: "azure-functions",
+      absent: "aws-lambda",
+    },
+    {
+      name: "the platform argument for a spec without a platform",
+      change: (text) => text,
+      argv: ["generate-stubs", "--endpoint", "users.create", "--lang", "python", "--platform", "aws-lambda", "--out", "out"],
+      head: ["out/users_create_validator.py"],
+      last: undefined,
+      names: "aws_lambda",
+      absent: "azure_functions",
+    },
+    {
+      name: "the request case file of the Java layout",
+      change: withKeys("platform: azure-functions\n"),
+      argv: ["generate-tests", "--endpoint", "users.create", "--lang", "java", "--out", "out"],
+      head: ["out/test/java/apitool/generated/UsersCreateValidatorTest.java", "out/test/resources/apitool/generated/users.create.patterns.json"],
+      last: "out/test/resources/apitool/generated/users.create.requests.json",
+      names: "AzureFunctions",
+      absent: "AwsLambda",
+    },
+  ])("returns $name", async ({ change, argv, head, last, names, absent }) => {
+    const files: string[] = JSON.parse(cli(argv, await workspaceWith(change)).out).files;
+    const rest = files.slice(head.length, last === undefined ? undefined : -1);
+
+    expect(files.slice(0, head.length)).toEqual(head);
+    expect(last === undefined || files.at(-1) === last).toBe(true);
+    expect(rest.every((file) => file.includes(names) && !file.includes(absent))).toBe(true);
+  });
+
+  it.each<{ name: string; change: (text: string) => string; argv: string[]; expected: unknown }>([
+    {
+      name: "the request case file among the differences of verify on an empty directory",
+      change: withKeys("language: typescript\nplatform: aws-lambda\n"),
+      argv: ["verify", "--endpoint", "users.create", "--out", "out"],
+      expected: expect.arrayContaining(["out/users.create.validator.ts", "out/users.create.requests.json"]),
+    },
+  ])("returns $name", async ({ change, argv, expected }) => {
+    const result = cli(argv, await workspaceWith(change));
+
+    expect({ code: result.code, differences: JSON.parse(result.out).differences }).toEqual({ code: 1, differences: expected });
+  });
+
+  it.each<{ name: string; change: (text: string) => string; argv: string[]; expected: unknown }>([
+    {
+      name: "argument for a spec without a language and no lang argument",
+      change: (text) => text,
+      argv: ["generate-stubs", "--endpoint", "users.create", "--out", "out"],
+      expected: { errors: [expect.objectContaining({ code: "argument" })] },
+    },
+    {
+      name: "argument for a platform outside the list",
+      change: (text) => text,
+      argv: ["generate-stubs", "--endpoint", "users.create", "--lang", "typescript", "--platform", "gcp", "--out", "out"],
+      expected: { errors: [expect.objectContaining({ code: "argument", message: expect.stringContaining('"platform"') })] },
+    },
+    {
+      name: "spec_format without a line for a platform argument and a header name a handler cannot use",
+      change: (text) => text.replace(/input:\r?\n/, HEADER),
+      argv: ["generate-tests", "--endpoint", "users.create", "--lang", "typescript", "--platform", "aws-lambda", "--out", "out"],
+      expected: { errors: [{ code: "spec_format", location: "input.header.X@Y", message: expect.stringContaining("X@Y") }] },
+    },
+    {
+      name: "spec_format for the method TRACE and a platform argument azure-functions",
+      change: (text) => text.replace("method: POST", "method: TRACE"),
+      argv: ["generate-tests", "--endpoint", "users.create", "--lang", "typescript", "--platform", "azure-functions", "--out", "out"],
+      expected: { errors: [{ code: "spec_format", location: "method", message: expect.stringContaining("TRACE") }] },
+    },
+    {
+      name: "spec_format for a body of a GET endpoint and a platform argument azure-functions",
+      change: (text) => text.replace("method: POST", "method: GET"),
+      argv: ["generate-stubs", "--endpoint", "users.create", "--lang", "python", "--platform", "azure-functions", "--out", "out"],
+      expected: { errors: [{ code: "spec_format", location: "input.body", message: expect.stringContaining("GET or HEAD") }] },
+    },
+  ])("returns $name", async ({ change, argv, expected }) => {
+    const result = cli(argv, await workspaceWith(change));
+
+    expect({ code: result.code, out: result.out, err: JSON.parse(result.err) }).toEqual({ code: 1, out: "", err: expected });
+  });
+
+  it.each<{ name: string; text: string; expected: unknown }>([
+    {
+      name: "spec_format with the location and the line for a platform in the spec and a header name a handler cannot use",
+      text: fixtureText("users.create").replace(/input:\r?\n/, HEADER).concat("platform: aws-lambda\n"),
+      expected: { errors: [expect.objectContaining({ code: "spec_format", location: "input.header.X@Y", line: 7 })] },
+    },
+    {
+      name: "spec_format for a language outside the list",
+      text: `${fixtureText("users.create")}language: ruby\n`,
+      expected: { errors: [expect.objectContaining({ code: "spec_format", location: "language" })] },
+    },
+  ])("returns $name when registering", async ({ text, expected }) => {
+    const dir = await workspace("empty");
+    writeFileSync(join(dir, "given.yaml"), text);
+
+    const result = cli(["register-endpoint", "--file", "given.yaml"], dir);
+
+    expect(JSON.parse(result.err)).toEqual(expected);
+  });
+});

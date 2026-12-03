@@ -179,6 +179,31 @@ describe('fromYaml', () => {
       expected: [{ location: 'combination', line: 4, message: BAD }]
     },
     {
+      name: 'language_outside_the_select',
+      text: doc('language: ruby'),
+      expected: [{ location: 'language', line: 4, message: BAD }]
+    },
+    {
+      name: 'language_as_a_number',
+      text: doc('language: 1'),
+      expected: [{ location: 'language', line: 4, message: BAD }]
+    },
+    {
+      name: 'language_empty',
+      text: doc('language: ""'),
+      expected: [{ location: 'language', line: 4, message: BAD }]
+    },
+    {
+      name: 'platform_outside_the_select',
+      text: doc('platform: gcp'),
+      expected: [{ location: 'platform', line: 4, message: BAD }]
+    },
+    {
+      name: 'platform_in_capitals',
+      text: doc('platform: AWS-Lambda'),
+      expected: [{ location: 'platform', line: 4, message: BAD }]
+    },
+    {
       name: 'rules_not_a_list',
       text: doc('rules: 5'),
       expected: [{ location: 'rules', line: 4, message: BAD }]
@@ -261,6 +286,13 @@ describe('fromYaml', () => {
 
   it.each([
     { name: 'valid_minimal_spec', text: doc(), expected: validDraft() },
+    { name: 'language_set', text: doc('language: java'), expected: validDraft({ language: 'java' }) },
+    { name: 'platform_set', text: doc('platform: azure-functions'), expected: validDraft({ platform: 'azure-functions' }) },
+    {
+      name: 'language_and_platform_after_combination',
+      text: doc('combination: 3', 'language: typescript', 'platform: aws-lambda'),
+      expected: validDraft({ combination: '3', language: 'typescript', platform: 'aws-lambda' })
+    },
     {
       name: 'missing_keys_give_empty_values',
       text: 'endpoint: abc\n',

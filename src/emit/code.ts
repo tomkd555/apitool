@@ -27,4 +27,8 @@ export interface Emitter {
   stubs(spec: import("../core/schema.js").Spec): GeneratedFile[];
   /** The test code and the test pattern file. */
   tests(spec: import("../core/schema.js").Spec, patterns: string): GeneratedFile[];
+  /** The handler of `platform`, which calls the validation code. */
+  handler(spec: import("../core/schema.js").Spec, platform: import("../core/schema.js").Platform): GeneratedFile[];
+  /** The tests of the handler of `platform`, and the request case file that `requests` holds. */
+  handlerTests(spec: import("../core/schema.js").Spec, platform: import("../core/schema.js").Platform, requests: string): GeneratedFile[];
 }

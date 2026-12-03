@@ -6,6 +6,12 @@ export type Format = (typeof FORMATS)[number];
 
 export const METHODS = ["GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE"] as const;
 
+export const LANGS = ["typescript", "python", "java"] as const;
+export type Lang = (typeof LANGS)[number];
+
+export const PLATFORMS = ["aws-lambda", "azure-functions"] as const;
+export type Platform = (typeof PLATFORMS)[number];
+
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
 export interface StringSchema {
@@ -80,6 +86,10 @@ export interface Spec {
   method: string;
   path: string;
   combination: 2 | 3;
+  /** Present only when the spec file has the key. */
+  language?: Lang;
+  /** Present only when the spec file has the key. */
+  platform?: Platform;
   /** Locations the spec declares, in file order. */
   locations: Location[];
   /** Items directly under a location, in file order. */

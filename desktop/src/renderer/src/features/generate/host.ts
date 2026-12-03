@@ -1,4 +1,5 @@
 import type { Api, GenerateRequest, GenerateResult, Lang } from '../../../../shared/api'
+import type { Platform } from '../../../../shared/spec/draft'
 import { fromYaml } from '../../../../shared/spec/fromYaml'
 import type { Strings } from '../../i18n/ja'
 import type { Message } from '../../lib/message'
@@ -54,12 +55,34 @@ function className(endpoint: string): string {
     .join('')
 }
 
+const PLATFORM_CLASS = { 'aws-lambda': 'AwsLambda', 'azure-functions': 'AzureFunctions' } as const
+
+/** The handler module of a platform in one language, as the core names it. */
+function handlerFiles(lang: Lang, platform: Platform, endpoint: string, root: string): string[] {
+  if (lang === 'typescript') return [`${root}/typescript/${endpoint}.${platform}.ts`]
+  if (lang === 'python') return [`${root}/python/${endpoint.replaceAll('.', '_')}_${platform.replaceAll('-', '_')}.py`]
+  return [`${root}/java/main/java/apitool/generated/${className(endpoint)}${PLATFORM_CLASS[platform]}.java`]
+}
+
+/** The handler test and the request case file in one language; the case file is shared by both platforms. */
+function handlerTestFiles(lang: Lang, platform: Platform, endpoint: string, root: string): string[] {
+  if (lang === 'typescript') return [`${root}/typescript/${endpoint}.${platform}.test.ts`, `${root}/typescript/${endpoint}.requests.json`]
+  if (lang === 'python') {
+    return [`${root}/python/test_${endpoint.replaceAll('.', '_')}_${platform.replaceAll('-', '_')}.py`, `${root}/python/${endpoint}.requests.json`]
+  }
+  return [
+    `${root}/java/test/java/apitool/generated/${className(endpoint)}${PLATFORM_CLASS[platform]}Test.java`,
+    `${root}/java/test/resources/apitool/generated/${endpoint}.requests.json`
+  ]
+}
+
 /** The paths the main process writes for `request`, in the order of its run: the documents, then each language's validator and test files. */
 export function standInFiles(request: GenerateRequest): string[] {
   const read = fromYaml(request.yaml)
   const endpoint = read.ok ? read.draft.endpoint : ''
   const snake = endpoint.replaceAll('.', '_')
   const owner = `${className(endpoint)}Validator`
+  const platform = read.ok ? read.draft.platform : undefined
   const root = request.outDir
   const files: string[] = []
   if (request.documents) files.push(`${root}/docs/openapi.yaml`, `${root}/docs/api-spec.md`)
@@ -68,6 +91,7 @@ export function standInFiles(request: GenerateRequest): string[] {
       if (lang === 'typescript') files.push(`${root}/typescript/${endpoint}.validator.ts`)
       if (lang === 'python') files.push(`${root}/python/${snake}_validator.py`)
       if (lang === 'java') files.push(`${root}/java/main/java/apitool/generated/${owner}.java`)
+      if (platform !== undefined) files.push(...handlerFiles(lang, platform, endpoint, root))
     }
     if (request.tests) {
       if (lang === 'typescript') files.push(`${root}/typescript/${endpoint}.validator.test.ts`, `${root}/typescript/${endpoint}.patterns.json`)
@@ -75,6 +99,7 @@ export function standInFiles(request: GenerateRequest): string[] {
       if (lang === 'java') {
         files.push(`${root}/java/test/java/apitool/generated/${owner}Test.java`, `${root}/java/test/resources/apitool/generated/${endpoint}.patterns.json`)
       }
+      if (platform !== undefined) files.push(...handlerTestFiles(lang, platform, endpoint, root))
     }
   }
   return files

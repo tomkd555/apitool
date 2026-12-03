@@ -76,6 +76,8 @@ export const ja = {
     rules: 'バリデーション',
     output: 'レスポンス',
     combination: '組み合わせテスト強度',
+    language: '言語',
+    platform: 'プラットフォーム',
     endpointHint: '半角英小文字、数字、ピリオド（.）を使用してください。例: users.create',
     pathHint: '「/」で始めてください。パスパラメーターは {name} 形式で記述してください。例: /orders/{order_id}',
     locations: { path: 'パスパラメーター', query: 'クエリパラメーター', header: 'ヘッダー', body: 'リクエストボディ' },

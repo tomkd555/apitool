@@ -108,6 +108,88 @@ describe('standInFiles', () => {
     expect(standInFiles(request(patch))).toEqual(expected)
   })
 
+  describe('with a platform', () => {
+    const withPlatform = (platform: 'aws-lambda' | 'azure-functions', patch: Partial<GenerateRequest>): GenerateRequest =>
+      request({ yaml: toYaml({ ...emptyDraft(), endpoint: 'users.create', platform }), documents: false, ...patch })
+
+    it.each([
+      {
+        name: 'typescript_aws_lambda',
+        platform: 'aws-lambda' as const,
+        lang: 'typescript' as const,
+        expected: [
+          `${root}/typescript/users.create.validator.ts`,
+          `${root}/typescript/users.create.aws-lambda.ts`,
+          `${root}/typescript/users.create.validator.test.ts`,
+          `${root}/typescript/users.create.patterns.json`,
+          `${root}/typescript/users.create.aws-lambda.test.ts`,
+          `${root}/typescript/users.create.requests.json`
+        ]
+      },
+      {
+        name: 'python_azure_functions',
+        platform: 'azure-functions' as const,
+        lang: 'python' as const,
+        expected: [
+          `${root}/python/users_create_validator.py`,
+          `${root}/python/users_create_azure_functions.py`,
+          `${root}/python/test_users_create_validator.py`,
+          `${root}/python/users.create.patterns.json`,
+          `${root}/python/test_users_create_azure_functions.py`,
+          `${root}/python/users.create.requests.json`
+        ]
+      },
+      {
+        name: 'java_aws_lambda',
+        platform: 'aws-lambda' as const,
+        lang: 'java' as const,
+        expected: [
+          `${root}/java/main/java/apitool/generated/UsersCreateValidator.java`,
+          `${root}/java/main/java/apitool/generated/UsersCreateAwsLambda.java`,
+          `${root}/java/test/java/apitool/generated/UsersCreateValidatorTest.java`,
+          `${root}/java/test/resources/apitool/generated/users.create.patterns.json`,
+          `${root}/java/test/java/apitool/generated/UsersCreateAwsLambdaTest.java`,
+          `${root}/java/test/resources/apitool/generated/users.create.requests.json`
+        ]
+      },
+      {
+        name: 'java_azure_functions',
+        platform: 'azure-functions' as const,
+        lang: 'java' as const,
+        expected: [
+          `${root}/java/main/java/apitool/generated/UsersCreateValidator.java`,
+          `${root}/java/main/java/apitool/generated/UsersCreateAzureFunctions.java`,
+          `${root}/java/test/java/apitool/generated/UsersCreateValidatorTest.java`,
+          `${root}/java/test/resources/apitool/generated/users.create.patterns.json`,
+          `${root}/java/test/java/apitool/generated/UsersCreateAzureFunctionsTest.java`,
+          `${root}/java/test/resources/apitool/generated/users.create.requests.json`
+        ]
+      }
+    ])('lists the handler files after the validator files for $name', ({ platform, lang, expected }) => {
+      expect(standInFiles(withPlatform(platform, { langs: [lang] }))).toEqual(expected)
+    })
+
+    it.each([
+      {
+        name: 'validators_only',
+        patch: { tests: false },
+        expected: [`${root}/typescript/users.create.validator.ts`, `${root}/typescript/users.create.aws-lambda.ts`]
+      },
+      {
+        name: 'tests_only',
+        patch: { validators: false },
+        expected: [
+          `${root}/typescript/users.create.validator.test.ts`,
+          `${root}/typescript/users.create.patterns.json`,
+          `${root}/typescript/users.create.aws-lambda.test.ts`,
+          `${root}/typescript/users.create.requests.json`
+        ]
+      }
+    ])('lists the handler files of the chosen products alone for $name', ({ patch, expected }) => {
+      expect(standInFiles(withPlatform('aws-lambda', { langs: ['typescript'], ...patch }))).toEqual(expected)
+    })
+  })
+
   it('lists the documents first and then each language in the order of the request', () => {
     const files = standInFiles(request({}))
     expect(files).toHaveLength(2 + 3 + 3 + 3)

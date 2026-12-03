@@ -45,6 +45,46 @@ describe('toYaml', () => {
       )
     },
     {
+      name: 'language and platform after combination',
+      draft: validDraft({ combination: '2', language: 'python', platform: 'azure-functions' }),
+      expected: lines(
+        'endpoint: abc',
+        'method: GET',
+        'path: /abc',
+        'combination: 2',
+        'language: python',
+        'platform: azure-functions',
+        'output:',
+        '  accepted:',
+        '    status: 200',
+        '    schema:',
+        '      type: string',
+        '  rejected:',
+        '    status: 400',
+        '    schema:',
+        '      type: string'
+      )
+    },
+    {
+      name: 'platform without language',
+      draft: validDraft({ platform: 'aws-lambda' }),
+      expected: lines(
+        'endpoint: abc',
+        'method: GET',
+        'path: /abc',
+        'platform: aws-lambda',
+        'output:',
+        '  accepted:',
+        '    status: 200',
+        '    schema:',
+        '      type: string',
+        '  rejected:',
+        '    status: 400',
+        '    schema:',
+        '      type: string'
+      )
+    },
+    {
       name: 'item with required null leaves required out',
       draft: validDraft({ input: [{ location: 'body', items: [item('abc', { required: null })] }] }),
       expected: lines(

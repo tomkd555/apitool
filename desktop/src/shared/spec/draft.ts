@@ -1,3 +1,5 @@
+import type { Lang } from '../api'
+
 /**
  * The form's model of one spec file.
  *
@@ -10,6 +12,9 @@ export type TypeName = (typeof TYPES)[number]
 
 export const LOCATIONS = ['path', 'query', 'header', 'body'] as const
 export type Location = (typeof LOCATIONS)[number]
+
+export const PLATFORMS = ['aws-lambda', 'azure-functions'] as const
+export type Platform = (typeof PLATFORMS)[number]
 
 export const METHODS = ['GET', 'PUT', 'POST', 'DELETE', 'OPTIONS', 'HEAD', 'PATCH', 'TRACE'] as const
 export const FORMATS = ['date', 'date-time', 'uuid'] as const
@@ -101,6 +106,10 @@ export interface SpecDraft {
   path: string
   /** '' stands for no `combination` key. */
   combination: '2' | '3' | ''
+  /** Absent where the file has no `language` key. */
+  language?: Lang
+  /** Absent where the file has no `platform` key. */
+  platform?: Platform
   /** The declared locations in the file's order. */
   input: LocationDraft[]
   rules: RuleDraft[]

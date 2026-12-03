@@ -1,0 +1,332 @@
+import { describe, expect, it } from "vitest";
+import { parseSpec } from "../../src/core/load.js";
+import type { Pattern } from "../../src/core/patterns.js";
+import * as requests from "../../src/core/requests.js";
+import type { Json, Platform } from "../../src/core/schema.js";
+
+const OUTPUT = `
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 400, schema: { type: object } }
+`;
+
+const SAMPLE = parseSpec(`endpoint: sample.request
+method: PUT
+path: /sample/{id}
+input:
+  path:
+    id: { required: true, schema: { type: string, minLength: 2 } }
+  query:
+    limit: { required: false, schema: { type: integer, minimum: 1 } }
+    flag: { required: false, schema: { type: boolean } }
+    tags: { required: false, schema: { type: array, items: { type: string } } }
+  header:
+    X-Token: { required: false, schema: { type: string, minLength: 3 } }
+  body:
+    name: { required: true, schema: { type: string } }
+    mode: { required: false, schema: { type: string, enum: [a, b] } }
+rules:
+  - id: mode-a
+    when: { mode: a }
+    forbid: [limit]
+    response: { status: 409, schema: { type: object } }
+${OUTPUT}`);
+
+const BODY_ONLY = parseSpec(`endpoint: sample.rules
+method: POST
+path: /rules
+input:
+  body:
+    plan: { required: true, schema: { type: string, enum: [free, pro] } }
+    coupon: { required: false, schema: { type: string } }
+    company: { required: false, schema: { type: string } }
+rules:
+  - id: no-company-for-free
+    when: { plan: free }
+    forbid: [company]
+  - id: no-coupon-for-free
+    when: { plan: free }
+    forbid: [coupon]
+    response: { status: 409, schema: { type: object } }
+  - id: company-for-pro
+    when: { plan: pro }
+    require: [company]
+    response: { status: 410, schema: { type: object } }
+${OUTPUT.replace("status: 200", "status: 201")}`);
+
+const wire = (parts: Partial<requests.WireRequest>): requests.WireRequest => ({ path: {}, query: {}, header: {}, body: null, ...parts });
+
+describe("decodeRequest", () => {
+  it.each<{ name: string; request: requests.WireRequest; expected: Json }>([
+    { name: "a string item as received", request: wire({ path: { id: "12" }, body: "{}" }), expected: { path: { id: "12" }, query: {}, header: {}, body: {} } },
+    { name: "an integer item read as JSON", request: wire({ query: { limit: "5" } }), expected: { path: {}, query: { limit: 5 }, header: {}, body: {} } },
+    { name: "a boolean item read as JSON", request: wire({ query: { flag: "true" } }), expected: { path: {}, query: { flag: true }, header: {}, body: {} } },
+    { name: "an array item read as JSON", request: wire({ query: { tags: '["a","b"]' } }), expected: { path: {}, query: { tags: ["a", "b"] }, header: {}, body: {} } },
+    { name: "an integer item that is no JSON as a string", request: wire({ query: { limit: "abc" } }), expected: { path: {}, query: { limit: "abc" }, header: {}, body: {} } },
+    { name: "an integer item written NaN as a string", request: wire({ query: { limit: "NaN" } }), expected: { path: {}, query: { limit: "NaN" }, header: {}, body: {} } },
+    { name: "an integer item written as a JSON string", request: wire({ query: { limit: '"1"' } }), expected: { path: {}, query: { limit: "1" }, header: {}, body: {} } },
+    { name: "a header found without regard to case", request: wire({ header: { "x-token": "abc" } }), expected: { path: {}, query: {}, header: { "X-Token": "abc" }, body: {} } },
+    { name: "a header found in upper case", request: wire({ header: { "X-TOKEN": "abc" } }), expected: { path: {}, query: {}, header: { "X-Token": "abc" }, body: {} } },
+    { name: "a query item looked up by its exact name", request: wire({ query: { LIMIT: "5" } }), expected: { path: {}, query: {}, header: {}, body: {} } },
+    { name: "a parameter the spec does not declare left out", request: wire({ query: { other: "1" } }), expected: { path: {}, query: {}, header: {}, body: {} } },
+    { name: "an empty object for a request without a body", request: wire({ body: null }), expected: { path: {}, query: {}, header: {}, body: {} } },
+    { name: "an empty object for an empty body text", request: wire({ body: "" }), expected: { path: {}, query: {}, header: {}, body: {} } },
+    { name: "the JSON value of the body", request: wire({ body: '{"name":"x"}' }), expected: { path: {}, query: {}, header: {}, body: { name: "x" } } },
+    { name: "a JSON array as the body value", request: wire({ body: "[]" }), expected: { path: {}, query: {}, header: {}, body: [] } },
+    { name: "no body key for a body that is no JSON", request: wire({ body: "{" }), expected: { path: {}, query: {}, header: {} } },
+  ])("returns $name", ({ request, expected }) => {
+    expect(requests.decodeRequest(SAMPLE, request)).toEqual(expected);
+  });
+
+  it.each<{ name: string; request: requests.WireRequest; expected: Json }>([
+    { name: "only the body key for a spec that declares the body", request: wire({ query: { limit: "5" }, body: '{"plan":"free"}' }), expected: { body: { plan: "free" } } },
+  ])("returns $name", ({ request, expected }) => {
+    expect(requests.decodeRequest(BODY_ONLY, request)).toEqual(expected);
+  });
+});
+
+describe("responseOf", () => {
+  it.each<{ name: string; input: Json; expected: { response: string; status: number } }>([
+    { name: "accepted for an input that meets the spec", input: { body: { plan: "free" } }, expected: { response: "accepted", status: 201 } },
+    { name: "the rule that has a response", input: { body: { plan: "free", coupon: "a" } }, expected: { response: "rule:no-coupon-for-free", status: 409 } },
+    { name: "the response of a rule that needs an item", input: { body: { plan: "pro" } }, expected: { response: "rule:company-for-pro", status: 410 } },
+    { name: "rejected when the first broken rule has no response", input: { body: { plan: "free", company: "a", coupon: "a" } }, expected: { response: "rejected", status: 400 } },
+    { name: "rejected when an item breaks its schema besides a rule", input: { body: { plan: "free", coupon: 1 } }, expected: { response: "rejected", status: 400 } },
+    { name: "rejected for a missing required item", input: { body: {} }, expected: { response: "rejected", status: 400 } },
+    { name: "rejected for an input without the body", input: {}, expected: { response: "rejected", status: 400 } },
+    { name: "rejected for an input that is no object", input: null, expected: { response: "rejected", status: 400 } },
+  ])("returns $name", ({ input, expected }) => {
+    expect(requests.responseOf(BODY_ONLY, input)).toEqual(expected);
+  });
+});
+
+const pathItem = (name: string) => `  path:
+    ${name}:
+      required: true
+      schema: { type: string }
+`;
+const headerItems = (...names: string[]) => `  header:
+${names.map((name) => `    ${name}:
+      required: false
+      schema: { type: string }
+`).join("")}`;
+
+/** A spec with the method `method`, the path `template` and the input lines `items`. */
+const specOf = (template: string, items: string, method = "POST") => parseSpec(`endpoint: sample.names
+method: ${method}
+path: ${template}
+input:
+${items}${OUTPUT}`);
+
+const bodyItem = `  body:
+    name: { required: true, schema: { type: string } }
+`;
+
+describe("handlerProblems", () => {
+  const problem = (location: string, name: string) => ({ code: "spec_format", location, message: expect.stringContaining(name) });
+
+  it.each<{ name: string; platform: Platform; method?: string; template: string; items: string; expected: unknown[] }>([
+    { name: "a path item with a hyphen", platform: "aws-lambda", template: "/s/{a-b}", items: pathItem("a-b"), expected: [problem("input.path.a-b", "a-b")] },
+    { name: "a path item that starts with a digit", platform: "aws-lambda", template: "/s/{1a}", items: pathItem("1a"), expected: [problem("input.path.1a", "1a")] },
+    { name: "a header name with an at sign", platform: "aws-lambda", template: "/s", items: headerItems("X@Y"), expected: [problem("input.header.X@Y", "X@Y")] },
+    { name: "the later of two header names that differ in case", platform: "aws-lambda", template: "/s", items: headerItems("X-Id", "x-id"), expected: [problem("input.header.x-id", "x-id")] },
+    { name: "a path item with a hyphen for Azure Functions", platform: "azure-functions", template: "/s/{a-b}", items: pathItem("a-b"), expected: [problem("input.path.a-b", "a-b")] },
+    { name: "the method TRACE for Azure Functions", platform: "azure-functions", method: "TRACE", template: "/s", items: headerItems("X-Id"), expected: [problem("method", "other than TRACE")] },
+    { name: "a body of a GET endpoint for Azure Functions", platform: "azure-functions", method: "GET", template: "/s", items: bodyItem, expected: [problem("input.body", "GET or HEAD")] },
+    { name: "a body of a HEAD endpoint for Azure Functions", platform: "azure-functions", method: "HEAD", template: "/s", items: bodyItem, expected: [problem("input.body", "GET or HEAD")] },
+  ])("returns the problem of $name", ({ platform, method, template, items, expected }) => {
+    expect(requests.handlerProblems(specOf(template, items, method), platform)).toEqual(expected);
+  });
+
+  it.each<{ name: string; platform: Platform; method?: string; template: string; items: string }>([
+    { name: "a path item of letters, digits and an underscore", platform: "aws-lambda", template: "/s/{a_1}", items: pathItem("a_1") },
+    { name: "a path item that starts with an underscore", platform: "aws-lambda", template: "/s/{_a}", items: pathItem("_a") },
+    { name: "a header name of token characters", platform: "aws-lambda", template: "/s", items: headerItems("X-Id!") },
+    { name: "two header names that differ", platform: "aws-lambda", template: "/s", items: headerItems("X-Ids", "X-Id") },
+    { name: "the method TRACE for AWS Lambda", platform: "aws-lambda", method: "TRACE", template: "/s", items: headerItems("X-Id") },
+    { name: "a body of a GET endpoint for AWS Lambda", platform: "aws-lambda", method: "GET", template: "/s", items: bodyItem },
+    { name: "a body of a HEAD endpoint for AWS Lambda", platform: "aws-lambda", method: "HEAD", template: "/s", items: bodyItem },
+    { name: "a GET endpoint without a body for Azure Functions", platform: "azure-functions", method: "GET", template: "/s", items: headerItems("X-Id") },
+    { name: "a body of a POST endpoint for Azure Functions", platform: "azure-functions", template: "/s", items: bodyItem },
+    { name: "the method OPTIONS for Azure Functions", platform: "azure-functions", method: "OPTIONS", template: "/s", items: headerItems("X-Id") },
+  ])("returns no problem for $name", ({ platform, method, template, items }) => {
+    expect(requests.handlerProblems(specOf(template, items, method), platform)).toEqual([]);
+  });
+});
+
+const pattern = (input: Json, expected: "accept" | "reject" = "reject"): Pattern => ({ id: "sample.request/P", row: "aaa", input, expected, response: { status: 0 } });
+const inputOf = (parts: { [location: string]: Json }): Json => ({ path: { id: "ab" }, query: {}, header: {}, body: { name: "x" }, ...parts });
+
+const BASE = inputOf({});
+const PATTERNS: Pattern[] = [
+  pattern(BASE, "accept"),
+  pattern(inputOf({ header: { "X-Token": "ab" } })),
+  pattern(inputOf({ query: { limit: 1 }, body: { name: "x", mode: "a" } })),
+  pattern(inputOf({ query: { limit: "z" } })),
+  pattern(inputOf({ header: { "X-Token": " abc" } })),
+  pattern(null),
+  pattern(inputOf({ path: null })),
+  pattern(BASE, "accept"),
+];
+const BODY = '{"name":"x"}';
+
+describe("requestCases", () => {
+  it.each([
+    {
+      name: "the request and the input of the accepted pattern",
+      index: 0,
+      expected: {
+        id: "sample.request/R1",
+        request: { path: { id: "ab" }, query: {}, header: {}, body: BODY },
+        status: 200,
+        response: "accepted",
+        input: { path: { id: "ab" }, query: {}, header: {}, body: { name: "x" } },
+      },
+    },
+    { name: "the rule response of a pattern that breaks the rule", index: 2, expected: { request: { query: { limit: "1" }, body: '{"name":"x","mode":"a"}' }, status: 409, response: "rule:mode-a" } },
+    { name: "a string value of an integer item as a JSON string", index: 3, expected: { request: { query: { limit: '"z"' } }, status: 400, response: "rejected" } },
+    { name: "a header name in upper case", index: 4, expected: { request: { header: { "X-TOKEN": "ab" } }, status: 400, response: "rejected" } },
+    { name: "a header name in lower case", index: 5, expected: { request: { header: { "x-token": "ab" } }, status: 400, response: "rejected" } },
+    { name: "an integer item with text that is no JSON", index: 6, expected: { request: { query: { limit: "abc" } }, status: 400, response: "rejected" } },
+    { name: "an integer item with a JSON string", index: 7, expected: { request: { query: { limit: '"1"' } }, status: 400, response: "rejected" } },
+    { name: "a string item with text that is also JSON", index: 8, expected: { request: { path: { id: "1" } }, status: 400, response: "rejected" } },
+    { name: "an unknown query parameter", index: 9, expected: { request: { query: { apitool_unknown: "abc" } }, status: 200, response: "accepted" } },
+    { name: "an unknown header", index: 10, expected: { request: { header: { "X-Apitool-Unknown": "abc" } }, status: 200, response: "accepted" } },
+    { name: "a request without a body", index: 11, expected: { request: { body: null }, status: 400, response: "rejected" } },
+    { name: "a request with an empty body text", index: 12, expected: { request: { body: "" }, status: 400, response: "rejected" } },
+    { name: "a body that is no JSON", index: 13, expected: { request: { body: "{" }, status: 400, response: "rejected" } },
+    { name: "a body that is a JSON array", index: 14, expected: { request: { body: "[]" }, status: 400, response: "rejected" } },
+    { name: "the base body marked Base64", index: 15, expected: { request: { body: BODY }, base64: true, status: 200, response: "accepted" } },
+    {
+      name: "the rule pattern without its first required item",
+      index: 16,
+      expected: { request: { path: {}, query: { limit: "1" }, body: '{"name":"x","mode":"a"}' }, status: 400, response: "rejected" },
+    },
+    { name: "the rejected header text under a header name of the same length that no spec item has", index: 17, expected: { request: { header: { "X-Tokex": "ab" } }, status: 200, response: "accepted" } },
+    {
+      name: "the rule pattern with a header text that breaks the schema of its item",
+      index: 18,
+      expected: { request: { path: { id: "ab" }, query: { limit: "1" }, header: { "X-Token": "ab" }, body: '{"name":"x","mode":"a"}' }, status: 400, response: "rejected" },
+    },
+    { name: "the base body after a byte order mark", index: 19, expected: { request: { body: `﻿${BODY}` }, status: 400, response: "rejected" } },
+  ])("returns $name", ({ index, expected }) => {
+    expect(requests.requestCases(SAMPLE, PATTERNS)[index]).toMatchObject(expected);
+  });
+
+  it.each([
+    { name: "the patterns that can be sent and the wire cases, in order", expected: 20 },
+  ])("returns $name", ({ expected }) => {
+    expect(requests.requestCases(SAMPLE, PATTERNS).map((entry) => entry.id)).toEqual(Array.from({ length: expected }, (_, index) => `sample.request/R${index + 1}`));
+  });
+
+  it.each([
+    { name: "no response key for a rejected case", index: 1, key: "input", expected: false },
+    { name: "no base64 key for a case that is not marked", index: 0, key: "base64", expected: false },
+    { name: "the base64 key of the marked case", index: 15, key: "base64", expected: true },
+  ])("returns $name", ({ index, key, expected }) => {
+    expect(key in (requests.requestCases(SAMPLE, PATTERNS)[index] as object)).toBe(expected);
+  });
+
+  it.each([
+    { name: "a header text with a leading space", input: inputOf({ header: { "X-Token": " abc" } }), expected: 0 },
+    { name: "a header text with a trailing space", input: inputOf({ header: { "X-Token": "abc " } }), expected: 0 },
+    { name: "an empty header text", input: inputOf({ header: { "X-Token": "" } }), expected: 0 },
+    { name: "a header text with a character past ASCII", input: inputOf({ header: { "X-Token": "あああ" } }), expected: 0 },
+    { name: "a header text with an inner space", input: inputOf({ header: { "X-Token": "a b" }, body: {} }), expected: 1 },
+    { name: "a path text with a lone surrogate", input: inputOf({ path: { id: "\ud800" } }), expected: 0 },
+    { name: "a path location that is no object", input: inputOf({ path: null }), expected: 0 },
+    { name: "an input that is no object", input: "abc", expected: 0 },
+  ])("sends $name as $expected cases", ({ input, expected }) => {
+    expect(requests.requestCases(SAMPLE, [pattern(input)])).toHaveLength(expected);
+  });
+
+  it.each([
+    { name: "a string value of a string item as it is", input: inputOf({ header: { "X-Token": "abc" }, body: {} }), expected: wire({ path: { id: "ab" }, header: { "X-Token": "abc" }, body: "{}" }) },
+    { name: "a number value of an integer item as JSON", input: inputOf({ query: { limit: 5 }, body: {} }), expected: wire({ path: { id: "ab" }, query: { limit: "5" }, body: "{}" }) },
+    { name: "an array value of an array item as JSON", input: inputOf({ query: { tags: ["a"] }, body: {} }), expected: wire({ path: { id: "ab" }, query: { tags: '["a"]' }, body: "{}" }) },
+    { name: "a number value of a string item as JSON", input: inputOf({ path: { id: 12 }, body: {} }), expected: wire({ path: { id: "12" }, body: "{}" }) },
+    { name: "no body for an input without the body key", input: { path: { id: "ab" }, query: {}, header: {} }, expected: wire({ path: { id: "ab" }, body: null }) },
+    { name: "a null body as the text null", input: inputOf({ body: null }), expected: wire({ path: { id: "ab" }, body: "null" }) },
+  ])("sends $name", ({ input, expected }) => {
+    expect(requests.requestCases(SAMPLE, [pattern(input)])[0]?.request).toEqual(expected);
+  });
+
+  it.each([
+    { name: "one case for two rejected patterns with the same request", patterns: [pattern(inputOf({ body: {} })), pattern(inputOf({ body: {} }))], expected: 1 },
+    { name: "no case for no pattern", patterns: [], expected: 0 },
+  ])("returns $name", ({ patterns, expected }) => {
+    expect(requests.requestCases(SAMPLE, patterns)).toHaveLength(expected);
+  });
+});
+
+const SAMPLED = parseSpec(`endpoint: sample.bodies
+method: POST
+path: /bodies
+input:
+  body:
+    a: { required: true, schema: { type: string } }
+    b: { required: false, schema: { type: string } }
+rules:
+  - id: mode-a
+    when: { a: x }
+    forbid: [b]
+    response: { status: 409, schema: { type: string, enum: [y] } }
+output:
+  accepted: { status: 200, schema: { type: string, enum: [x] } }
+  rejected: { status: 400, schema: { type: object } }
+`);
+
+describe("requestsJson", () => {
+  it.each([
+    { name: "the sample of each response the spec defines", spec: SAMPLED, expected: { accepted: "x", rejected: {}, "rule:mode-a": "y" } },
+    { name: "no rule key for a spec without a rule response", spec: BODY_ONLY, expected: { accepted: {}, rejected: {}, "rule:no-coupon-for-free": {}, "rule:company-for-pro": {} } },
+  ])("returns $name", ({ spec, expected }) => {
+    expect(JSON.parse(requests.requestsJson(spec, [])).responses).toEqual(expected);
+  });
+
+  it.each([
+    { name: "the cases of the patterns after the responses", expected: ["responses", "cases"] },
+  ])("returns $name", ({ expected }) => {
+    expect(Object.keys(JSON.parse(requests.requestsJson(SAMPLE, PATTERNS)))).toEqual(expected);
+  });
+
+  it.each([
+    { name: "a final newline", expected: true },
+  ])("writes $name", ({ expected }) => {
+    expect(requests.requestsJson(SAMPLE, PATTERNS).endsWith("}\n")).toBe(expected);
+  });
+});
+
+const TYPED = parseSpec(`endpoint: sample.typed
+method: GET
+path: /typed/{id}
+input:
+  path:
+    id: { required: true, schema: { type: integer } }
+  query:
+    count: { required: false, schema: { type: integer } }
+    code: { required: false, schema: { type: string, enum: [a, b] } }
+    note: { required: false, schema: { type: string } }
+${OUTPUT}`);
+
+const TYPED_PATTERNS: Pattern[] = [pattern({ path: { id: 1 }, query: { code: "a", note: "x" } }, "accept")];
+
+describe("requestCases for the items that a reader of JSON would change", () => {
+  const typedCases = requests.requestCases(TYPED, TYPED_PATTERNS);
+  const queryCase = (name: string, text: string) => typedCases.find((entry) => entry.request.query[name] === text);
+
+  it.each([
+    { name: "an optional integer item with text that is no JSON, after a required first integer item", item: "count", text: "abc", response: "rejected" },
+    { name: "a string item with the JSON string of its accepted value", item: "code", text: '"a"', response: "rejected" },
+    { name: "a string item with text that is also JSON and that its schema rejects", item: "code", text: "1", response: "rejected" },
+    { name: "a string item with text that is also JSON and that its schema accepts", item: "note", text: "1", response: "accepted" },
+  ])("returns a case for $name", ({ item, text, response }) => {
+    expect(queryCase(item, text)).toMatchObject({ response, status: response === "accepted" ? 200 : 400 });
+  });
+
+  it.each([
+    { name: "a string item that takes the JSON string of its value as text", item: "note", text: '"x"' },
+  ])("returns no case for $name", ({ item, text }) => {
+    expect(queryCase(item, text)).toBeUndefined();
+  });
+});
