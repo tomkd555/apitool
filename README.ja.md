@@ -15,6 +15,7 @@ API の入出力仕様（YAML）から、仕様書・バリデーションコー
 * 単一の YAML 仕様から、仕様書、型定義、テストコードを一括で生成します。
 * TypeScript、Python、Java に対応しています。
 * PICT（組合せテストツール）を利用して、全パターンを網羅するテストを自動生成します。
+* 生成されるテストは、データ型、フォーマット、パターンの境界値（2月29日や、対になっていないサロゲートなど）も、Input と Output のデータ型に入力します。
 * Claude Code や Codex から、MCP で利用できます。
 
 ## インストール
@@ -103,6 +104,7 @@ claude mcp add apitool -- apitool mcp
 ```bash
 npm test              # テスト実行
 npm run agreement     # 3言語の判定一致検証
+npm run mutation      # 生成コードのミューテーションテスト
 ```
 
 > **開発に必要な環境**: Node.js 26.14+, Python (uv), JDK 21+, Maven

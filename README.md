@@ -15,6 +15,7 @@ apitool is a CLI and MCP server that deterministically generates API documents, 
 * One YAML spec produces the API documents, the type definitions and the test code.
 * The generated code targets TypeScript, Python and Java.
 * The tool generates exhaustive pattern tests with PICT, a combinatorial testing tool.
+* The generated tests also try the edges of each data type, format and pattern, such as 29 February and a lone surrogate, on the input and on the output data types.
 * Claude Code and Codex can use the tool through MCP.
 
 ## Installation
@@ -103,6 +104,7 @@ The `desktop` folder holds an Electron application that writes a spec file from 
 ```bash
 npm test              # run the tests
 npm run agreement     # check that the three languages give the same verdicts
+npm run mutation      # run the mutation tests of the generated code
 ```
 
 > **Development requirements**: Node.js 26.14+, Python (uv), JDK 21+, Maven

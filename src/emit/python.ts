@@ -1,13 +1,9 @@
 import { decOf } from "../core/decimal.js";
 import { translatePattern } from "../core/regex.js";
 import { type Json, type Rule, type Schema, snakeName, type Spec } from "../core/schema.js";
+import { outputRows } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
-import { CodeWriter, type Emitter, type GeneratedFile, KIND_OUTPUT } from "./code.js";
-
-interface Line {
-  text: string;
-  kind: string;
-}
+import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 
 /** A Python string literal. JSON escapes are also Python escapes. */
 const quote = (text: string): string => JSON.stringify(text);
@@ -48,7 +44,7 @@ class Names {
 
 /** Builds the model classes of one validator module, nested models first. */
 class Models {
-  readonly classes: Line[][] = [];
+  readonly classes: string[][] = [];
   readonly uses = { annotated: false, string: false, integer: false, number: false, multiple: false, date: false, dateTime: false, uuid: false, literal: false, optional: false };
   private readonly classNames = new Names();
 
@@ -65,83 +61,83 @@ class Models {
    * The type expression of `schema` as lines. The first line carries no
    * indent; the following lines are indented from `indent`.
    */
-  typeLines(schema: Schema, indent: string, path: string[], kind: (keyword: string) => string): Line[] {
-    const annotated = (base: Line[], extras: Line[]): Line[] => {
+  typeLines(schema: Schema, indent: string, path: string[]): string[] {
+    const annotated = (base: string[], extras: string[]): string[] => {
       if (extras.length === 0) return base;
       this.uses.annotated = true;
-      const first = base[0] as Line;
-      const last = base[base.length - 1] as Line;
-      const inner = base.length === 1 ? [{ text: `${indent}    ${first.text},`, kind: first.kind }] : [{ text: `${indent}    ${first.text}`, kind: first.kind }, ...base.slice(1, -1), { text: `${last.text},`, kind: last.kind }];
-      return [{ text: "Annotated[", kind: kind("type") }, ...inner, ...extras.map((extra) => ({ text: `${indent}    ${extra.text},`, kind: extra.kind })), { text: `${indent}]`, kind: kind("type") }];
+      const first = base[0] as string;
+      const last = base[base.length - 1] as string;
+      const inner = base.length === 1 ? [`${indent}    ${first},`] : [`${indent}    ${first}`, ...base.slice(1, -1), `${last},`];
+      return ["Annotated[", ...inner, ...extras.map((extra) => `${indent}    ${extra},`), `${indent}]`];
     };
-    const field = (argument: string, keyword: string): Line => ({ text: `Field(${argument})`, kind: kind(keyword) });
+    const field = (argument: string): string => `Field(${argument})`;
     switch (schema.type) {
       case "string": {
         if (schema.enum !== undefined) {
           this.uses.literal = true;
-          return [{ text: `Literal[${schema.enum.map(quote).join(", ")}]`, kind: kind("enum") }];
+          return [`Literal[${schema.enum.map(quote).join(", ")}]`];
         }
         this.uses.string = true;
-        const extras: Line[] = [{ text: "BeforeValidator(_string)", kind: kind("type") }];
-        if (schema.minLength !== undefined) extras.push(field(`min_length=${schema.minLength}`, "minLength"));
-        if (schema.maxLength !== undefined) extras.push(field(`max_length=${schema.maxLength}`, "maxLength"));
-        if (schema.pattern !== undefined) extras.push(field(`pattern=${quote(translatePattern(schema.pattern, "rust"))}`, "pattern"));
+        const extras: string[] = ["BeforeValidator(_string)"];
+        if (schema.minLength !== undefined) extras.push(field(`min_length=${schema.minLength}`));
+        if (schema.maxLength !== undefined) extras.push(field(`max_length=${schema.maxLength}`));
+        if (schema.pattern !== undefined) extras.push(field(`pattern=${quote(translatePattern(schema.pattern, "rust"))}`));
         if (schema.format === "date") {
           this.uses.date = true;
-          extras.push({ text: "AfterValidator(_date)", kind: kind("format") });
+          extras.push("AfterValidator(_date)");
         }
         if (schema.format === "date-time") {
           this.uses.date = true;
           this.uses.dateTime = true;
-          extras.push({ text: "AfterValidator(_date_time)", kind: kind("format") });
+          extras.push("AfterValidator(_date_time)");
         }
         if (schema.format === "uuid") {
           this.uses.uuid = true;
-          extras.push({ text: "AfterValidator(_uuid)", kind: kind("format") });
+          extras.push("AfterValidator(_uuid)");
         }
-        return annotated([{ text: "str", kind: kind("type") }], extras);
+        return annotated(["str"], extras);
       }
       case "integer":
       case "number": {
         const integer = schema.type === "integer";
         if (integer) this.uses.integer = true;
         else this.uses.number = true;
-        const extras: Line[] = [{ text: `BeforeValidator(${integer ? "_integer" : "_number"})`, kind: kind("type") }];
-        if (schema.minimum !== undefined) extras.push(field(`ge=${schema.minimum}`, "minimum"));
-        if (schema.exclusiveMinimum !== undefined) extras.push(field(`gt=${schema.exclusiveMinimum}`, "exclusiveMinimum"));
-        if (schema.maximum !== undefined) extras.push(field(`le=${schema.maximum}`, "maximum"));
-        if (schema.exclusiveMaximum !== undefined) extras.push(field(`lt=${schema.exclusiveMaximum}`, "exclusiveMaximum"));
+        const extras: string[] = [`BeforeValidator(${integer ? "_integer" : "_number"})`];
+        if (schema.minimum !== undefined) extras.push(field(`ge=${schema.minimum}`));
+        if (schema.exclusiveMinimum !== undefined) extras.push(field(`gt=${schema.exclusiveMinimum}`));
+        if (schema.maximum !== undefined) extras.push(field(`le=${schema.maximum}`));
+        if (schema.exclusiveMaximum !== undefined) extras.push(field(`lt=${schema.exclusiveMaximum}`));
         if (schema.multipleOf !== undefined) {
           if (integer) {
-            extras.push(field(`multiple_of=${schema.multipleOf}`, "multipleOf"));
+            extras.push(field(`multiple_of=${schema.multipleOf}`));
           } else {
             this.uses.multiple = true;
             const unit = decOf(schema.multipleOf);
-            extras.push({ text: `AfterValidator(partial(_multiple_of, mantissa=${unit.m}, scale=${unit.s}))`, kind: kind("multipleOf") });
+            extras.push(`AfterValidator(partial(_multiple_of, unit=Fraction(${unit.m}, ${10n ** BigInt(unit.s)})))`);
           }
         }
-        return annotated([{ text: integer ? "int" : "float", kind: kind("type") }], extras);
+        return annotated([integer ? "int" : "float"], extras);
       }
       case "boolean":
-        return [{ text: "bool", kind: kind("type") }];
+        return ["bool"];
       case "array": {
-        const inner = this.typeLines(schema.items, `${indent}    `, [...path, "item"], kind);
-        const first = inner[0] as Line;
-        const base: Line[] =
+        const inner = this.typeLines(schema.items, `${indent}    `, [...path, "item"]);
+        const first = inner[0] as string;
+        const base: string[] =
           inner.length === 1
-            ? [{ text: `list[${first.text}]`, kind: kind("type") }]
-            : [{ text: "list[", kind: kind("type") }, { text: `${indent}        ${first.text}`, kind: first.kind }, ...inner.slice(1).map((line) => ({ text: `    ${line.text}`, kind: line.kind })), { text: `${indent}    ]`, kind: kind("type") }];
-        const extras: Line[] = [];
-        if (schema.minItems !== undefined) extras.push(field(`min_length=${schema.minItems}`, "minItems"));
-        if (schema.maxItems !== undefined) extras.push(field(`max_length=${schema.maxItems}`, "maxItems"));
+            ? [`list[${first}]`]
+            : ["list[", `${indent}        ${first}`, ...inner.slice(1).map((line) => `    ${line}`), `${indent}    ]`];
+        const extras: string[] = [];
+        if (schema.minItems !== undefined) extras.push(field(`min_length=${schema.minItems}`));
+        if (schema.maxItems !== undefined) extras.push(field(`max_length=${schema.maxItems}`));
         if (extras.length === 0 && inner.length > 1) {
           // Without constraints the list is not wrapped, so its lines sit one level higher.
-          return [{ text: "list[", kind: kind("type") }, { text: `${indent}    ${first.text}`, kind: first.kind }, ...inner.slice(1), { text: `${indent}]`, kind: kind("type") }];
+          return ["list[", `${indent}    ${first}`, ...inner.slice(1), `${indent}]`];
         }
         return annotated(base, extras);
       }
       case "object":
-        return [{ text: this.model(path, schema.properties, schema.required, kind), kind: kind("type") }];
+        return [this.model(path, schema.properties, schema.required)];
     }
   }
 
@@ -149,42 +145,41 @@ class Models {
     path: string[],
     properties: Array<{ name: string; schema: Schema }>,
     required: string[],
-    kind: (keyword: string) => string,
-    extra: Line[] = [],
+    extra: string[] = [],
     doc?: string,
     fixedName?: string,
   ): string {
-    const fields: Line[] = [];
+    const fields: string[] = [];
     const names = new Names();
     for (const property of properties) {
       const name = fieldName(names, property.name);
-      const lines = this.typeLines(property.schema, "    ", [...path, property.name], kind);
-      const first = lines[0] as Line;
+      const lines = this.typeLines(property.schema, "    ", [...path, property.name]);
+      const first = lines[0] as string;
       if (required.includes(property.name)) {
-        const last = lines[lines.length - 1] as Line;
-        const head = lines.length === 1 ? [] : [{ text: `    ${name}: ${first.text}`, kind: first.kind }, ...lines.slice(1, -1)];
-        const tail = lines.length === 1 ? `    ${name}: ${first.text}` : last.text;
-        fields.push(...head, { text: `${tail} = Field(alias=${quote(property.name)})`, kind: kind("required") });
+        const last = lines[lines.length - 1] as string;
+        const head = lines.length === 1 ? [] : [`    ${name}: ${first}`, ...lines.slice(1, -1)];
+        const tail = lines.length === 1 ? `    ${name}: ${first}` : last;
+        fields.push(...head, `${tail} = Field(alias=${quote(property.name)})`);
       } else {
         this.uses.optional = true;
         if (lines.length === 1) {
-          fields.push({ text: `    ${name}: Optional[${first.text}] = Field(default=None, alias=${quote(property.name)})`, kind: kind("required") });
+          fields.push(`    ${name}: Optional[${first}] = Field(default=None, alias=${quote(property.name)})`);
         } else {
           fields.push(
-            { text: `    ${name}: Optional[`, kind: kind("required") },
-            { text: `        ${first.text}`, kind: first.kind },
-            ...lines.slice(1).map((line) => ({ text: `    ${line.text}`, kind: line.kind })),
-            { text: `    ] = Field(default=None, alias=${quote(property.name)})`, kind: kind("required") },
+            `    ${name}: Optional[`,
+            `        ${first}`,
+            ...lines.slice(1).map((line) => `    ${line}`),
+            `    ] = Field(default=None, alias=${quote(property.name)})`,
           );
         }
       }
     }
     const className = fixedName ?? this.classNames.take(path.map(camel).join("") || "Model");
-    const body: Line[] = [{ text: `class ${className}(_Model):`, kind: kind("type") }];
-    if (doc !== undefined) body.push({ text: `    """${doc}"""`, kind: kind("type") }, ...(fields.length + extra.length > 0 ? [{ text: "", kind: kind("type") }] : []));
+    const body: string[] = [`class ${className}(_Model):`];
+    if (doc !== undefined) body.push(`    """${doc}"""`, ...(fields.length + extra.length > 0 ? [""] : []));
     body.push(...fields);
-    if (extra.length > 0) body.push(...(fields.length > 0 ? [{ text: "", kind: kind("type") }] : []), ...extra);
-    if (fields.length === 0 && extra.length === 0 && doc === undefined) body.push({ text: "    pass", kind: kind("type") });
+    if (extra.length > 0) body.push(...(fields.length > 0 ? [""] : []), ...extra);
+    if (fields.length === 0 && extra.length === 0 && doc === undefined) body.push("    pass");
     this.classes.push(body);
     return className;
   }
@@ -211,21 +206,18 @@ function itemFields(spec: Spec): Map<string, string> {
   return fields;
 }
 
-function ruleLines(spec: Spec): Line[] {
+function ruleLines(spec: Spec): string[] {
   if (spec.rules.length === 0) return [];
   const fields = itemFields(spec);
-  const lines: Line[] = [
-    { text: 'def _check_rules(model: "Input") -> None:', kind: "rule" },
-    { text: '    """Refuse an input that breaks a rule between items."""', kind: "rule" },
-  ];
+  const lines: string[] = ['def _check_rules(model: "Input") -> None:', '    """Refuse an input that breaks a rule between items."""'];
   for (const rule of spec.rules) {
     const when = rule.when.map(({ item, value }) => {
       const field = fields.get(item) as string;
       return typeof value === "boolean" ? `${field} is ${literal(value)}` : `${field} == ${literal(value)}`;
     });
     const then = [...rule.require.map((name) => `${fields.get(name)} is not None`), ...rule.forbid.map((name) => `${fields.get(name)} is None`)];
-    lines.push({ text: `    if ${when.join(" and ")} and not (${then.join(" and ")}):`, kind: "rule" });
-    lines.push({ text: `        raise ValueError(${quote(`rule:${rule.id}`)})`, kind: "rule" });
+    lines.push(`    if ${when.join(" and ")} and not (${then.join(" and ")}):`);
+    lines.push(`        raise ValueError(${quote(`rule:${rule.id}`)})`);
   }
   return lines;
 }
@@ -264,9 +256,9 @@ const HELPERS = {
     "    return value",
   ],
   multiple: [
-    "def _multiple_of(value: float, mantissa: int, scale: int) -> float:",
-    '    """Check that ``value``, written as its shortest decimal, is a multiple of mantissa / 10**scale."""',
-    "    if Fraction(repr(value)) % Fraction(mantissa, 10**scale) != 0:",
+    "def _multiple_of(value: float, unit: Fraction) -> float:",
+    '    """Check that ``value``, written as its shortest decimal, is a multiple of ``unit``."""',
+    "    if Fraction(repr(value)) % unit != 0:",
     '        raise ValueError("not a multiple")',
     "    return value",
   ],
@@ -345,44 +337,32 @@ function header(spec: Spec): string {
 
 function validatorFile(spec: Spec): GeneratedFile {
   const models = new Models();
-  const inputKind = (keyword: string): string => keyword;
-  const outputKind = (): string => KIND_OUTPUT;
 
-  const locationFields: Line[] = [];
+  const locationFields: string[] = [];
   for (const location of spec.locations) {
     const items = spec.items.filter((item) => item.location === location);
     const name = models.model(
       ["Input", location],
       items.map((item) => ({ name: item.name, schema: item.schema })),
       items.filter((item) => item.required).map((item) => item.name),
-      inputKind,
     );
-    locationFields.push({ text: `    ${location}: ${name}`, kind: "type" });
+    locationFields.push(`    ${location}: ${name}`);
   }
-  const inputClass: Line[] = [
-    { text: "class Input(_Model):", kind: "type" },
-    { text: '    """The input of the endpoint: each location with its items."""', kind: "type" },
-  ];
-  if (locationFields.length > 0) inputClass.push({ text: "", kind: "type" }, ...locationFields);
+  const inputClass: string[] = ["class Input(_Model):", '    """The input of the endpoint: each location with its items."""'];
+  if (locationFields.length > 0) inputClass.push("", ...locationFields);
   const rules = ruleLines(spec);
   if (rules.length > 0) {
-    inputClass.push(
-      { text: "", kind: "rule" },
-      { text: '    @model_validator(mode="after")', kind: "rule" },
-      { text: '    def _rules(self) -> "Input":', kind: "rule" },
-      { text: "        _check_rules(self)", kind: "rule" },
-      { text: "        return self", kind: "rule" },
-    );
+    inputClass.push("", '    @model_validator(mode="after")', '    def _rules(self) -> "Input":', "        _check_rules(self)", "        return self");
   }
 
-  const aliases: Line[][] = [];
+  const aliases: string[][] = [];
   const output = (name: string, doc: string, schema: Schema): void => {
     if (schema.type === "object") {
-      models.model([name], schema.properties, schema.required, outputKind, [], doc, name);
+      models.model([name], schema.properties, schema.required, [], doc, name);
       return;
     }
-    const lines = models.typeLines(schema, "", [name], outputKind);
-    aliases.push([{ text: `# ${doc}`, kind: KIND_OUTPUT }, { text: `${name} = ${(lines[0] as Line).text}`, kind: KIND_OUTPUT }, ...lines.slice(1)]);
+    const lines = models.typeLines(schema, "", [name]);
+    aliases.push([`# ${doc}`, `${name} = ${lines[0] as string}`, ...lines.slice(1)]);
   };
   const inputClasses = models.classes.splice(0);
   output("Accepted", `The response body of status ${spec.output.accepted.status} for an accepted input.`, spec.output.accepted.schema);
@@ -418,39 +398,40 @@ function validatorFile(spec: Spec): GeneratedFile {
     "model_validator",
   ];
   w.line(`from pydantic import ${pydantic.join(", ")}`);
-  const helper = (lines: string[], kind: string): void => {
+  const helper = (lines: string[], name?: keyof typeof uses): void => {
+    if (name !== undefined && !uses[name]) return;
     w.line().line();
-    w.block(lines, kind);
+    w.block(lines);
   };
-  if (uses.string) helper(HELPERS.string, "type");
-  if (uses.integer) helper(HELPERS.integer, "type");
-  if (uses.number) helper(HELPERS.number, "type");
-  if (uses.multiple) helper(HELPERS.multiple, "multipleOf");
-  if (uses.date) helper(HELPERS.date, "format");
-  if (uses.dateTime) helper(HELPERS.dateTime, "format");
-  if (uses.uuid) helper(HELPERS.uuid, "format");
-  helper(HELPERS.model, "type");
+  helper(HELPERS.string, "string");
+  helper(HELPERS.integer, "integer");
+  helper(HELPERS.number, "number");
+  helper(HELPERS.multiple, "multiple");
+  helper(HELPERS.date, "date");
+  helper(HELPERS.dateTime, "dateTime");
+  helper(HELPERS.uuid, "uuid");
+  helper(HELPERS.model);
   for (const lines of [...inputClasses, ...(rules.length > 0 ? [rules] : []), inputClass, ...outputClasses]) {
     w.line().line();
-    for (const line of lines) w.line(line.text, line.kind);
+    w.block(lines);
   }
   for (const lines of aliases) {
     w.line();
-    for (const line of lines) w.line(line.text, line.kind);
+    w.block(lines);
   }
   if (responses.length > 0) {
     w.line();
     w.line("# The response body models of rules that answer a violation with their own response, keyed by rule id.");
-    w.line(`RULE_RESPONSES = {${responses.map(([id, name]) => `${quote(id)}: ${name}`).join(", ")}}`, KIND_OUTPUT);
+    w.line(`RULE_RESPONSES = {${responses.map(([id, name]) => `${quote(id)}: ${name}`).join(", ")}}`);
   }
   w.line().line();
   w.line("def validate(input: Any) -> bool:");
   w.line('    """Return whether ``input`` meets every constraint and rule of the spec."""');
-  w.line("    try:", "validate");
-  w.line("        Input.model_validate(input)", "validate");
-  w.line("    except ValidationError:", "validate");
-  w.line("        return False", "validate");
-  w.line("    return True", "validate");
+  w.line("    try:");
+  w.line("        Input.model_validate(input)");
+  w.line("    except ValidationError:");
+  w.line("        return False");
+  w.line("    return True");
   return w.file(`${snakeName(spec.endpoint)}_validator.py`);
 }
 
@@ -529,6 +510,28 @@ function usesGen(gen: Gen | null, kind: Gen["g"]): boolean {
   return false;
 }
 
+/**
+ * Values for the checks of the validator file. `call` and `value` are Python expressions.
+ * A case with a `cause` is refused with that message; one without is returned as it is.
+ */
+const CHECK_CASES: Array<{ helper: string; id: string; call: string; value: string; cause?: string }> = [
+  { helper: "_string", id: "string-lone-surrogate", call: "_string", value: '"\\ud800"', cause: "the string holds a lone surrogate" },
+  { helper: "_integer", id: "integer-boolean", call: "_integer", value: "True", cause: "a boolean is not an integer" },
+  { helper: "_integer", id: "integer-above-range", call: "_integer", value: "9007199254740992", cause: "the integer is out of range" },
+  { helper: "_integer", id: "integer-below-range", call: "_integer", value: "-9007199254740992", cause: "the integer is out of range" },
+  { helper: "_integer", id: "integer-largest", call: "_integer", value: "9007199254740991" },
+  { helper: "_integer", id: "integer-smallest", call: "_integer", value: "-9007199254740991" },
+  { helper: "_number", id: "number-boolean", call: "_number", value: "True", cause: "a boolean is not a number" },
+  { helper: "_number", id: "number-integer-above-float-range", call: "_number", value: "10**400", cause: "the number is out of range" },
+  { helper: "_number", id: "number-infinity", call: "_number", value: 'float("inf")', cause: "the number is not finite" },
+  { helper: "_multiple_of", id: "multiple-of-half-of-unit", call: "partial(_multiple_of, unit=Fraction(1, 2))", value: "0.25", cause: "not a multiple" },
+  { helper: "_date", id: "date-29-february-of-common-year", call: "_date", value: '"2001-02-29"', cause: "not a date" },
+  { helper: "_date_time", id: "date-time-29-february-of-common-year", call: "_date_time", value: '"2001-02-29T00:00:00Z"', cause: "not a date-time" },
+  { helper: "_date_time", id: "date-time-hour-24", call: "_date_time", value: '"2001-01-01T24:00:00Z"', cause: "not a date-time" },
+  { helper: "_uuid", id: "uuid-one-character", call: "_uuid", value: '"x"', cause: "not a uuid" },
+  { helper: "_refuse_null", id: "null-for-key", call: "_refuse_null", value: 'SimpleNamespace(model_fields_set={"key"}, key=None)', cause: "null is not a value" },
+];
+
 const STRATEGY_HELPERS = {
   dates: [
     "DATES = st.builds(",
@@ -568,18 +571,45 @@ function testFile(spec: Spec): GeneratedFile {
   const hasRules = spec.rules.length > 0;
   const locationOf = (name: string): string => spec.items.find((item) => item.name === name)?.location as string;
   const testNames = new Names();
+  const hasIntegers = plan.items.some(({ gen }) => usesGen(gen, "int"));
 
   w.line(header(spec));
   w.line(`"""Tests of the validator of ${spec.endpoint}."""`);
   w.line();
+  const validator = validatorFile(spec).content;
+  const checks = CHECK_CASES.filter(({ helper }) => validator.includes(`
+def ${helper}(`));
+  const checked = [...new Set(checks.map(({ helper }) => helper))];
   w.line("import json");
+  if (checked.includes("_multiple_of")) {
+    w.line("from fractions import Fraction");
+    w.line("from functools import partial");
+  }
   w.line("from pathlib import Path");
+  if (checked.includes("_refuse_null")) w.line("from types import SimpleNamespace");
   w.line();
   w.line("import pytest");
   w.line(`from hypothesis import ${hasRules ? "assume, " : ""}given, seed, settings`);
   w.line("from hypothesis import strategies as st");
   w.line();
-  w.line(`from ${module} import validate`);
+  const outputs = outputRows(spec);
+  const outputTypes = new Map<string, string>();
+  for (const { target } of outputs) {
+    const id = target.startsWith("rule:") ? target.slice("rule:".length) : undefined;
+    outputTypes.set(target, id === undefined ? (target === "accepted" ? "Accepted" : "Rejected") : `RULE_RESPONSES[${quote(id)}]`);
+  }
+  if (outputs.length > 0) w.line("from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError");
+  else if (hasRules) w.line("from pydantic import ValidationError");
+  if (outputs.length > 0 || hasRules) w.line();
+  const imported = [
+    ...(outputTypes.has("accepted") ? ["Accepted"] : []),
+    ...(hasRules ? ["Input"] : []),
+    ...(outputTypes.has("rejected") ? ["Rejected"] : []),
+    ...([...outputTypes.keys()].some((target) => target.startsWith("rule:")) ? ["RULE_RESPONSES"] : []),
+    ...checked,
+    "validate",
+  ];
+  w.line(`from ${module} import ${imported.join(", ")}`);
   w.line();
   w.line(`PATTERNS = json.loads((Path(__file__).parent / ${quote(`${spec.endpoint}.patterns.json`)}).read_text(encoding="utf-8"))`);
   w.line("SETTINGS = settings(max_examples=100, database=None, deadline=None)");
@@ -632,9 +662,39 @@ function testFile(spec: Spec): GeneratedFile {
   w.line("def _without_item(value, location, name):");
   w.line("    return {**value, location: {key: item for key, item in value[location].items() if key != name}}");
   w.line().line();
+  if (hasIntegers) {
+    w.line("def _as_floats(value):");
+    w.line('    """Return ``value`` with every integer written as a float: 1 and 1.0 are the same JSON number."""');
+    w.line("    if isinstance(value, bool):");
+    w.line("        return value");
+    w.line("    if isinstance(value, int):");
+    w.line("        return float(value)");
+    w.line("    if isinstance(value, list):");
+    w.line("        return [_as_floats(item) for item in value]");
+    w.line("    if isinstance(value, dict):");
+    w.line("        return {key: _as_floats(item) for key, item in value.items()}");
+    w.line("    return value");
+    w.line().line();
+  }
   w.line('@pytest.mark.parametrize("pattern", PATTERNS, ids=[pattern["id"] for pattern in PATTERNS])');
   w.line("def test_validate_pattern(pattern):");
   w.line('    assert validate(pattern["input"]) is (pattern["expected"] == "accept")');
+  if (hasIntegers) {
+    w.line().line();
+    w.line('@pytest.mark.parametrize("pattern", PATTERNS, ids=[pattern["id"] for pattern in PATTERNS])');
+    w.line("def test_validate_pattern_with_whole_floats(pattern):");
+    w.line('    assert validate(_as_floats(pattern["input"])) is (pattern["expected"] == "accept")');
+  }
+  if (hasRules) {
+    w.line().line();
+    w.line('RULE_PATTERNS = [pattern for pattern in PATTERNS if pattern.get("reason", "").startswith("rule:")]');
+    w.line().line();
+    w.line('@pytest.mark.parametrize("pattern", RULE_PATTERNS, ids=[pattern["id"] for pattern in RULE_PATTERNS])');
+    w.line("def test_model_validate_rule_violation_reports_rule(pattern):");
+    w.line("    with pytest.raises(ValidationError) as caught:");
+    w.line('        Input.model_validate(pattern["input"])');
+    w.line('    assert [str(error["ctx"]["error"]) for error in caught.value.errors()] == [pattern["reason"]]');
+  }
 
   const property = (name: string, strategies: string[], args: string[], body: string[]): void => {
     w.line().line();
@@ -686,9 +746,52 @@ function testFile(spec: Spec): GeneratedFile {
       body,
     );
   }
-  const file = w.file(`test_${module}.py`);
-  delete file.kinds;
-  return file;
+  if (outputs.length > 0) {
+    w.line().line();
+    w.line("# Values for the Output data types: the id, the data type, the value and whether the spec accepts it.");
+    w.line("OUTPUTS = [");
+    for (const row of outputs) w.line(`    (${quote(row.id)}, ${quote(row.target)}, ${literal(row.value)}, ${row.expected === "accept" ? "True" : "False"}),`);
+    w.line("]");
+    w.line(`OUTPUT_TYPES = {${[...outputTypes].map(([target, type]) => `${quote(target)}: ${type}`).join(", ")}}`);
+    w.line().line();
+    w.line("def _accepts(output, value):");
+    w.line('    """Return whether the Output data type ``output`` takes ``value``."""');
+    w.line("    try:");
+    w.line("        if isinstance(output, type) and issubclass(output, BaseModel):");
+    w.line("            output.model_validate(value)");
+    w.line("        else:");
+    w.line("            TypeAdapter(output, config=ConfigDict(strict=True)).validate_python(value)");
+    w.line("    except ValidationError:");
+    w.line("        return False");
+    w.line("    return True");
+    w.line().line();
+    w.line('@pytest.mark.parametrize(("target", "value", "expected"), [case[1:] for case in OUTPUTS], ids=[case[0] for case in OUTPUTS])');
+    w.line("def test_output_type_decides_value(target, value, expected):");
+    w.line("    assert _accepts(OUTPUT_TYPES[target], value) is expected");
+  }
+  if (checks.length > 0) {
+    w.line().line();
+    w.line("# Values each check of the validator refuses, with the cause it reports.");
+    w.line("REFUSALS = [");
+    for (const { id, call, value, cause } of checks) {
+      if (cause !== undefined) w.line(`    (${quote(id)}, ${call}, ${value}, ${quote(cause)}),`);
+    }
+    w.line("]");
+    w.line().line();
+    w.line('@pytest.mark.parametrize(("check", "value", "cause"), [case[1:] for case in REFUSALS], ids=[case[0] for case in REFUSALS])');
+    w.line("def test_check_refused_value_raises_cause(check, value, cause):");
+    w.line("    with pytest.raises(ValueError) as caught:");
+    w.line("        check(value)");
+    w.line("    assert str(caught.value) == cause");
+    const kept = checks.filter(({ cause }) => cause === undefined);
+    if (kept.length > 0) {
+      w.line().line();
+      w.line(`@pytest.mark.parametrize(("check", "value"), [${kept.map(({ call, value }) => `(${call}, ${value})`).join(", ")}], ids=[${kept.map(({ id }) => quote(id)).join(", ")}])`);
+      w.line("def test_check_value_at_limit_returns_value(check, value):");
+      w.line("    assert check(value) == value");
+    }
+  }
+  return w.file(`test_${module}.py`);
 }
 
 export const pythonEmitter: Emitter = {

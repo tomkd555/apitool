@@ -1,13 +1,9 @@
 import { decOf } from "../core/decimal.js";
 import { translatePattern } from "../core/regex.js";
 import type { Rule, Schema, Spec } from "../core/schema.js";
+import { outputRows } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
-import { CodeWriter, type Emitter, type GeneratedFile, KIND_OUTPUT } from "./code.js";
-
-interface Line {
-  text: string;
-  kind: string;
-}
+import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 
 const quote = (value: unknown): string => JSON.stringify(value);
 
@@ -19,6 +15,12 @@ const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const key = (name: string): string => (name === "__proto__" ? '["__proto__"]' : IDENTIFIER.test(name) ? name : quote(name));
 
 const member = (name: string): string => (IDENTIFIER.test(name) ? `.${name}` : `[${quote(name)}]`);
+
+/** A regular expression literal with the `u` flag for a pattern source in JavaScript syntax. */
+function regexLiteral(source: string): string {
+  const body = source.replaceAll("/", "\\/").replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029");
+  return `/${body === "" ? "(?:)" : body}/u`;
+}
 
 function usesFormat(schema: Schema, format: string): boolean {
   if (schema.type === "string") return schema.format === format;
@@ -34,6 +36,14 @@ function usesDecimalMultiple(schema: Schema): boolean {
   return false;
 }
 
+/** Whether a number schema inside `schema` has a `multipleOf` other than a power of ten. */
+function usesMantissa(schema: Schema): boolean {
+  if (schema.type === "number") return schema.multipleOf !== undefined && decOf(schema.multipleOf).m !== 1n;
+  if (schema.type === "array") return usesMantissa(schema.items);
+  if (schema.type === "object") return schema.properties.some((property) => usesMantissa(property.schema));
+  return false;
+}
+
 function allSchemas(spec: Spec): Schema[] {
   return [
     ...spec.items.map((item) => item.schema),
@@ -45,71 +55,65 @@ function allSchemas(spec: Spec): Schema[] {
 
 /**
  * The Zod expression of `schema` as lines. The first line carries no indent;
- * the following lines are indented from `indent`. `kind` names the constraint
- * kind of a keyword, or one fixed kind for an Output schema.
+ * the following lines are indented from `indent`.
  */
-function zodLines(schema: Schema, indent: string, kind: (keyword: string) => string): Line[] {
-  const chain = (call: string, keyword: string): Line => ({ text: `${indent}  ${call}`, kind: kind(keyword) });
+function zodLines(schema: Schema, indent: string): string[] {
+  const chain = (call: string): string => `${indent}  ${call}`;
   switch (schema.type) {
     case "string": {
       if (schema.enum !== undefined) {
-        return [{ text: `z.enum(${list(schema.enum)})`, kind: kind("enum") }];
+        return [`z.enum(${list(schema.enum)})`];
       }
-      const lines: Line[] = [{ text: "z.string()", kind: kind("type") }, chain(".refine(isWellFormed)", "type")];
-      if (schema.minLength !== undefined) lines.push(chain(`.min(${schema.minLength})`, "minLength"));
-      if (schema.maxLength !== undefined) lines.push(chain(`.max(${schema.maxLength})`, "maxLength"));
+      const lines: string[] = ["z.string()", chain(".refine(isWellFormed)")];
+      if (schema.minLength !== undefined) lines.push(chain(`.min(${schema.minLength})`));
+      if (schema.maxLength !== undefined) lines.push(chain(`.max(${schema.maxLength})`));
       if (schema.pattern !== undefined) {
-        lines.push(chain(`.regex(new RegExp(${quote(translatePattern(schema.pattern, "js"))}, "u"))`, "pattern"));
+        lines.push(chain(`.regex(${regexLiteral(translatePattern(schema.pattern, "js"))})`));
       }
-      if (schema.format === "date") lines.push(chain(".refine(isDate)", "format"));
-      if (schema.format === "date-time") lines.push(chain(".refine(isDateTime)", "format"));
-      if (schema.format === "uuid") lines.push(chain(".refine(isUuid)", "format"));
+      if (schema.format === "date") lines.push(chain(".refine(isDate)"));
+      if (schema.format === "date-time") lines.push(chain(".refine(isDateTime)"));
+      if (schema.format === "uuid") lines.push(chain(".refine(isUuid)"));
       return lines;
     }
     case "integer":
     case "number": {
-      const lines: Line[] = [{ text: schema.type === "integer" ? "z.int()" : "z.number()", kind: kind("type") }];
-      if (schema.minimum !== undefined) lines.push(chain(`.min(${schema.minimum})`, "minimum"));
-      if (schema.exclusiveMinimum !== undefined) lines.push(chain(`.gt(${schema.exclusiveMinimum})`, "exclusiveMinimum"));
-      if (schema.maximum !== undefined) lines.push(chain(`.max(${schema.maximum})`, "maximum"));
-      if (schema.exclusiveMaximum !== undefined) lines.push(chain(`.lt(${schema.exclusiveMaximum})`, "exclusiveMaximum"));
+      const lines: string[] = [schema.type === "integer" ? "z.int()" : "z.number()"];
+      if (schema.minimum !== undefined) lines.push(chain(`.min(${schema.minimum})`));
+      if (schema.exclusiveMinimum !== undefined) lines.push(chain(`.gt(${schema.exclusiveMinimum})`));
+      if (schema.maximum !== undefined) lines.push(chain(`.max(${schema.maximum})`));
+      if (schema.exclusiveMaximum !== undefined) lines.push(chain(`.lt(${schema.exclusiveMaximum})`));
       if (schema.multipleOf !== undefined) {
         if (schema.type === "integer") {
-          lines.push(chain(`.multipleOf(${schema.multipleOf})`, "multipleOf"));
+          lines.push(chain(`.multipleOf(${schema.multipleOf})`));
         } else {
           const unit = decOf(schema.multipleOf);
-          lines.push(chain(`.refine((value) => isMultipleOf(value, ${unit.m}n, ${unit.s}))`, "multipleOf"));
+          // A multiple of a power of ten is decided by its decimal places alone.
+          const check = unit.m === 1n ? `decimalPlaces(value) <= ${unit.s}` : `isMultipleOf(value, ${unit.m}n, ${unit.s})`;
+          lines.push(chain(`.refine((value) => ${check})`));
         }
       }
       return lines;
     }
     case "boolean":
-      return [{ text: "z.boolean()", kind: kind("type") }];
+      return ["z.boolean()"];
     case "array": {
-      const inner = zodLines(schema.items, `${indent}  `, kind);
-      const lines: Line[] = [
-        { text: "z.array(", kind: kind("type") },
-        { text: `${indent}  ${(inner[0] as Line).text}`, kind: (inner[0] as Line).kind },
-        ...inner.slice(1),
-        { text: `${indent})`, kind: kind("type") },
-      ];
-      if (schema.minItems !== undefined) lines.push(chain(`.min(${schema.minItems})`, "minItems"));
-      if (schema.maxItems !== undefined) lines.push(chain(`.max(${schema.maxItems})`, "maxItems"));
+      const inner = zodLines(schema.items, `${indent}  `);
+      const lines: string[] = ["z.array(", `${indent}  ${inner[0] as string}`, ...inner.slice(1), `${indent})`];
+      if (schema.minItems !== undefined) lines.push(chain(`.min(${schema.minItems})`));
+      if (schema.maxItems !== undefined) lines.push(chain(`.max(${schema.maxItems})`));
       return lines;
     }
     case "object": {
-      const lines: Line[] = [{ text: "z.object({", kind: kind("type") }];
+      const lines: string[] = ["z.object({"];
       for (const property of schema.properties) {
-        const inner = zodLines(property.schema, `${indent}  `, kind);
+        const inner = zodLines(property.schema, `${indent}  `);
         if (!schema.required.includes(property.name)) {
-          inner.push({ text: `${indent}    .optional()`, kind: kind("required") });
+          inner.push(`${indent}    .optional()`);
         }
-        const first = inner[0] as Line;
-        const last = inner[inner.length - 1] as Line;
-        last.text += ",";
-        lines.push({ text: `${indent}  ${key(property.name)}: ${first.text}`, kind: first.kind }, ...inner.slice(1));
+        inner.push(`${inner.pop() as string},`);
+        lines.push(`${indent}  ${key(property.name)}: ${inner[0] as string}`, ...inner.slice(1));
       }
-      lines.push({ text: `${indent}})`, kind: kind("type") });
+      lines.push(`${indent}})`);
       return lines;
     }
   }
@@ -161,8 +165,8 @@ const FORMAT_HELPERS: Record<string, string[]> = {
     "    Number(match[2]) <= 23 &&",
     "    Number(match[3]) <= 59 &&",
     "    Number(match[4]) <= 59 &&",
-    '    Number(match[7] ?? "0") <= 23 &&',
-    '    Number(match[8] ?? "0") <= 59',
+    "    Number(match[7] ?? 0) <= 23 &&",
+    "    Number(match[8] ?? 0) <= 59",
     "  );",
     "}",
   ],
@@ -188,17 +192,24 @@ function usesPlainString(schema: Schema): boolean {
   return false;
 }
 
+const PLACES_HELPER = [
+  "/** The digits after the point in the shortest decimal of `value`, less the exponent that decimal is printed with. */",
+  "function decimalPlaces(value: number): number {",
+  '  const [coefficient, exponent] = String(value).split("e");',
+  '  const [, fraction = ""] = (coefficient as string).split(".");',
+  "  return fraction.length - Number(exponent ?? 0);",
+  "}",
+];
+
 const MULTIPLE_HELPER = [
   "/** Whether `value`, written as its shortest decimal, is a multiple of mantissa * 10^-scale. */",
   "function isMultipleOf(value: number, mantissa: bigint, scale: number): boolean {",
-  "  const match = /^(-?)([0-9]+)(?:\\.([0-9]+))?(?:e([+-][0-9]+))?$/.exec(String(value));",
-  "  if (match === null) {",
+  "  const places = decimalPlaces(value);",
+  "  if (places > scale) {",
   "    return false;",
   "  }",
-  '  const fraction = match[3] ?? "";',
-  "  const digits = BigInt(`${match[1]}${match[2]}${fraction}`);",
-  '  const shift = fraction.length - Number(match[4] ?? "0") - scale;',
-  "  return shift >= 0 ? digits % (mantissa * 10n ** BigInt(shift)) === 0n : (digits * 10n ** BigInt(-shift)) % mantissa === 0n;",
+  '  const digits = (String(value).split("e")[0] as string).replace(".", "");',
+  '  return BigInt(`${digits}${"0".repeat(scale - places)}`) % mantissa === 0n;',
   "}",
 ];
 
@@ -209,50 +220,49 @@ function header(spec: Spec): string {
 function validatorFile(spec: Spec): GeneratedFile {
   const w = new CodeWriter();
   const schemas = allSchemas(spec);
-  const inputKind = (keyword: string): string => keyword;
-  const outputKind = (): string => KIND_OUTPUT;
 
   w.line(header(spec));
   w.line('import { z } from "zod";');
   w.line();
-  if (schemas.some(usesPlainString)) w.block(STRING_HELPER, "type").line();
-  const needsDate = schemas.some((schema) => usesFormat(schema, "date") || usesFormat(schema, "date-time"));
-  if (needsDate) w.block(FORMAT_HELPERS.calendar as string[], "format").line();
-  if (schemas.some((schema) => usesFormat(schema, "date-time"))) w.block(FORMAT_HELPERS["date-time"] as string[], "format").line();
-  if (schemas.some((schema) => usesFormat(schema, "uuid"))) w.block(FORMAT_HELPERS.uuid as string[], "format").line();
-  if (schemas.some(usesDecimalMultiple)) w.block(MULTIPLE_HELPER, "multipleOf").line();
+  const helper = (lines: string[], uses: (schema: Schema) => boolean): void => {
+    if (schemas.some(uses)) w.block(lines).line();
+  };
+  helper(STRING_HELPER, usesPlainString);
+  helper(FORMAT_HELPERS.calendar as string[], (schema) => usesFormat(schema, "date") || usesFormat(schema, "date-time"));
+  helper(FORMAT_HELPERS["date-time"] as string[], (schema) => usesFormat(schema, "date-time"));
+  helper(FORMAT_HELPERS.uuid as string[], (schema) => usesFormat(schema, "uuid"));
+  helper(PLACES_HELPER, usesDecimalMultiple);
+  helper(MULTIPLE_HELPER, usesMantissa);
 
   w.line("/** The input of the endpoint: each location with its items. */");
   w.line("export const inputSchema = z");
-  w.line("  .object({", "type");
+  w.line("  .object({");
   for (const location of spec.locations) {
     const items = spec.items.filter((item) => item.location === location);
     const lines = zodLines(
       { type: "object", properties: items.map((item) => ({ name: item.name, schema: item.schema })), required: items.filter((item) => item.required).map((item) => item.name) },
       "    ",
-      inputKind,
     );
-    const first = lines[0] as Line;
-    (lines[lines.length - 1] as Line).text += ",";
-    w.line(`    ${location}: ${first.text}`, first.kind);
-    for (const line of lines.slice(1)) w.line(line.text, line.kind);
+    lines.push(`${lines.pop() as string},`);
+    w.line(`    ${location}: ${lines[0] as string}`);
+    for (const line of lines.slice(1)) w.line(line);
   }
-  w.line(spec.rules.length === 0 ? "  });" : "  })", "type");
+  w.line(spec.rules.length === 0 ? "  });" : "  })");
   spec.rules.forEach((rule, index) => {
-    w.line(`  .refine((input) => ${ruleExpression(spec, rule)}, {`, "rule");
-    w.line(`    message: ${quote(`rule:${rule.id}`)},`, "rule");
-    w.line(index === spec.rules.length - 1 ? "  });" : "  })", "rule");
+    w.line(`  .refine((input) => ${ruleExpression(spec, rule)}, {`);
+    w.line(`    message: ${quote(`rule:${rule.id}`)},`);
+    w.line(index === spec.rules.length - 1 ? "  });" : "  })");
   });
   w.line();
   w.line("export type Input = z.infer<typeof inputSchema>;");
   w.line();
 
   const output = (name: string, typeName: string, comment: string, schema: Schema): void => {
-    const lines = zodLines(schema, "", outputKind);
-    (lines[lines.length - 1] as Line).text += ";";
+    const lines = zodLines(schema, "");
+    lines.push(`${lines.pop() as string};`);
     w.line(`/** ${comment} */`);
-    w.line(`export const ${name} = ${(lines[0] as Line).text}`, KIND_OUTPUT);
-    for (const line of lines.slice(1)) w.line(line.text, KIND_OUTPUT);
+    w.line(`export const ${name} = ${lines[0] as string}`);
+    for (const line of lines.slice(1)) w.line(line);
     w.line();
     w.line(`export type ${typeName} = z.infer<typeof ${name}>;`);
     w.line();
@@ -263,14 +273,14 @@ function validatorFile(spec: Spec): GeneratedFile {
   const withResponse = spec.rules.filter((rule) => rule.response);
   if (withResponse.length > 0) {
     w.line("/** The response bodies of rules that answer a violation with their own response, keyed by rule id. */");
-    w.line("export const ruleResponseSchemas = {", KIND_OUTPUT);
+    w.line("export const ruleResponseSchemas = {");
     for (const rule of withResponse) {
-      const lines = zodLines((rule.response as NonNullable<Rule["response"]>).schema, "  ", outputKind);
-      (lines[lines.length - 1] as Line).text += ",";
-      w.line(`  ${key(rule.id)}: ${(lines[0] as Line).text}`, KIND_OUTPUT);
-      for (const line of lines.slice(1)) w.line(line.text, KIND_OUTPUT);
+      const lines = zodLines((rule.response as NonNullable<Rule["response"]>).schema, "  ");
+      lines.push(`${lines.pop() as string},`);
+      w.line(`  ${key(rule.id)}: ${lines[0] as string}`);
+      for (const line of lines.slice(1)) w.line(line);
     }
-    w.line("};", KIND_OUTPUT);
+    w.line("};");
     w.line();
     w.line("export type RuleResponses = { [Id in keyof typeof ruleResponseSchemas]: z.infer<(typeof ruleResponseSchemas)[Id]> };");
     w.line();
@@ -278,7 +288,7 @@ function validatorFile(spec: Spec): GeneratedFile {
 
   w.line("/** Returns whether `input` meets every constraint and rule of the spec. */");
   w.line("export function validate(input: unknown): boolean {");
-  w.line("  return inputSchema.safeParse(input).success;", "validate");
+  w.line("  return inputSchema.safeParse(input).success;");
   w.line("}");
   return w.file(`${spec.endpoint}.validator.ts`);
 }
@@ -392,12 +402,26 @@ function testFile(spec: Spec): GeneratedFile {
   w.line('import { readFileSync } from "node:fs";');
   w.line('import fc from "fast-check";');
   w.line('import { describe, expect, it } from "vitest";');
-  w.line(`import { validate } from ${quote(`./${spec.endpoint}.validator.js`)};`);
+  const outputs = outputRows(spec);
+  const outputSchemas = new Map<string, string>();
+  for (const { target } of outputs) {
+    const id = target.startsWith("rule:") ? target.slice("rule:".length) : undefined;
+    outputSchemas.set(target, id === undefined ? `${target}Schema` : `ruleResponseSchemas[${quote(id)}]`);
+  }
+  const imported = [
+    ...(outputSchemas.has("accepted") ? ["acceptedSchema"] : []),
+    ...(hasRules ? ["inputSchema"] : []),
+    ...(outputSchemas.has("rejected") ? ["rejectedSchema"] : []),
+    ...([...outputSchemas.keys()].some((target) => target.startsWith("rule:")) ? ["ruleResponseSchemas"] : []),
+    "validate",
+  ];
+  w.line(`import { ${imported.join(", ")} } from ${quote(`./${spec.endpoint}.validator.js`)};`);
   w.line();
   w.line("interface Pattern {");
   w.line("  id: string;");
   w.line("  input: unknown;");
   w.line('  expected: "accept" | "reject";');
+  if (hasRules) w.line("  reason?: string;");
   w.line("}");
   w.line();
   w.line("type Input = Record<string, Record<string, unknown>>;");
@@ -466,6 +490,13 @@ function testFile(spec: Spec): GeneratedFile {
   w.line('    expect(validate(input)).toBe(expected === "accept");');
   w.line("  });");
   w.line();
+  if (hasRules) {
+    w.line('  it.each(patterns.filter((pattern) => pattern.reason?.startsWith("rule:")))("reports $reason for $id", ({ input, reason }) => {');
+    w.line("    const result = inputSchema.safeParse(input);");
+    w.line("    expect(result.success ? [] : result.error.issues.map((issue) => issue.message)).toEqual([reason]);");
+    w.line("  });");
+    w.line();
+  }
   w.line('  it("accepts every input that meets all constraints", () => {');
   w.line("    fc.assert(");
   w.line("      fc.property(validInput, (input) => {");
@@ -535,9 +566,28 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("  });");
   }
   w.line("});");
-  const file = w.file(`${spec.endpoint}.validator.test.ts`);
-  delete file.kinds;
-  return file;
+  if (outputs.length > 0) {
+    w.line();
+    w.line("/** Values for the Output data types, each with the result the spec gives it. */");
+    w.line('const outputs: Array<{ id: string; target: string; value: unknown; expected: "accept" | "reject" }> = [');
+    for (const row of outputs) {
+      // `"__proto__": value` in an object literal sets the prototype; the computed form defines a key.
+      const value = quote(row.value).replaceAll('"__proto__":', '["__proto__"]:');
+      w.line(`  { id: ${quote(row.id)}, target: ${quote(row.target)}, value: ${value}, expected: ${quote(row.expected)} },`);
+    }
+    w.line("];");
+    w.line();
+    w.line("const outputSchemas: Record<string, { safeParse(value: unknown): { success: boolean } }> = {");
+    for (const [target, schema] of outputSchemas) w.line(`  ${key(target)}: ${schema},`);
+    w.line("};");
+    w.line();
+    w.line('describe("output data types", () => {');
+    w.line('  it.each(outputs)("decide $id as $expected", ({ target, value, expected }) => {');
+    w.line('    expect(outputSchemas[target]?.safeParse(value).success).toBe(expected === "accept");');
+    w.line("  });");
+    w.line("});");
+  }
+  return w.file(`${spec.endpoint}.validator.test.ts`);
 }
 
 export const typescriptEmitter: Emitter = {

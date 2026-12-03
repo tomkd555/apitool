@@ -190,3 +190,175 @@ describe("buildMatrix", () => {
     expect(() => matrix.buildMatrix(spec)).toThrow(error);
   });
 });
+
+describe("edgeRows", () => {
+  it.each([
+    { name: "the 40 edges of the users.create fixture", spec: usersCreate, expected: 40 },
+  ])("returns $name", ({ spec, expected }) => {
+    expect(matrix.edgeRows(spec)).toHaveLength(expected);
+  });
+
+  it.each([
+    {
+      name: "a fraction for the integer age",
+      row: "edge:age:fraction",
+      expected: { row: "edge:age:fraction", input: { body: { age: 18.5, plan: "free" } }, expected: "reject", reason: "type:age", status: 422 },
+    },
+    {
+      name: "null for the enumeration plan",
+      row: "edge:plan:null",
+      expected: { row: "edge:plan:null", input: { body: { age: 18, plan: null } }, expected: "reject", reason: "type:plan", status: 422 },
+    },
+    {
+      name: "a surrogate pair in coupon with plan adjusted",
+      row: "edge:coupon:surrogate-pair",
+      expected: { row: "edge:coupon:surrogate-pair", input: { body: { age: 18, plan: "pro", coupon: "a\u{1F600}" } }, expected: "accept", status: 201 },
+    },
+    {
+      name: "a lone surrogate in coupon",
+      row: "edge:coupon:high-surrogate-at-end",
+      expected: { row: "edge:coupon:high-surrogate-at-end", input: { body: { age: 18, plan: "pro", coupon: "a\uD83D" } }, expected: "reject", reason: "type:coupon", status: 422 },
+    },
+    {
+      name: "a string in place of the input",
+      row: "input:string",
+      expected: { row: "input:string", input: "x", expected: "reject", reason: "type:input", status: 422 },
+    },
+    {
+      name: "an input without the location body",
+      row: "location:body:missing",
+      expected: { row: "location:body:missing", input: {}, expected: "reject", reason: "type:body", status: 422 },
+    },
+    {
+      name: "an array in place of the location body",
+      row: "location:body:array",
+      expected: { row: "location:body:array", input: { body: [] }, expected: "reject", reason: "type:body", status: 422 },
+    },
+  ])("returns $name", ({ row, expected }) => {
+    expect(matrix.edgeRows(usersCreate).find((edge) => edge.row === row)).toEqual(expected);
+  });
+});
+
+function outputSpec(accepted: string) {
+  return parseSpec(`
+endpoint: output.sample
+method: GET
+path: /sample
+input:
+  query:
+    flag:
+      required: false
+      schema: { type: boolean }
+output:
+  accepted: { status: 200, schema: ${accepted} }
+  rejected: { status: 422, schema: { type: object } }
+`);
+}
+
+describe("outputRows", () => {
+  it.each([
+    {
+      name: "the base value of the accepted response first",
+      target: "accepted",
+      row: "base",
+      expected: { id: "users.create/O1", target: "accepted", row: "base", value: { id: "00000000-0000-4000-8000-000000000000" }, expected: "accept" },
+    },
+    {
+      name: "the accepted response without its required id",
+      target: "accepted",
+      row: "missing:accepted.id",
+      expected: { target: "accepted", row: "missing:accepted.id", value: {}, expected: "reject", reason: "required:accepted.id" },
+    },
+    {
+      name: "the accepted response with a UUID one digit short",
+      target: "accepted",
+      row: "edge:accepted.id:group-1-short",
+      expected: { target: "accepted", row: "edge:accepted.id:group-1-short", value: { id: "1234567-89ab-cdef-ABCD-EF0123456789" }, expected: "reject", reason: "format:accepted.id" },
+    },
+    {
+      name: "a string in place of the accepted response",
+      target: "accepted",
+      row: "value:accepted:wrong-type",
+      expected: { target: "accepted", row: "value:accepted:wrong-type", value: "x", expected: "reject", reason: "type:accepted" },
+    },
+    {
+      name: "the base value of the rejected response",
+      target: "rejected",
+      row: "base",
+      expected: { target: "rejected", row: "base", value: { errors: ["a"] }, expected: "accept" },
+    },
+    {
+      name: "a number as an element of errors",
+      target: "rejected",
+      row: "value:rejected.errors[]:wrong-type",
+      expected: { target: "rejected", row: "value:rejected.errors[]:wrong-type", value: { errors: [0] }, expected: "reject", reason: "type:rejected.errors[]" },
+    },
+    {
+      name: "a surrogate pair in an element of errors",
+      target: "rejected",
+      row: "edge:rejected.errors[]:surrogate-pair",
+      expected: { target: "rejected", row: "edge:rejected.errors[]:surrogate-pair", value: { errors: ["a\u{1F600}"] }, expected: "accept" },
+    },
+  ])("returns $name", ({ target, row, expected }) => {
+    expect(matrix.outputRows(usersCreate).find((output) => output.target === target && output.row === row)).toMatchObject(expected);
+  });
+
+  it.each([
+    {
+      name: "a matching string as the base value of a pattern without examples",
+      spec: outputSpec('{ type: string, pattern: "^[A-Z]{2}$" }'),
+      expected: { id: "output.sample/O1", target: "accepted", row: "base", value: "AA", expected: "accept" },
+    },
+  ])("returns $name", ({ spec, expected }) => {
+    expect(matrix.outputRows(spec)[0]).toEqual(expected);
+  });
+
+  it.each([
+    {
+      name: "no row for a number that no value meets",
+      spec: outputSpec("{ type: number, exclusiveMinimum: 0, exclusiveMaximum: 0.1, multipleOf: 0.1 }"),
+      expected: [],
+    },
+    {
+      name: "the rows of an object alone when no value meets its optional integer",
+      spec: outputSpec("{ type: object, properties: { i: { type: integer, exclusiveMinimum: 0, exclusiveMaximum: 2, multipleOf: 2 } } }"),
+      expected: [
+        ["base", {}, "accept"],
+        ["value:accepted:wrong-type", "x", "reject"],
+        ["edge:accepted:array", [], "reject"],
+        ["edge:accepted:null", null, "reject"],
+      ],
+    },
+    {
+      name: "an empty array as the base value of an array of at most 0 items",
+      spec: outputSpec("{ type: array, maxItems: 0, items: { type: string } }"),
+      expected: [
+        ["base", [], "accept"],
+        ["value:accepted:max+1", ["a"], "reject"],
+        ["value:accepted:wrong-type", "x", "reject"],
+        ["edge:accepted:object", {}, "reject"],
+        ["edge:accepted:null", null, "reject"],
+      ],
+    },
+    {
+      name: "no row for a string longer than a string can be",
+      spec: outputSpec("{ type: string, minLength: 9007199254740991 }"),
+      expected: [],
+    },
+  ])("returns $name", ({ spec, expected }) => {
+    const rows = matrix.outputRows(spec).filter((output) => output.target === "accepted");
+
+    expect(rows.map((output) => [output.row, output.value, output.expected])).toEqual(expected);
+  });
+
+  it.each([
+    {
+      name: "an empty array for an optional array whose items no value meets",
+      spec: outputSpec("{ type: object, properties: { p: { type: array, maxItems: 2, items: { type: integer, exclusiveMinimum: 0, exclusiveMaximum: 1 } } } }"),
+      row: "optional:accepted.p",
+      expected: { row: "optional:accepted.p", value: { p: [] }, expected: "accept" },
+    },
+  ])("returns $name", ({ spec, row, expected }) => {
+    expect(matrix.outputRows(spec).find((output) => output.row === row)).toMatchObject(expected);
+  });
+});

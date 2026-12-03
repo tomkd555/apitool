@@ -1,6 +1,6 @@
 import { PictRunner } from "@takeyaqa/pict-wasm";
 import { judgeInput, ruleSatisfied, type State, stateToInput } from "./judge.js";
-import { adjust, baseState, type Row } from "./matrix.js";
+import { adjust, baseState, edgeRows, type Row } from "./matrix.js";
 import type { Item, Json, Spec } from "./schema.js";
 import { baseValue, validValues } from "./values.js";
 
@@ -234,7 +234,7 @@ function inputState(spec: Spec, input: Json): State {
   return state;
 }
 
-/** One pattern per row, then the combinations of valid values. */
+/** One pattern per row, then the combinations of valid values, then the edges. */
 export async function buildPatterns(spec: Spec, rows: Row[]): Promise<Pattern[]> {
   const patterns: Pattern[] = rows.map((row) => {
     const pattern: Pattern = { id: `${spec.endpoint}/P${row.no}`, row: row.row, input: row.input, expected: row.expected, response: { status: row.status } };
@@ -269,6 +269,10 @@ export async function buildPatterns(spec: Spec, rows: Row[]): Promise<Pattern[]>
       expected: "accept",
       response: { status: spec.output.accepted.status },
     });
+  });
+  edgeRows(spec).forEach((edge, index) => {
+    const pattern: Pattern = { id: `${spec.endpoint}/E${index + 1}`, row: edge.row, input: edge.input, expected: edge.expected, response: { status: edge.status } };
+    patterns.push(edge.reason === undefined ? pattern : { id: pattern.id, row: pattern.row, input: pattern.input, expected: pattern.expected, reason: edge.reason, response: pattern.response });
   });
   return patterns;
 }
