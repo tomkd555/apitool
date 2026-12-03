@@ -27,7 +27,7 @@ function help(): string {
   lines.push("  --file PATH", "      path of the YAML file that holds the spec, for register-endpoint");
   for (const [name, text] of Object.entries(ARG_HELP)) {
     if (name === "spec") continue;
-    lines.push(`  --${dashed(name)} ${name === "offset" || name === "limit" ? "N" : name === "lang" ? "LANG" : name === "endpoint" ? "ID" : "PATH"}`, `      ${text}`);
+    lines.push(`  --${dashed(name)} ${name === "offset" || name === "limit" ? "N" : name === "lang" ? "LANG" : name === "platform" ? "PLATFORM" : name === "endpoint" ? "ID" : "PATH"}`, `      ${text}`);
   }
   lines.push("  -h, --help", "      show this help and exit");
   return `${lines.join("\n")}\n`;

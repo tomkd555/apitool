@@ -17,6 +17,7 @@ This page defines every key a spec file accepts and the verdict the generated va
 - [`rules`](#rules)
 - [`output`](#output)
 - [Input validation](#input-validation)
+- [Handlers](#handlers)
 - [Errors](#errors)
 
 ## The file
@@ -82,6 +83,8 @@ output:
 | `method` | yes | The HTTP method |
 | `path` | yes | The URL path |
 | `combination` | no | `2` or `3`; the default is `2` |
+| `language` | no | `typescript`, `python` or `java`: the language of the generated code |
+| `platform` | no | `aws-lambda` or `azure-functions`: the platform of the generated handler |
 | `input` | no | The input items, grouped by location |
 | `rules` | no | The conditions between input items |
 | `output` | yes | The accepted and the rejected response |
@@ -120,6 +123,32 @@ Each `{name}` in `path` needs an item of that name under `input.path`, and each 
 ### `combination`
 
 The strength of the combination tests. With `2`, the generated test patterns hold every pair of values of two input items; with `3`, every triple of values of three items. The values combined are the valid test values of each item directly under a location and, for an optional item, its absence. A combination that the `rules` exclude is left out.
+
+### `language`
+
+The language that `generate-stubs`, `generate-tests` and `verify` write or compare: `typescript`, `python` or `java`.
+
+```yaml
+language: python
+```
+
+The `lang` argument (`--lang` in the CLI) wins over this key. When the argument and the key are both absent, the three operations fail with the `argument` error `Specify one of typescript, python, java for the argument "lang".`
+
+Any other value is a `spec_format` error with the message `Write one of typescript, python and java for "language".`
+
+### `platform`
+
+The serverless platform of the generated [handler](#handlers): `aws-lambda` for AWS Lambda or `azure-functions` for Azure Functions.
+
+```yaml
+platform: aws-lambda
+```
+
+With a platform, `generate-stubs` also writes the handler, `generate-tests` also writes the handler tests and the request case file, and `verify` also compares them. The `platform` argument (`--platform` in the CLI) wins over this key. When neither the argument nor the key specifies a platform, the operations write the validation code and the tests alone.
+
+A spec with `platform` must also meet the conditions under [Specs that cannot have a handler](#specs-that-cannot-have-a-handler), and the key changes the [OpenAPI output](#openapi-output) of array and object parameters.
+
+Any other value is a `spec_format` error with the message `Write one of aws-lambda and azure-functions for "platform".`
 
 ## `input`
 
@@ -406,7 +435,7 @@ The generated validators take the input as one object with a key for each locati
 ```
 
 - Each declared location is present as an object, an empty one included. A missing location is rejected with the reason `type:<location>`.
-- Values keep their JSON types. The string `"5"` for an `integer` item and the string `"true"` for a `boolean` item violate `type`. The caller converts query, header and path strings before validation.
+- Values keep their JSON types. The string `"5"` for an `integer` item and the string `"true"` for a `boolean` item violate `type`. The caller converts query, header and path strings before validation. A generated [handler](#handlers) does this conversion.
 - `null` violates `type` for every item, an optional one included. An optional item is left out by omitting its key.
 - Locations, items and properties that the spec leaves out are ignored.
 
@@ -419,6 +448,310 @@ A rejected input has one reason for each item that fails and one for each rule i
 | `rule:<id>` | The input breaks that rule |
 
 A name inside an item is written with `.` for a property and `[]` for an array element: `required:address.city`, `minLength:tags[]`, `enum:lines[].sku`.
+
+## Handlers
+
+A handler is generated code that sits between the HTTP request of a platform and the generated validator. It builds the validator input from the request, passes it to the validator and returns one of the responses of the spec. The body of each response comes from a callback that you write.
+
+### Choosing a platform
+
+`generate-stubs` writes the handler beside the validation code, and `generate-tests` writes the handler tests and the request case file beside the test code. `verify` compares these files as well. These operations take the platform from the `platform` argument (`--platform` in the CLI), or else from the [`platform`](#platform) key of the spec. The language comes from `--lang`, or else from the [`language`](#language) key.
+
+```bash
+# The spec has language: typescript and platform: aws-lambda
+apitool generate-stubs --endpoint users.create --out ./generated
+apitool generate-tests --endpoint users.create --out ./generated
+
+# The arguments choose the language and the platform
+apitool generate-stubs --endpoint users.create --lang python --platform azure-functions --out ./generated
+```
+
+A `platform` argument outside the two values fails with the `argument` error `Specify one of aws-lambda, azure-functions for the argument "platform".`
+
+### From the request to the validator input
+
+The handler builds the input object of [Input validation](#input-validation), with one key for each location the spec declares.
+
+- `path`, `query` and `header` each become an object with the declared items found in the request. The handler looks up a path or query item by its exact name. For a header item, the lookup ignores ASCII case, and the value is stored under the name the spec writes. An item missing from the request is left out of the object.
+- An item whose schema `type` is `string` takes the text as received. An item of any other type takes the text read as JSON: `limit=5` gives the number `5`, `dry_run=true` the boolean `true`, and `tags=["a","b"]` an array. When the text of such an item fails to parse as JSON, the validator rejects the item for `type`.
+- `body`: a request whose body is absent, `null` or empty text gives `{}`. Other body text is read as JSON, and the value is used as it is. When the text fails to parse as JSON, the handler omits the `body` key. The validator then rejects the input with `type:body`.
+- AWS Lambda: when `isBase64Encoded` is `true`, the handler first decodes the body from Base64 and then decodes the bytes as UTF-8 text. The handler decodes text in the standard Base64 alphabet with padding, whose length is a multiple of 4. Any other text, and bytes that fail to decode as UTF-8, count as text that fails to parse as JSON.
+- Azure Functions: the TypeScript and Python handlers read the body as bytes and decode them as UTF-8 text. Bytes that fail to decode as UTF-8 count as text that fails to parse as JSON. The Java handler takes the body as the `String` that the Azure Functions host has decoded, and doesn't run a UTF-8 check of its own.
+
+The handlers that decode bytes keep a byte order mark at the start of the body as the character U+FEFF. The JSON parsers refuse this character, so a body that starts with a byte order mark is also rejected with `type:body`.
+
+Text nested past the parser's limit, and the values `NaN`, `Infinity` and `-Infinity`, also count as text that fails to parse as JSON.
+
+An array or object item outside the body is therefore sent as JSON text, such as `tags=%5B%22a%22%5D` for `["a"]` in a query string.
+
+The AWS Lambda handler reads the fields that the events of an API Gateway REST API (payload version 1.0), an API Gateway HTTP API and a function URL (payload version 2.0) share: `pathParameters`, `queryStringParameters`, `headers`, `body` and `isBase64Encoded`. Each of them may be `null` or absent.
+
+### The response
+
+The status and the callback that supplies the body follow from the validator result:
+
+| Result | Status | Callback |
+| --- | --- | --- |
+| The input is accepted | `output.accepted.status` | `accepted`, which receives the typed input |
+| Every item meets its schema, and the first rule that the input breaks, in the order of `rules`, has a `response` | That `response`'s `status` | The callback of that rule |
+| Any other rejected input, such as one whose first broken rule has no `response` | `output.rejected.status` | `rejected` |
+
+Every callback also receives the request object and the context of the platform, after its own arguments. The response has that status, the header `content-type: application/json` and a body with the callback's return value written as JSON. In Python and Java, a property whose value is `None` or `null` is left out of the JSON.
+
+The handler doesn't check authentication. An exception thrown in a callback propagates to the platform. You write the deployment files, such as an AWS SAM template or `host.json`.
+
+### Specs that cannot have a handler
+
+A handler requires item names that the platform accepts in a URL path or a header. Each item that breaks one of these conditions gives one `spec_format` error at the location of the item, such as `input.header.X-Request-Date`:
+
+| Condition | Message |
+| --- | --- |
+| A `path` item name matches `^[A-Za-z_][A-Za-z0-9_]*$` | `Name a path item with letters, digits and "_" for a handler: <name>` |
+| A `header` item name holds only the characters of an HTTP header name: letters, digits and ``!#$%&'*+-.^_`\|~`` | `Name a header item with the characters of an HTTP header name for a handler: <name>` |
+| Two `header` item names differ without regard to ASCII case | `Give header items names that differ without regard to case for a handler: <name>` |
+
+An Azure Functions handler also requires a method and a body that the platform accepts. Each condition that the spec breaks gives one `spec_format` error:
+
+| Condition | Location | Message |
+| --- | --- | --- |
+| `method` is a method other than `TRACE` | `method` | `Write a method other than TRACE for an Azure Functions handler.` |
+| A spec whose `method` is `GET` or `HEAD` leaves `body` out of `input` | `input.body` | `Leave "body" out of a GET or HEAD endpoint for an Azure Functions handler.` |
+
+These two conditions apply to `azure-functions` alone. For `aws-lambda`, a spec with `TRACE`, or with `GET` or `HEAD` and a `body`, gets a handler.
+
+`register-endpoint` and every other operation that reads the spec check the conditions for the `platform` that the spec file declares, and they report the errors with `line`. When the `platform` argument chooses the platform, `generate-stubs`, `generate-tests` and `verify` check the conditions for that platform and report the errors without `line`.
+
+### Generated files
+
+`<snake>` is the endpoint identifier with `_` for each `.`, such as `users_create`. `<Class>` is the identifier in upper camel case, such as `UsersCreate`. Paths are relative to the `out` directory.
+
+| Language | Handler | Handler test | Request case file |
+| --- | --- | --- | --- |
+| TypeScript | `<endpoint>.aws-lambda.ts`, `<endpoint>.azure-functions.ts` | `<endpoint>.aws-lambda.test.ts`, `<endpoint>.azure-functions.test.ts` | `<endpoint>.requests.json` |
+| Python | `<snake>_aws_lambda.py`, `<snake>_azure_functions.py` | `test_<snake>_aws_lambda.py`, `test_<snake>_azure_functions.py` | `<endpoint>.requests.json` |
+| Java | `main/java/apitool/generated/<Class>AwsLambda.java`, `<Class>AzureFunctions.java` | `test/java/apitool/generated/<Class>AwsLambdaTest.java`, `<Class>AzureFunctionsTest.java` | `test/resources/apitool/generated/<endpoint>.requests.json` |
+
+A run writes the files of one platform. The handler imports the validation code of the same endpoint, so keep the generated files of one language together.
+
+### TypeScript
+
+Both modules export an interface `Responses` with the callbacks `accepted(input, request, context)` and `rejected(request, context)`. When a rule has a `response`, `Responses` also has `rules`, which maps the rule's `id` to its callback `(request, context)`. A callback returns the `Accepted`, `Rejected` or `RuleResponses` type of the validation code, or a `Promise` of it.
+
+**AWS Lambda** (`<endpoint>.aws-lambda.ts`): `handler(responses)` returns the Lambda function `(request: LambdaEvent, context: Context) => Promise<APIGatewayProxyResult>`. `LambdaEvent` is `APIGatewayProxyEvent | APIGatewayProxyEventV2`.
+
+```ts
+import * as usersCreate from "./users.create.aws-lambda.js";
+
+export const handler = usersCreate.handler({
+  accepted: (input) => ({ id: crypto.randomUUID() }),
+  rejected: () => ({ errors: [] }),
+});
+```
+
+**Azure Functions** (`<endpoint>.azure-functions.ts`): `handler(responses)` returns an `HttpHandler`. `options(responses)` returns `{ methods, route, handler }` with the method of the spec and its path without the leading `/`. Spread it into the options of `app.http`, and add other options such as `authLevel` beside it.
+
+```ts
+import { app } from "@azure/functions";
+import { options } from "./users.create.azure-functions.js";
+
+app.http("usersCreate", {
+  authLevel: "anonymous",
+  ...options({
+    accepted: (input) => ({ id: crypto.randomUUID() }),
+    rejected: () => ({ errors: [] }),
+  }),
+});
+```
+
+For a spec with a rule response, `orders.update` for example, add `rules: { "address-for-real-run": () => ({ message: "..." }) }` to the callbacks.
+
+### Python
+
+The callbacks are keyword arguments: `accepted(input, request, context)`, `rejected(request, context)` and, when a rule has a `response`, `rules={"<id>": callback(request, context)}`. `input` is the `Input` model of `<snake>_validator`. A callback returns a model of the validator module or any JSON value. The handler writes it with `pydantic_core.to_json(value, exclude_none=True)`. By default, `to_json` writes a model with its aliases, which are the property names of the spec.
+
+The handler modules import `<snake>_validator` by its module name, so keep both modules in one folder on the import path.
+
+**AWS Lambda** (`<snake>_aws_lambda.py`): `handler(*, accepted, rejected[, rules])` returns the Lambda function, which takes `(event, context)` and returns `{"statusCode", "headers", "body"}`.
+
+```python
+import uuid
+
+import users_create_aws_lambda
+
+
+def on_accepted(input, request, context):
+    return {"id": str(uuid.uuid4())}
+
+
+def on_rejected(request, context):
+    return {"errors": []}
+
+
+handler = users_create_aws_lambda.handler(accepted=on_accepted, rejected=on_rejected)
+```
+
+**Azure Functions** (`<snake>_azure_functions.py`, programming model v2): `handle(req, context, *, accepted, rejected[, rules])` answers one `func.HttpRequest` with a `func.HttpResponse`. `blueprint(*, accepted, rejected[, rules])` returns a `func.Blueprint` that registers one function named `<snake>`, with the path of the spec without the leading `/` as its route and the method of the spec. The blueprint doesn't set `auth_level`, so the `http_auth_level` of your `FunctionApp` applies. In `function_app.py`:
+
+```python
+import azure.functions as func
+
+import users_create_azure_functions
+
+app = func.FunctionApp()
+app.register_functions(users_create_azure_functions.blueprint(accepted=on_accepted, rejected=on_rejected))
+```
+
+### Java
+
+The classes are in the package `apitool.generated`. A callback returns the output records of the validator class: `<Class>Validator.Accepted`, `<Class>Validator.Rejected`, and one record for each rule with a `response`. The method of such a rule is named after its record in lower camel case, such as `addressForRealRunResponse` for the record `AddressForRealRunResponse` of the rule `address-for-real-run`.
+
+**AWS Lambda** (`<Class>AwsLambda`): an abstract class that implements `RequestStreamHandler`. Extend it, implement the protected methods `accepted(input, event, context)`, `rejected(event, context)` and the rule methods, and set the Lambda handler to your subclass. `event` is the event as a `JsonNode`.
+
+```java
+import apitool.generated.UsersCreateAwsLambda;
+import apitool.generated.UsersCreateValidator;
+import com.amazonaws.services.lambda.runtime.Context;
+import java.util.List;
+import java.util.UUID;
+import tools.jackson.databind.JsonNode;
+
+public class UsersCreate extends UsersCreateAwsLambda {
+    @Override
+    protected UsersCreateValidator.Accepted accepted(UsersCreateValidator.Input input, JsonNode event, Context context) {
+        return new UsersCreateValidator.Accepted(UUID.randomUUID().toString());
+    }
+
+    @Override
+    protected UsersCreateValidator.Rejected rejected(JsonNode event, Context context) {
+        return new UsersCreateValidator.Rejected(List.of());
+    }
+}
+```
+
+**Azure Functions** (`<Class>AzureFunctions`) has these public members:
+
+- `ROUTE`: the path of the spec without the leading `/`
+- `Responses`: the interface with the methods `accepted(input, request, context)`, `rejected(request, context)` and the rule methods
+- `handle(request, path, context, responses)`: the method that builds the response to one request
+
+Declare the function method in a class of your own, because the Azure Functions build binds a function to the class that declares the method. Pass each path item as a `@BindingName` parameter in the `path` map. The class Javadoc holds this method for the endpoint, as here for `orders.update`:
+
+```java
+public class Function {
+    @FunctionName("ordersUpdate")
+    public HttpResponseMessage run(
+            @HttpTrigger(name = "request", methods = {HttpMethod.PUT}, route = OrdersUpdateAzureFunctions.ROUTE)
+                HttpRequestMessage<Optional<String>> request,
+            @BindingName("order_id") String orderId,
+            ExecutionContext context) {
+        return OrdersUpdateAzureFunctions.handle(request, Map.of("order_id", orderId), context, responses);
+    }
+}
+```
+
+`responses` is your implementation of `OrdersUpdateAzureFunctions.Responses`.
+
+### Libraries
+
+A project that uses a handler needs the library of its platform, besides the libraries of the validation code. The generated handlers and their tests are checked with these versions:
+
+| Language | AWS Lambda | Azure Functions |
+| --- | --- | --- |
+| TypeScript | `@types/aws-lambda` 8.10.164, for types only | `@azure/functions` 4.17.1 (programming model v4) |
+| Python | Pydantic alone | `azure-functions` 2.4.0 (programming model v2) |
+| Java | `com.amazonaws:aws-lambda-java-core` 1.4.1 | `com.microsoft.azure.functions:azure-functions-java-library` 3.3.0 |
+
+### The request case file and the handler tests
+
+`<endpoint>.requests.json` holds the requests that the handler tests send and the answers they expect. The file is the same for every language and platform, so the handlers of all languages are tested against the same expectations. The tests read it at run time from beside the test file, or from the class path in Java.
+
+```json
+{
+  "responses": { "accepted": { "id": "00000000-0000-4000-8000-000000000000" }, "rejected": { "errors": ["a"] } },
+  "cases": [
+    {
+      "id": "users.create/R1",
+      "request": { "path": {}, "query": {}, "header": {}, "body": "{\"age\":18,\"plan\":\"free\"}" },
+      "status": 201,
+      "response": "accepted",
+      "input": { "body": { "age": 18, "plan": "free" } }
+    }
+  ]
+}
+```
+
+- `responses` holds one sample body for each response of the spec: `accepted`, `rejected`, and `rule:<id>` for each rule with a `response`.
+- In each case, `request` holds the text of the path, query and header items by name, and `body` holds the body text or `null` for no body. `base64: true` marks a case whose body is sent as Base64 text. `status` and `response` are the answer the handler must give, and `input`, present on accepted cases, is the validator input the request must produce.
+- The cases start with the test patterns that can be sent as an HTTP request. The cases built for the handler follow in this order:
+  - the first case rejected for header items alone, with the header name in upper case and in lower case
+  - the text `abc` and the JSON string `"1"` for the first item outside the body whose type is other than `string`
+  - when that item is required, the text `abc` for the first optional item outside the body whose type is other than `string`
+  - the text `1` for the first item outside the body whose type is `string`
+  - for each item outside the body whose type is `string`, its value in an accepted case written as a JSON string with its quotes, and the text `1`; each of them is kept when a handler that read the item as JSON would give another response
+  - an unknown query parameter and an unknown header
+  - the bodies `null`, empty text, `{` and `[]`, and a body in Base64
+  - a request that breaks a rule with a `response` and lacks a required item; it must take the `rejected` response
+  - the case rejected for header items, with the header under a name that the spec doesn't declare; the case takes the response of the same request without that header
+  - for each schema keyword other than `type` and `required`, a request that breaks a rule with a `response` while another item breaks that keyword; it must take the `rejected` response
+
+apitool doesn't add a case whose request an earlier case already holds.
+
+apitool builds the cases from the header names to the body in Base64, and the case with the undeclared header name, when the test patterns give an accepted case. The header cases start from the case rejected for header items. Each rule case starts from the test pattern that breaks its rule alone. The remaining cases of the list start from the first accepted case.
+
+For each case, the handler tests check these points:
+
+- the status and the `content-type` header
+- the body, which must equal the sample that the callback returned. In Python, the callbacks return the sample as a JSON value and, for a response whose schema is an object, also as a model of the validator module.
+- the callback: only the callback of the expected response is called, `accepted` receives the typed input, and the request object and the context are passed on
+
+The AWS Lambda tests send each case in payload versions 1.0 and 2.0. The Java Azure Functions tests send each case twice: with the header names as written, and with lower-case header names and `null` for an empty map and for a missing body. The Azure Functions tests check the route of the function, and in TypeScript and Python its method. The Python Azure Functions tests also check the function name `<snake>` and the `http_auth_level` of the `FunctionApp`. The function that `options` or `blueprint` registers answers the first case in the TypeScript tests and every case in the Python tests.
+
+The tests also send requests that the test code builds from an accepted case. For a spec with `body`, these requests use the first accepted case, and each of them expects the `rejected` response:
+
+- AWS Lambda in the three languages: the Base64 texts `*` and `/w==`. The first holds a character outside the alphabet, and the second decodes to the byte 0xFF.
+- AWS Lambda in TypeScript: the Base64 text of the body preceded by `****`, or followed by `*`, `****` or an extra `=`
+- AWS Lambda in TypeScript: the Base64 text of a byte order mark followed by the body
+- AWS Lambda in TypeScript: the Base64 text of the body with an added property whose JSON string holds the byte 0xFF
+- AWS Lambda in Python: the Base64 texts `AAA`, `AA=A` and `A`; the Base64 text of the body with `*` before it, a line feed after it or a space after it
+- AWS Lambda in Java: the Base64 text of the body without its padding
+- Azure Functions in TypeScript: the bytes `{"a":"`, 0xFF and `"}`; a byte order mark before the body
+- Azure Functions in Python: the byte 0xFF, and the byte 0xC3 followed by `(`
+- Azure Functions in TypeScript and Python: the body with an added property whose JSON string holds the byte 0xFF
+- Python on both platforms: the body with an added property whose value is `NaN`, `Infinity` or `-Infinity`; a body of 100000 nested arrays
+
+The AWS Lambda tests in TypeScript also send the Base64 text of the body with 0, 1 or 2 spaces after the JSON text, and expect the response of the accepted case.
+
+The Python tests send these requests as well:
+
+- a request whose callback returns a model with a property set to `None`; the body of the response leaves that property out
+- for a spec without `body`, the accepted case with the body `{`; the handler ignores the body and gives the response of the case
+- AWS Lambda: an accepted case with a header, plus a second header whose name differs in case alone; the handler reads the first of the two
+
+A request case file without an accepted case gives tests without these requests.
+
+### OpenAPI output
+
+When the spec declares `platform`, `export-openapi` writes a path, query or header parameter of type `array` or `object` with `content`, because the handler reads such a parameter as JSON text:
+
+```yaml
+- name: tags
+  in: query
+  required: false
+  content:
+    application/json:
+      schema:
+        type: array
+        maxItems: 3
+        items:
+          type: string
+      examples:
+        P2:
+          summary: optional:tags
+          value:
+            - a
+```
+
+`schema` and `examples` move into the media type object. Every other parameter, and every parameter of a spec without `platform`, is written with `schema`.
 
 ## Errors
 

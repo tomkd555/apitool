@@ -17,6 +17,7 @@
 - [`rules`](#rules)
 - [`output`](#output)
 - [入力の判定](#入力の判定)
+- [ハンドラー](#ハンドラー)
 - [エラー](#エラー)
 
 ## ファイル
@@ -82,6 +83,8 @@ output:
 | `method` | 必須 | HTTP メソッド |
 | `path` | 必須 | URL のパス |
 | `combination` | 任意 | `2` または `3`。既定値は `2` です。 |
+| `language` | 任意 | `typescript`、`python`、`java` のいずれか。生成するコードの言語です。 |
+| `platform` | 任意 | `aws-lambda` または `azure-functions`。生成するハンドラーのプラットフォームです。 |
 | `input` | 任意 | 場所ごとの入力の項目 |
 | `rules` | 任意 | 項目の間の条件 |
 | `output` | 必須 | 受理した場合と拒否した場合のレスポンス |
@@ -120,6 +123,32 @@ input:
 ### `combination`
 
 組合せテストの強度を指定します。`2` を指定すると、生成されるテストパターンは2つの項目の値の組をすべて含み、`3` を指定すると、3つの項目の値の組をすべて含みます。この組に使用する値は、場所の直下の各項目の有効なテスト値で、任意項目では「指定なし」も値の1つになります。ただし、`rules` の条件に違反する組は、対象から除かれます。
+
+### `language`
+
+`generate-stubs`、`generate-tests`、`verify` が出力または比較するコードの言語を、`typescript`、`python`、`java` のいずれかで指定します。
+
+```yaml
+language: python
+```
+
+引数 `lang`（CLI では `--lang`）を指定すると、このキーより引数が優先されます。引数とこのキーのどちらもない場合、3つの操作は `argument` のエラーで失敗します。そのメッセージは `Specify one of typescript, python, java for the argument "lang".` です。
+
+ほかの値は `spec_format` のエラーになります。そのメッセージは `Write one of typescript, python and java for "language".` です。
+
+### `platform`
+
+生成する[ハンドラー](#ハンドラー)のサーバーレスプラットフォームを指定します。AWS Lambda は `aws-lambda`、Azure Functions は `azure-functions` です。
+
+```yaml
+platform: aws-lambda
+```
+
+プラットフォームを指定すると、`generate-stubs` はハンドラーも出力し、`generate-tests` はハンドラーのテストとリクエストケースファイルも出力します。また、`verify` は、これらのファイルも比較します。引数 `platform`（CLI では `--platform`）は、このキーより優先されます。引数とこのキーのどちらもプラットフォームを指定しない場合は、3つの操作がハンドラーのファイルを出力せず、バリデーションコードとテストコードを出力します。
+
+`platform` を記述した仕様は、[ハンドラーを生成できない仕様](#ハンドラーを生成できない仕様)の条件も満たす必要があります。また、このキーを記述すると、配列とオブジェクトのパラメーターの [OpenAPI の出力](#openapi-の出力)が変わります。
+
+ほかの値は `spec_format` のエラーになります。そのメッセージは `Write one of aws-lambda and azure-functions for "platform".` です。
 
 ## `input`
 
@@ -406,7 +435,7 @@ rules:
 ```
 
 - 宣言した場所は、項目が空の場合も含めてオブジェクトとして指定する必要があり、場所のない入力は、理由 `type:<location>` で拒否の判定になります。
-- 値は、JSON のデータ型のまま判定されます。そのため、`integer` の項目への文字列 `"5"` と、`boolean` の項目への文字列 `"true"` は、`type` の違反になります。この違反を避けるには、クエリ、ヘッダー、パスの文字列を、呼び出し側がバリデーションの前に変換してください。
+- 値は、JSON のデータ型のまま判定されます。そのため、`integer` の項目への文字列 `"5"` と、`boolean` の項目への文字列 `"true"` は、`type` の違反になります。この違反を避けるには、クエリ、ヘッダー、パスの文字列を、呼び出し側がバリデーションの前に変換してください。生成される[ハンドラー](#ハンドラー)は、この変換をします。
 - `null` は、任意項目を含むすべての項目で `type` の違反になるため、任意項目を指定しない場合はキーを省略します。
 - 一方、仕様にない場所、項目、プロパティは無視されます。
 
@@ -419,6 +448,346 @@ rules:
 | `rule:<id>` | その条件への違反 |
 
 項目の中の名前は、プロパティを「.」、配列の要素を `[]` で表します。たとえば、`required:address.city`、`minLength:tags[]`、`enum:lines[].sku` と表記されます。
+
+## ハンドラー
+
+ハンドラーは、プラットフォームの HTTP リクエストを、生成されたバリデーションコードに渡すコードで、apitool が生成します。ハンドラーはリクエストから入力を作成して判定し、仕様のレスポンスのいずれかを返しますが、各レスポンスのボディは、開発者の記述するコールバックが返します。
+
+### プラットフォームの指定
+
+`generate-stubs` は、バリデーションコードと同じ場所にハンドラーを出力します。`generate-tests` は、テストコードと同じ場所にハンドラーのテストとリクエストケースファイルを出力し、`verify` はこれらのファイルも比較します。プラットフォームは引数 `platform`（CLI では `--platform`）で指定し、引数がない場合は仕様の [`platform`](#platform) キーが使用されます。言語も同様に、`--lang` がない場合は [`language`](#language) キーが使用されます。
+
+```bash
+# 仕様に language: typescript と platform: aws-lambda を記述した場合
+apitool generate-stubs --endpoint users.create --out ./generated
+apitool generate-tests --endpoint users.create --out ./generated
+
+# 引数で言語とプラットフォームを指定する場合
+apitool generate-stubs --endpoint users.create --lang python --platform azure-functions --out ./generated
+```
+
+引数 `platform` に2つの値以外を指定すると、操作は `argument` のエラーで失敗します。そのメッセージは `Specify one of aws-lambda, azure-functions for the argument "platform".` です。
+
+### リクエストから入力を作成する方法
+
+ハンドラーは、[入力の判定](#入力の判定)で説明した入力のオブジェクトを、仕様が宣言した場所ごとにキーを持つ形で作成します。
+
+- `path`、`query`、`header` は、リクエストに含まれる宣言済みの項目を持つオブジェクトになります。パスとクエリの項目は、大文字と小文字も含めて名前が同じ項目を探しますが、ヘッダーの項目は ASCII の大文字と小文字を区別せずに探し、仕様に記述した名前で格納します。リクエストにない項目は、オブジェクトに含まれません。
+- スキーマの `type` が `string` の項目は、受け取った文字列をそのまま値にし、ほかのデータ型の項目は、文字列を JSON として読み込んだ値にします。たとえば、`limit=5` は数値の `5`、`dry_run=true` は真偽値の `true`、`tags=["a","b"]` は配列になります。これらの項目の文字列を JSON として読み込めない場合は、バリデーションコードがその項目を `type` の違反として拒否します。
+- ボディがない場合と、ボディが `null` または空の文字列の場合、`body` は `{}` です。それ以外のボディは JSON として読み込み、その値をそのまま使用します。読み込めない場合は `body` キーが省略されるので、バリデーションコードが `type:body` で拒否します。
+- AWS Lambda では、`isBase64Encoded` が `true` の場合、ボディを Base64 からバイト列にデコードします。次に、そのバイト列を UTF-8 の文字列にデコードしてから読み込みます。デコードの対象は、標準の Base64 の文字とパディングで記述し、長さが4の倍数の文字列です。それ以外の文字列と、UTF-8 としてデコードできないバイト列は、JSON として読み込めない場合と同じ扱いになります。
+- Azure Functions では、TypeScript と Python のハンドラーがボディをバイト列として読み込み、UTF-8 の文字列にデコードします。UTF-8 としてデコードできないバイト列は、JSON として読み込めない場合と同じ扱いになります。Java のハンドラーは、Azure Functions のホストがデコードした `String` をボディとして受け取り、UTF-8 の確認は行いません。
+
+バイト列をデコードするハンドラーは、ボディの先頭のバイトオーダーマークを、文字 U+FEFF として残します。JSON のパーサーはこの文字を受け付けないので、先頭にバイトオーダーマークがあるボディも、バリデーションコードが `type:body` で拒否します。
+
+入れ子が深すぎる文字列と、`NaN`、`Infinity`、`-Infinity` の値も、JSON として読み込めない場合と同じ扱いになります。
+
+そのため、ボディ以外の配列とオブジェクトの項目は、JSON の文字列として送信してください。たとえば、クエリ文字列では、`["a"]` を `tags=%5B%22a%22%5D` と記述します。
+
+AWS Lambda のハンドラーは、次のイベントに共通する5つのフィールドを読み込みます。
+
+- API Gateway の REST API（ペイロードバージョン 1.0）
+- API Gateway の HTTP API（ペイロードバージョン 2.0）
+- 関数 URL（ペイロードバージョン 2.0）
+
+読み込むのは、`pathParameters`、`queryStringParameters`、`headers`、`body`、`isBase64Encoded` です。これらのフィールドは、`null` の場合も、ない場合もあります。
+
+### レスポンス
+
+ハンドラーは、判定の結果に応じて、ステータスと、ボディを返すコールバックを次のように選択します。
+
+| 判定の結果 | ステータス | コールバック |
+| --- | --- | --- |
+| 入力を受理した場合 | `output.accepted.status` | `accepted`。型付きの入力を受け取ります。 |
+| すべての項目がスキーマを満たし、`rules` の順で最初に違反した条件に `response` がある場合 | その `response` の `status` | その条件のコールバック |
+| それ以外の拒否。最初に違反した条件に `response` がない場合も含みます。 | `output.rejected.status` | `rejected` |
+
+各コールバックは、それぞれの引数の後に、プラットフォームのリクエストオブジェクトとコンテキストも受け取ります。レスポンスには、このステータスとヘッダー `content-type: application/json` が付き、ボディは、コールバックの戻り値を JSON で表した文字列です。Python と Java では、値が `None` または `null` のプロパティは JSON に出力されません。
+
+ハンドラーは認証を確認せず、コールバックで発生した例外は、そのままプラットフォームに渡ります。AWS SAM のテンプレートや `host.json` などのデプロイ用のファイルは、開発者が作成してください。
+
+### ハンドラーを生成できない仕様
+
+ハンドラーを生成するには、項目名が次の条件を満たす必要があります。条件を満たさない項目ごとに、`spec_format` のエラーが1件返ります。エラーの場所は、`input.header.X-Request-Date` のような項目の場所です。
+
+| 条件 | メッセージ |
+| --- | --- |
+| `path` の項目名が `^[A-Za-z_][A-Za-z0-9_]*$` に一致すること | `Name a path item with letters, digits and "_" for a handler: <name>` |
+| `header` の項目名が、HTTP のヘッダー名に使用できる文字（英字、数字、``!#$%&'*+-.^_`\|~``）で構成されていること | `Name a header item with the characters of an HTTP header name for a handler: <name>` |
+| `header` の項目名が、ASCII の大文字と小文字を区別しない比較でも互いに異なること | `Give header items names that differ without regard to case for a handler: <name>` |
+
+Azure Functions のハンドラーを生成するには、メソッドとボディも次の条件を満たす必要があります。仕様が違反した条件ごとに、`spec_format` のエラーが1件返ります。
+
+| 条件 | 場所 | メッセージ |
+| --- | --- | --- |
+| `method` が `TRACE` 以外のメソッドであること | `method` | `Write a method other than TRACE for an Azure Functions handler.` |
+| `method` が `GET` または `HEAD` の仕様は、`input` に `body` を記述しないこと | `input.body` | `Leave "body" out of a GET or HEAD endpoint for an Azure Functions handler.` |
+
+この2つの条件は、`azure-functions` の場合に適用されます。`aws-lambda` の場合は、`TRACE` の仕様と、`GET` または `HEAD` で `body` を持つ仕様からも、ハンドラーが生成されます。
+
+`register-endpoint` をはじめ、仕様を読み込むすべての操作は、仕様ファイルに記述した `platform` の条件を確認し、エラーを `line` 付きで返します。引数 `platform` でプラットフォームを指定した場合は、`generate-stubs`、`generate-tests`、`verify` がそのプラットフォームの条件を確認します。このエラーには `line` がありません。
+
+### 生成されるファイル
+
+`<snake>` は、エンドポイントの識別子の「.」を「_」に置き換えた名前で、`users_create` のようになります。`<Class>` は、識別子をアッパーキャメルケースにした名前で、`UsersCreate` のようになります。パスは、`out` に指定したディレクトリからの相対パスです。
+
+| 言語 | ハンドラー | ハンドラーのテスト | リクエストケースファイル |
+| --- | --- | --- | --- |
+| TypeScript | `<endpoint>.aws-lambda.ts`、`<endpoint>.azure-functions.ts` | `<endpoint>.aws-lambda.test.ts`、`<endpoint>.azure-functions.test.ts` | `<endpoint>.requests.json` |
+| Python | `<snake>_aws_lambda.py`、`<snake>_azure_functions.py` | `test_<snake>_aws_lambda.py`、`test_<snake>_azure_functions.py` | `<endpoint>.requests.json` |
+| Java | `main/java/apitool/generated/<Class>AwsLambda.java`、`<Class>AzureFunctions.java` | `test/java/apitool/generated/<Class>AwsLambdaTest.java`、`<Class>AzureFunctionsTest.java` | `test/resources/apitool/generated/<endpoint>.requests.json` |
+
+1回の実行で出力されるのは、1つのプラットフォームのファイルです。ハンドラーは同じエンドポイントのバリデーションコードをインポートするため、1つの言語の生成ファイルは同じ場所に配置してください。
+
+### TypeScript
+
+2つのモジュールは、どちらもインターフェース `Responses` をエクスポートします。`Responses` には、コールバック `accepted(input, request, context)` と `rejected(request, context)` があります。`response` のある条件がある場合は、条件の `id` とコールバック `(request, context)` の組を持つ `rules` も含まれます。コールバックは、バリデーションコードの `Accepted`、`Rejected`、`RuleResponses` のデータ型の値か、その値の `Promise` を返します。
+
+**AWS Lambda**（`<endpoint>.aws-lambda.ts`）
+
+`handler(responses)` は Lambda 関数を返します。そのデータ型は `(request: LambdaEvent, context: Context) => Promise<APIGatewayProxyResult>` です。`LambdaEvent` は `APIGatewayProxyEvent | APIGatewayProxyEventV2` です。
+
+```ts
+import * as usersCreate from "./users.create.aws-lambda.js";
+
+export const handler = usersCreate.handler({
+  accepted: (input) => ({ id: crypto.randomUUID() }),
+  rejected: () => ({ errors: [] }),
+});
+```
+
+**Azure Functions**（`<endpoint>.azure-functions.ts`）
+
+`handler(responses)` は `HttpHandler` を返します。`options(responses)` は `{ methods, route, handler }` を返し、その値には仕様のメソッドと、先頭の「/」を除いた仕様のパスが入ります。この値を `app.http` のオプションに展開し、`authLevel` などのほかのオプションは、同じオブジェクトに記述してください。
+
+```ts
+import { app } from "@azure/functions";
+import { options } from "./users.create.azure-functions.js";
+
+app.http("usersCreate", {
+  authLevel: "anonymous",
+  ...options({
+    accepted: (input) => ({ id: crypto.randomUUID() }),
+    rejected: () => ({ errors: [] }),
+  }),
+});
+```
+
+`orders.update` のように、`response` のある条件を持つ仕様では、コールバックに `rules` を追加します。たとえば、`rules: { "address-for-real-run": () => ({ message: "..." }) }` のように記述します。
+
+### Python
+
+コールバックは、次のキーワード引数で指定します。
+
+- `accepted(input, request, context)`
+- `rejected(request, context)`
+- `rules={"<id>": callback(request, context)}`。`response` のある条件がある場合に指定します。
+
+`input` は、`<snake>_validator` の `Input` モデルです。コールバックは、バリデーションコードのモジュールのモデルか、任意の JSON の値を返します。ハンドラーは、この値を `pydantic_core.to_json(value, exclude_none=True)` で JSON にします。`to_json` は、`by_alias` を省略してもモデルを別名で出力し、この別名は仕様のプロパティ名です。
+
+ハンドラーのモジュールは `<snake>_validator` をモジュール名でインポートするので、2つのモジュールは、インポートパスの通った同じフォルダーへ配置してください。
+
+**AWS Lambda**（`<snake>_aws_lambda.py`）
+
+`handler(*, accepted, rejected[, rules])` は Lambda 関数を返します。この関数は `(event, context)` を受け取り、`{"statusCode", "headers", "body"}` を返します。
+
+```python
+import uuid
+
+import users_create_aws_lambda
+
+
+def on_accepted(input, request, context):
+    return {"id": str(uuid.uuid4())}
+
+
+def on_rejected(request, context):
+    return {"errors": []}
+
+
+handler = users_create_aws_lambda.handler(accepted=on_accepted, rejected=on_rejected)
+```
+
+**Azure Functions**（`<snake>_azure_functions.py`、プログラミングモデル v2）
+
+`handle(req, context, *, accepted, rejected[, rules])` は、1つのリクエストに応答します。引数 `req` は `func.HttpRequest` で、戻り値は `func.HttpResponse` です。`blueprint(*, accepted, rejected[, rules])` は、関数を1つ登録する `func.Blueprint` を返します。その関数の名前は `<snake>`、ルートは先頭の「/」を除いた仕様のパス、メソッドは仕様のメソッドです。ブループリントは `auth_level` を指定しないため、`FunctionApp` の `http_auth_level` が適用されます。`function_app.py` には、次のように記述します。
+
+```python
+import azure.functions as func
+
+import users_create_azure_functions
+
+app = func.FunctionApp()
+app.register_functions(users_create_azure_functions.blueprint(accepted=on_accepted, rejected=on_rejected))
+```
+
+### Java
+
+クラスは、パッケージ `apitool.generated` にあります。コールバックが返す値は、バリデーションコードのクラスにある、次の出力用のレコードです。
+
+- `<Class>Validator.Accepted`
+- `<Class>Validator.Rejected`
+- `response` のある条件ごとのレコード。条件 `address-for-real-run` の場合は `AddressForRealRunResponse` です。
+
+条件のメソッド名は、レコード名をローワーキャメルケースにした名前です。たとえば、`AddressForRealRunResponse` のメソッドは `addressForRealRunResponse` です。
+
+**AWS Lambda**（`<Class>AwsLambda`）
+
+`RequestStreamHandler` を実装する抽象クラスです。このクラスを継承し、次の protected メソッドを実装してください。
+
+- `accepted(input, event, context)`
+- `rejected(event, context)`
+- 条件のメソッド
+
+Lambda のハンドラーには、このサブクラスを指定します。`event` は、イベントを `JsonNode` で表した値です。
+
+```java
+import apitool.generated.UsersCreateAwsLambda;
+import apitool.generated.UsersCreateValidator;
+import com.amazonaws.services.lambda.runtime.Context;
+import java.util.List;
+import java.util.UUID;
+import tools.jackson.databind.JsonNode;
+
+public class UsersCreate extends UsersCreateAwsLambda {
+    @Override
+    protected UsersCreateValidator.Accepted accepted(UsersCreateValidator.Input input, JsonNode event, Context context) {
+        return new UsersCreateValidator.Accepted(UUID.randomUUID().toString());
+    }
+
+    @Override
+    protected UsersCreateValidator.Rejected rejected(JsonNode event, Context context) {
+        return new UsersCreateValidator.Rejected(List.of());
+    }
+}
+```
+
+**Azure Functions**（`<Class>AzureFunctions`）には、次の public メンバーがあります。
+
+- `ROUTE`: 先頭の「/」を除いた仕様のパス
+- `Responses`: コールバックのインターフェース。メソッドは、`accepted(input, request, context)`、`rejected(request, context)`、条件のメソッドです。
+- `handle(request, path, context, responses)`: 1つのリクエストへのレスポンスを作成するメソッド
+
+Azure Functions のビルドは、メソッドを宣言したクラスに関数を結び付けるので、関数のメソッドは、開発者が作成したクラスに記述してください。パスの各項目は `@BindingName` の引数で受け取り、`path` のマップで渡します。クラスの Javadoc には、エンドポイントごとにこのメソッドが記載されています。`orders.update` の場合は次のとおりです。
+
+```java
+public class Function {
+    @FunctionName("ordersUpdate")
+    public HttpResponseMessage run(
+            @HttpTrigger(name = "request", methods = {HttpMethod.PUT}, route = OrdersUpdateAzureFunctions.ROUTE)
+                HttpRequestMessage<Optional<String>> request,
+            @BindingName("order_id") String orderId,
+            ExecutionContext context) {
+        return OrdersUpdateAzureFunctions.handle(request, Map.of("order_id", orderId), context, responses);
+    }
+}
+```
+
+`responses` には、開発者が実装した `OrdersUpdateAzureFunctions.Responses` を渡します。
+
+### ライブラリー
+
+ハンドラーを使用するプロジェクトには、バリデーションコードのライブラリーに加えて、プラットフォームのライブラリーが必要です。生成されるハンドラーとそのテストは、次のバージョンで確認しています。
+
+| 言語 | AWS Lambda | Azure Functions |
+| --- | --- | --- |
+| TypeScript | `@types/aws-lambda` 8.10.164。型定義だけに使用します。 | `@azure/functions` 4.17.1（プログラミングモデル v4） |
+| Python | Pydantic のほかには不要 | `azure-functions` 2.4.0（プログラミングモデル v2） |
+| Java | `com.amazonaws:aws-lambda-java-core` 1.4.1 | `com.microsoft.azure.functions:azure-functions-java-library` 3.3.0 |
+
+### リクエストケースファイルとハンドラーのテスト
+
+`<endpoint>.requests.json` には、ハンドラーのテストが送信するリクエストと、期待する応答が記録されます。このファイルはすべての言語とプラットフォームで同じ内容のため、どの言語のハンドラーも、同じ期待値でテストされます。テストは実行時に、テストファイルと同じ場所からこのファイルを読み込みますが、Java ではクラスパスから読み込みます。
+
+```json
+{
+  "responses": { "accepted": { "id": "00000000-0000-4000-8000-000000000000" }, "rejected": { "errors": ["a"] } },
+  "cases": [
+    {
+      "id": "users.create/R1",
+      "request": { "path": {}, "query": {}, "header": {}, "body": "{\"age\":18,\"plan\":\"free\"}" },
+      "status": 201,
+      "response": "accepted",
+      "input": { "body": { "age": 18, "plan": "free" } }
+    }
+  ]
+}
+```
+
+- `responses` には、仕様のレスポンスごとに1つ、ボディの見本が記録されます。キーは `accepted`、`rejected` と、`response` のある条件ごとの `rule:<id>` です。
+- 各ケースの `request` には、パス、クエリ、ヘッダーの項目の文字列が名前ごとに記録されます。`body` は、ボディの文字列か、ボディがないことを表す `null` です。
+- `base64: true` は、ボディを Base64 の文字列で送信するケースを表します。
+- `status` と `response` はハンドラーが返す必要のある応答で、受理するケースの `input` は、リクエストから作成される必要のある入力です。
+- ケースは、HTTP リクエストとして送信できるテストパターンから始まり、その後に、ハンドラー用に作成した次のケースがこの順に続きます。
+  - ヘッダーの項目だけを理由に拒否する最初のケースについて、ヘッダー名を大文字にしたケースと小文字にしたケース
+  - ボディ以外で、データ型が `string` 以外の最初の項目に、文字列 `abc` と JSON の文字列 `"1"` を指定したケース
+  - その項目が必須の場合に、ボディ以外で、データ型が `string` 以外の最初の任意項目に、文字列 `abc` を指定したケース
+  - ボディ以外で、データ型が `string` の最初の項目に、文字列 `1` を指定したケース
+  - ボディ以外で、データ型が `string` の各項目に、受理するケースでの値を引用符付きの JSON の文字列にして指定したケースと、文字列 `1` を指定したケース。どちらのケースも、項目を JSON として読み込むとレスポンスが変わる場合に作成されます。
+  - 仕様にないクエリパラメーターとヘッダーを追加したケース
+  - ボディが `null`、空の文字列、`{`、`[]` のケースと、ボディを Base64 で送信するケース
+  - `response` のある条件に違反し、必須項目もないリクエスト。このケースの応答は、`rejected` のレスポンスである必要があります。
+  - ヘッダーの項目を理由に拒否するケースで、そのヘッダーの名前を、仕様で宣言していない名前へ変えたケース。このケースの応答は、そのヘッダーを除いた同じリクエストへの応答と同じです。
+  - `type` と `required` 以外のスキーマのキーワードごとに、`response` のある条件に違反し、別の項目がそのキーワードに違反するリクエスト。このケースの応答は、`rejected` のレスポンスである必要があります。
+
+前のケースと同じリクエストを持つケースは、追加されません。
+
+ヘッダー名のケースからボディを Base64 で送信するケースまでと、仕様にないヘッダー名のケースは、テストパターンに受理するケースがある場合に作成されます。ヘッダー名のケースは、ヘッダーの項目を理由に拒否するケースをもとに作成されます。条件のケースは、その条件だけに違反するテストパターンをもとに作成されます。一覧のほかのケースは、最初の受理するケースをもとに作成されます。
+
+ハンドラーのテストは、各ケースで次の点を確認します。
+
+- ステータスと `content-type` ヘッダー
+- ボディが、コールバックの返した見本と等しいこと。Python のコールバックは、見本を JSON の値として返すほか、スキーマが `object` のレスポンスでは、バリデーションコードのモジュールのモデルとしても返します。
+- コールバック: 期待するレスポンスのコールバックだけが呼び出されること、`accepted` が型付きの入力を受け取ること、リクエストオブジェクトとコンテキストがそのまま渡されること
+
+AWS Lambda のテストは、各ケースをペイロードバージョン 1.0 と 2.0 の両方で送信します。Java の Azure Functions のテストは、各ケースを2回送信します。1回目はヘッダー名をケースに記録された形のまま送信し、2回目はヘッダー名を小文字にして、空のマップとボディのない場合を `null` にして送信します。Azure Functions のテストは関数のルートを確認し、TypeScript と Python ではメソッドも確認します。Python の Azure Functions のテストは、関数名 `<snake>` と、`FunctionApp` の `http_auth_level` も確認します。また、`options` または `blueprint` が登録した関数に、TypeScript のテストは最初のケースを送信し、Python のテストはすべてのケースを送信します。
+
+テストは、テストコードの中で受理するケースをもとに作成したリクエストも送信します。`body` のある仕様では、これらのリクエストは最初の受理するケースをもとに作成され、テストはどのリクエストにも `rejected` のレスポンスを期待します。
+
+- 3つの言語の AWS Lambda: Base64 の文字列 `*` と `/w==`。前者は Base64 で使用しない文字を含み、後者はバイト 0xFF にデコードされます。
+- TypeScript の AWS Lambda: ボディを Base64 にした文字列の前に `****` を付けたものと、後ろに `*`、`****`、余分な `=` のいずれかを付けたもの
+- TypeScript の AWS Lambda: バイトオーダーマークの後にボディを続けて、Base64 にした文字列
+- TypeScript の AWS Lambda: 値の文字列にバイト 0xFF を含むプロパティをボディに追加して、Base64 にした文字列
+- Python の AWS Lambda: Base64 の文字列 `AAA`、`AA=A`、`A`。ボディを Base64 にした文字列の前に `*` を付けたものと、後ろに改行または空白を付けたもの
+- Java の AWS Lambda: ボディを Base64 にした文字列から、パディングを除いたもの
+- TypeScript の Azure Functions: `{"a":"`、0xFF、`"}` を並べたバイト列と、ボディの前にバイトオーダーマークを付けたバイト列
+- Python の Azure Functions: バイト 0xFF と、バイト 0xC3 の後に `(` が続くバイト列
+- TypeScript と Python の Azure Functions: 値の文字列にバイト 0xFF を含むプロパティを、ボディに追加したバイト列
+- 両方のプラットフォームの Python: 値が `NaN`、`Infinity`、`-Infinity` のプロパティをボディに追加したものと、配列を 100000 段入れ子にしたボディ
+
+TypeScript の AWS Lambda のテストは、ボディの JSON の後に空白を 0 個、1 個、2 個付けて Base64 にした文字列も送信します。テストは、これらのリクエストに受理するケースの応答を期待します。
+
+Python のテストは、次のリクエストも送信します。
+
+- 値が `None` のプロパティを持つモデルをコールバックが返すリクエスト。レスポンスのボディには、そのプロパティが出力されません。
+- `body` のない仕様で、受理するケースにボディ `{` を付けたリクエスト。ハンドラーはボディを無視し、そのケースの応答を返します。
+- AWS Lambda: ヘッダーを持つ受理するケースに、大文字と小文字だけが異なる名前の2つ目のヘッダーを追加したリクエスト。ハンドラーは、2つのうち最初のヘッダーを読み込みます。
+
+リクエストケースファイルに受理するケースがない場合、テストはこれらのリクエストを送信しません。
+
+### OpenAPI の出力
+
+仕様に `platform` を記述すると、`export-openapi` は、データ型が `array` または `object` のパラメーターを `content` で出力します。対象はパス、クエリ、ヘッダーのパラメーターです。ハンドラーがこれらを JSON の文字列として読み込むので、`content` を使用します。
+
+```yaml
+- name: tags
+  in: query
+  required: false
+  content:
+    application/json:
+      schema:
+        type: array
+        maxItems: 3
+        items:
+          type: string
+      examples:
+        P2:
+          summary: optional:tags
+          value:
+            - a
+```
+
+`schema` と `examples` は、メディアタイプのオブジェクトに移ります。ほかのパラメーターと、`platform` のない仕様のパラメーターは、`schema` で出力されます。
 
 ## エラー
 

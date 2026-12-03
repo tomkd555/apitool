@@ -165,6 +165,8 @@ export function toYaml(draft: SpecDraft): string {
     ['path', text(draft.path)]
   ]
   if (draft.combination !== '') root.push(['combination', draft.combination])
+  if (draft.language !== undefined) root.push(['language', draft.language])
+  if (draft.platform !== undefined) root.push(['platform', draft.platform])
   if (draft.input.length > 0) {
     root.push(['input', { map: draft.input.map((l): Entry => [l.location, { map: l.items.map((i): Entry => [i.name, itemNode(i)]) }]) }])
   }

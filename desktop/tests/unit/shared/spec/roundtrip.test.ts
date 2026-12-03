@@ -193,6 +193,8 @@ describe('fromYaml of toYaml of a draft', () => {
   it.each([
     { name: 'empty_draft', draft: emptyDraft() },
     { name: 'every_field_filled', draft: filled },
+    { name: 'language_and_platform', draft: { ...filled, language: 'java' as const, platform: 'azure-functions' as const } },
+    { name: 'platform_only', draft: { ...emptyDraft(), platform: 'aws-lambda' as const } },
     { name: 'duplicate_names', draft: duplicates }
   ])('returns the same draft: $name', ({ draft }) => {
     expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })

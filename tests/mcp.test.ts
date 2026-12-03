@@ -75,6 +75,26 @@ describe("listTools", () => {
 
     expect((tools.find((candidate) => candidate.name === tool)?.inputSchema.properties?.lang as { enum: string[] }).enum).toEqual(expected);
   });
+
+  it.each([
+    { name: "the two platforms as the values of platform on generate_stubs", tool: "generate_stubs", expected: ["aws-lambda", "azure-functions"] },
+    { name: "the two platforms as the values of platform on generate_tests", tool: "generate_tests", expected: ["aws-lambda", "azure-functions"] },
+    { name: "the two platforms as the values of platform on verify", tool: "verify", expected: ["aws-lambda", "azure-functions"] },
+  ])("returns $name", async ({ tool, expected }) => {
+    const { tools } = await client.listTools();
+
+    expect((tools.find((candidate) => candidate.name === tool)?.inputSchema.properties?.platform as { enum: string[] }).enum).toEqual(expected);
+  });
+
+  it.each([
+    { name: "only the endpoint and the output directory as required for generate_stubs", tool: "generate_stubs", expected: ["endpoint", "out"] },
+    { name: "only the endpoint and the output directory as required for generate_tests", tool: "generate_tests", expected: ["endpoint", "out"] },
+    { name: "only the endpoint and the output directory as required for verify", tool: "verify", expected: ["endpoint", "out"] },
+  ])("returns $name", async ({ tool, expected }) => {
+    const { tools } = await client.listTools();
+
+    expect(tools.find((candidate) => candidate.name === tool)?.inputSchema.required).toEqual(expected);
+  });
 });
 
 describe("callTool", () => {
@@ -82,6 +102,44 @@ describe("callTool", () => {
     { name: "the files the CLI writes and a matching verify", out: "mcp-out", expected: { verify: { match: true, differences: [] }, files: generatedThroughCli("cli-out") } },
   ])("returns $name", async ({ out, expected }) => {
     expect(await generatedThroughMcp(out)).toEqual(expected);
+  });
+
+  it.each([
+    { name: "the language of the spec for generate_stubs", keys: "language: python\n", args: { out: "mcp-lang" }, head: ["mcp-lang/users_create_validator.py"], last: undefined },
+    {
+      name: "the request case file last for generate_tests with a platform argument",
+      keys: "",
+      args: { lang: "typescript", platform: "aws-lambda", out: "mcp-tests" },
+      head: ["mcp-tests/users.create.validator.test.ts", "mcp-tests/users.create.patterns.json"],
+      last: "mcp-tests/users.create.requests.json",
+    },
+    {
+      name: "the request case file last for generate_tests with the platform of the spec",
+      keys: "language: typescript\nplatform: azure-functions\n",
+      args: { out: "mcp-spec-tests" },
+      head: ["mcp-spec-tests/users.create.validator.test.ts", "mcp-spec-tests/users.create.patterns.json"],
+      last: "mcp-spec-tests/users.create.requests.json",
+    },
+  ])("returns $name", async ({ keys, args, head, last }) => {
+    const specDir = `mcp-keys-${args.out}`;
+    await client.callTool({ name: "register_endpoint", arguments: { spec: `${fixtureText("users.create")}${keys}`, spec_dir: specDir } });
+    const tool = last === undefined ? "generate_stubs" : "generate_tests";
+
+    const files = (await client.callTool({ name: tool, arguments: { endpoint: "users.create", spec_dir: specDir, ...args } })).structuredContent?.files as string[];
+
+    expect(files.slice(0, head.length)).toEqual(head);
+    expect(last === undefined || files.at(-1) === last).toBe(true);
+  });
+
+  it.each([
+    { name: "the request case file among the differences of verify with a platform argument", expected: ["mcp-verify/users.create.requests.json"] },
+  ])("returns $name", async ({ expected }) => {
+    const common = { endpoint: "users.create", lang: "typescript", platform: "aws-lambda", out: "mcp-verify", spec_dir: "mcp-verify-specs" };
+    await client.callTool({ name: "register_endpoint", arguments: { spec: fixtureText("users.create"), spec_dir: "mcp-verify-specs" } });
+
+    const result = await client.callTool({ name: "verify", arguments: common });
+
+    expect((result.structuredContent as { differences: string[] }).differences).toEqual(expect.arrayContaining(expected));
   });
 
   it.each([
@@ -97,5 +155,16 @@ describe("callTool", () => {
     const result = await client.callTool({ name: tool, arguments: args });
 
     expect({ isError: result.isError, errors: JSON.parse((result.content as Array<{ text: string }>)[0]?.text ?? "{}").errors }).toEqual(expected);
+  });
+
+  it.each([
+    { name: "argument as a tool error for an unknown platform", args: { endpoint: "users.create", lang: "typescript", platform: "gcp", out: "x" } },
+    { name: "argument as a tool error for a spec without a language and no lang", args: { endpoint: "users.create", out: "x", spec_dir: "mcp-no-language-specs" } },
+  ])("returns $name", async ({ args }) => {
+    await client.callTool({ name: "register_endpoint", arguments: { spec: fixtureText("users.create"), spec_dir: "mcp-no-language-specs" } });
+
+    const result = await client.callTool({ name: "generate_stubs", arguments: args });
+
+    expect({ isError: result.isError, errors: JSON.parse((result.content as Array<{ text: string }>)[0]?.text ?? "{}").errors }).toEqual({ isError: true, errors: [expect.objectContaining({ code: "argument" })] });
   });
 });

@@ -14,6 +14,7 @@ API の入出力仕様（YAML）から、仕様書・バリデーションコー
 
 * 単一の YAML 仕様から、仕様書、型定義、テストコードを一括で生成します。
 * TypeScript、Python、Java に対応しています。
+* AWS Lambda と Azure Functions のハンドラーも生成します。ハンドラーは HTTP リクエストをバリデーションコードに渡し、仕様のレスポンスを返します。
 * PICT（組合せテストツール）を利用して、全パターンを網羅するテストを自動生成します。
 * 生成されるテストは、データ型、フォーマット、パターンの境界値（2月29日や、対になっていないサロゲートなど）も、Input と Output のデータ型に入力します。
 * Claude Code や Codex から、MCP で利用できます。
@@ -78,6 +79,31 @@ apitool generate-stubs --endpoint users.create --lang typescript --out ./generat
 apitool generate-tests --endpoint users.create --lang typescript --out ./generated
 ```
 
+### 3. サーバーレスのハンドラーの生成
+
+2つの生成コマンドに、`--platform aws-lambda` または `--platform azure-functions` を追加します。
+
+```bash
+apitool generate-stubs --endpoint users.create --lang typescript --platform aws-lambda --out ./generated
+apitool generate-tests --endpoint users.create --lang typescript --platform aws-lambda --out ./generated
+```
+
+このとき、`generate-stubs` は `generated/users.create.aws-lambda.ts` も出力します。また、`generate-tests` は `generated/users.create.aws-lambda.test.ts` と `generated/users.create.requests.json` も出力します。レスポンスのボディを返すコールバックは、開発者が記述します。
+
+仕様ファイルにキー `language` と `platform` を記述すると、`--lang` と `--platform` を省略できます。
+
+```yaml
+endpoint: users.create
+method: POST
+path: /users
+combination: 2
+language: typescript
+platform: aws-lambda
+# input と output は手順 1 と同じ
+```
+
+ハンドラーがリクエストを処理する方法は、[ハンドラー](docs/spec-format.ja.md#ハンドラー)で説明しています。同じ節には、言語とプラットフォームごとに開発者が記述するコードの例もあります。
+
 ## MCP サーバーとしての利用
 
 Claude Code や Codex から直接ツールを利用できます。
@@ -93,11 +119,11 @@ claude mcp add apitool -- apitool mcp
 
 ## 生成物と対応ライブラリ
 
-| 言語 | バリデーション / 型定義 | テストフレームワーク | 
-| ----- | ----- | ----- | 
-| **TypeScript** | Zod 4.6+ | Vitest / fast-check | 
-| **Python** | Pydantic 2 | pytest / Hypothesis | 
-| **Java** (21+) | Jakarta Validation / Jackson 3 | JUnit 6 | 
+| 言語 | バリデーション / 型定義 | テストフレームワーク | AWS Lambda のハンドラー | Azure Functions のハンドラー |
+| ----- | ----- | ----- | ----- | ----- |
+| **TypeScript** | Zod 4.6+ | Vitest / fast-check | @types/aws-lambda 8.10.164 | @azure/functions 4.17.1 |
+| **Python** | Pydantic 2 | pytest / Hypothesis | Pydantic 2 | azure-functions 2.4.0 |
+| **Java** (21+) | Jakarta Validation / Jackson 3 | JUnit 6 | aws-lambda-java-core 1.4.1 | azure-functions-java-library 3.3.0 |
 
 ## 開発
 

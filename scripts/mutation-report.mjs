@@ -23,7 +23,7 @@ const RUNNERS = {
       JSON.stringify({
         testRunner: "vitest",
         plugins: ["@stryker-mutator/vitest-runner"],
-        mutate: ["*.validator.ts"],
+        mutate: ["*.validator.ts", "*.aws-lambda.ts", "*.azure-functions.ts"],
         reporters: ["json"],
         jsonReporter: { fileName: "reports/mutation.json" },
         tempDirName: ".stryker-tmp",
@@ -48,8 +48,8 @@ const RUNNERS = {
   python() {
     const dir = generated("python");
     const files = readdirSync(dir);
-    const modules = files.filter((name) => name.endsWith("_validator.py") && !name.startsWith("test_"));
-    const patterns = files.filter((name) => name.endsWith(".patterns.json"));
+    const modules = files.filter((name) => /_(validator|aws_lambda|azure_functions)\.py$/.test(name) && !name.startsWith("test_"));
+    const patterns = files.filter((name) => name.endsWith(".patterns.json") || name.endsWith(".requests.json"));
     const list = (names) => `[${names.map((name) => JSON.stringify(name)).join(", ")}]`;
     writeFileSync(
       `${dir}/pyproject.toml`,
@@ -63,7 +63,7 @@ timeout_constant = 20.0
 timeout_multiplier = 15.0
 `,
     );
-    const uv = ["run", "--no-project", "--with", "mutmut", "--with", "pydantic", "--with", "hypothesis", "--with", "pytest"];
+    const uv = ["run", "--no-project", "--with", "mutmut", "--with", "pydantic", "--with", "azure-functions", "--with", "hypothesis", "--with", "pytest"];
     run("uv", [...uv, "mutmut", "run"], { cwd: dir });
     const listing = execFileSync("uv", [...uv, "mutmut", "results", "--all", "true"], { cwd: dir, encoding: "utf8" });
     const results = { killed: "detected", "caught by type check": "detected", survived: "undetected", "no tests": "no coverage", timeout: "timeout" };
@@ -107,7 +107,7 @@ const percent = (part, whole) => (whole === 0 ? "-" : `${((part / whole) * 100).
 const lines = [
   "# Mutation test report",
   "",
-  "Each row is the result of one mutation tool on the validation code generated from the fixture specs, tested by the generated tests.",
+  "Each row is the result of one mutation tool on the validation code and the handlers generated from the fixture specs, tested by the generated tests.",
   "The score is the share of all mutations that a test detected.",
   "The score of covered code leaves out the mutations in code that no test runs, such as a helper that only an Output data type calls.",
   "",

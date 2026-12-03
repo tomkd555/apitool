@@ -6,6 +6,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { useStrings } from '@/i18n'
+import { LANG_LABELS } from '@/lib/lang-labels'
 import type { Message } from '@/lib/message'
 import { LANGS, type Lang } from '../../../../shared/api'
 import { toYaml } from '../../../../shared/spec/toYaml'
@@ -18,8 +19,6 @@ const WIDTH =
 const FOOTER = 'flex-row justify-end'
 
 const PRODUCTS = ['documents', 'validators', 'tests'] as const
-
-const LANG_LABELS: Record<Lang, string> = { typescript: 'TypeScript', python: 'Python', java: 'Java' }
 
 /** `empty-choice` opens the form after Generate with nothing chosen, `generated` opens the result of a run; both are for the review's captures. */
 export type Preset = 'empty-choice' | 'generated'
@@ -74,6 +73,8 @@ export function GenerateDialog({
     if (open && !wasOpen.current) {
       setFiles(null)
       setTried(false)
+      const language = specStore.get().draft.language
+      if (language !== undefined) setChoice((now) => (now.langs.length === 0 ? { ...now, langs: [language] } : now))
     }
     wasOpen.current = open
   }, [open])

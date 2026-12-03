@@ -25,6 +25,16 @@
       <version>3.3.0</version>
     </dependency>
     <dependency>
+      <groupId>com.amazonaws</groupId>
+      <artifactId>aws-lambda-java-core</artifactId>
+      <version>1.4.1</version>
+    </dependency>
+    <dependency>
+      <groupId>com.microsoft.azure.functions</groupId>
+      <artifactId>azure-functions-java-library</artifactId>
+      <version>3.3.0</version>
+    </dependency>
+    <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
       <version>6.1.3</version>
@@ -60,9 +70,13 @@
         <configuration>
           <targetClasses>
             <param>apitool.generated.*Validator*</param>
+            <param>apitool.generated.*AwsLambda*</param>
+            <param>apitool.generated.*AzureFunctions*</param>
           </targetClasses>
           <targetTests>
             <param>apitool.generated.*ValidatorTest</param>
+            <param>apitool.generated.*AwsLambdaTest</param>
+            <param>apitool.generated.*AzureFunctionsTest</param>
           </targetTests>
           <outputFormats>
             <param>XML</param>

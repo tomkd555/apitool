@@ -385,6 +385,29 @@ test.describe('generate', () => {
     expect(readFileSync(join(outputDir, 'docs', 'openapi.yaml'), 'utf-8')).toContain('operationId: users.signup')
   })
 
+  test('writes the handler of the chosen platform in the chosen language of the basic category', async () => {
+    await openFixture()
+    await endpointField().fill('users.signup')
+    await page.getByRole('combobox', { name: '言語', exact: true }).click()
+    await page.getByRole('option', { name: 'TypeScript', exact: true }).click()
+    await page.getByRole('combobox', { name: 'プラットフォーム', exact: true }).click()
+    await page.getByRole('option', { name: 'AWS Lambda', exact: true }).click()
+    await expect(yamlPane()).toContainText('language: typescript')
+    await expect(yamlPane()).toContainText('platform: aws-lambda')
+
+    await commandArea().locator('[data-command="app-01"]').click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByRole('checkbox', { name: 'TypeScript' })).toBeChecked()
+    await answerOpenDialog(outputDir)
+    await dialog.getByRole('button', { name: '参照...' }).click()
+    await dialog.getByRole('button', { name: 'コード生成', exact: true }).click()
+
+    await expect(dialog.getByText('生成が完了しました')).toBeVisible()
+    const handler = 'typescript/users.signup.aws-lambda.ts'
+    await expect(dialog.locator('li', { hasText: handler })).toBeVisible()
+    expect(existsSync(join(outputDir, handler)), handler).toBe(true)
+  })
+
   test('writes the logical name of an item into the generated documents', async () => {
     await openFixture()
     await category('インプット').click()

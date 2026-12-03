@@ -3,6 +3,7 @@ import { translatePattern } from "../core/regex.js";
 import { className, type Json, type Rule, type Schema, type Spec } from "../core/schema.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
+import { handlerFiles, handlerTestFiles } from "./java-handler.js";
 
 const PACKAGE = "apitool.generated";
 const PACKAGE_PATH = "apitool/generated";
@@ -255,7 +256,7 @@ class Types {
     properties: Array<{ name: string; schema: Schema }>,
     required: string[],
     read: boolean,
-    options: { name?: string; doc?: string; classAnnotations?: string[] } = {},
+    options: { name?: string; doc?: string; classAnnotations?: string[]; wrapped?: boolean } = {},
   ): string {
     const components: string[] = [];
     const reads: string[] = [];
@@ -270,7 +271,12 @@ class Types {
       const typed = this.typed(property.schema, [...path, property.name], read);
       const typeName = typed.type;
       const name = names.take(lowerCamel(property.name));
-      const end = index === properties.length - 1 ? ") {}" : ",";
+      const end = index === properties.length - 1 ? (options.wrapped ? ") {" : ") {}") : ",";
+      if (!read) {
+        // Jackson names an output component after the spec; a wrapped value is written and read as the bare value.
+        this.imports.add(options.wrapped ? "com.fasterxml.jackson.annotation.JsonValue" : "com.fasterxml.jackson.annotation.JsonProperty");
+        components.push(options.wrapped ? "        @JsonValue" : `        @JsonProperty(${quote(property.name)})`);
+      }
       if (isRequired) {
         this.constraint("NotNull");
         components.push("        @NotNull");
@@ -289,6 +295,10 @@ class Types {
       lines.push(`    public record ${recordName}() {}`);
     } else {
       lines.push(`    public record ${recordName}(`, ...components);
+    }
+    if (options.wrapped) {
+      this.imports.add("com.fasterxml.jackson.annotation.JsonCreator");
+      lines.push("        @JsonCreator(mode = JsonCreator.Mode.DELEGATING)", `        public ${recordName} {}`, "    }");
     }
     this.records[recordSlot] = lines;
     if (read) {
@@ -667,12 +677,8 @@ function itemAccessors(spec: Spec): Map<string, string> {
 function rulesCheck(spec: Spec): string[] {
   const accessors = itemAccessors(spec);
   const lines = [
-    ...constraintAnnotation("Rules", "The input meets every rule between items.", [], "ElementType.TYPE", "must meet the rules between items"),
-    "",
-    "    /** Decides {@link Rules}. */",
-    "    public static final class RulesCheck implements ConstraintValidator<Rules, Input> {",
-    "        @Override",
-    "        public boolean isValid(Input input, ConstraintValidatorContext context) {",
+    "    /** Returns the id of the first rule that {@code input} breaks, the empty text when that rule has no response, or null when it breaks none. */",
+    "    private static String brokenRule(Input input) {",
   ];
   for (const rule of spec.rules) {
     const when = rule.when.map(({ item, value }) => {
@@ -683,11 +689,24 @@ function rulesCheck(spec: Spec): string[] {
       return `${accessor} != null && ${accessor} == ${schema.type === "integer" ? `${value}L` : double(value)}`;
     });
     const then = [...rule.require.map((name) => `${accessors.get(name)} != null`), ...rule.forbid.map((name) => `${accessors.get(name)} == null`)];
-    lines.push(`            if (${when.join(" && ")} && !(${then.join(" && ")})) {`);
-    lines.push("                return false;");
-    lines.push("            }");
+    lines.push(`        if (${when.join(" && ")} && !(${then.join(" && ")})) {`);
+    lines.push(`            return ${rule.response ? quote(rule.id) : '""'};`);
+    lines.push("        }");
   }
-  lines.push("            return true;", "        }", "    }");
+  lines.push(
+    "        return null;",
+    "    }",
+    "",
+    ...constraintAnnotation("Rules", "The input meets every rule between items.", [], "ElementType.TYPE", "must meet the rules between items"),
+    "",
+    "    /** Decides {@link Rules}. */",
+    "    public static final class RulesCheck implements ConstraintValidator<Rules, Input> {",
+    "        @Override",
+    "        public boolean isValid(Input input, ConstraintValidatorContext context) {",
+    "            return brokenRule(input) == null;",
+    "        }",
+    "    }",
+  );
   return lines;
 }
 
@@ -725,7 +744,7 @@ function declareTypes(spec: Spec, owner: string) {
     if (schema.type === "object") {
       types.record([name], schema.properties, schema.required, false, { name, doc });
     } else {
-      types.record([name], [{ name: "value", schema }], ["value"], false, { name, doc });
+      types.record([name], [{ name: "value", schema }], ["value"], false, { name, doc, wrapped: true });
     }
   };
   output("accepted", "Accepted", `The response body of status ${spec.output.accepted.status} for an accepted input.`, spec.output.accepted.schema);
@@ -749,6 +768,7 @@ function readersOf(spec: Spec): { bool: boolean; integer: boolean } {
 function validatorFile(spec: Spec): GeneratedFile {
   const owner = `${className(spec.endpoint)}Validator`;
   const hasRules = spec.rules.length > 0;
+  const hasRuleResponses = spec.rules.some((rule) => rule.response);
   const { types, inputRecords, inputUses, outputRecords } = declareTypes(spec, owner);
 
   const uses = types.uses;
@@ -763,6 +783,10 @@ function validatorFile(spec: Spec): GeneratedFile {
   for (const name of ["jakarta.validation.Validation", "jakarta.validation.Validator", "tools.jackson.databind.JsonNode"]) imports.add(name);
   imports.add("jakarta.validation.MessageInterpolator");
   imports.add("java.util.Locale");
+  if (hasRuleResponses) {
+    imports.add("jakarta.validation.ConstraintViolation");
+    imports.add("java.util.Set");
+  }
   if (customConstraint) {
     for (const name of ["Constraint", "ConstraintValidator", "ConstraintValidatorContext", "Payload"]) imports.add(`jakarta.validation.${name}`);
     for (const name of ["Documented", "ElementType", "Retention", "RetentionPolicy", "Target"]) imports.add(`java.lang.annotation.${name}`);
@@ -797,13 +821,35 @@ function validatorFile(spec: Spec): GeneratedFile {
   w.line("     * @param input each location with its items, as JSON");
   w.line("     */");
   w.line("    public static boolean validate(JsonNode input) {");
+  w.line("        return check(input).input() != null;");
+  w.line("    }");
+  w.line();
+  w.line("    /** The verdict of {@link #check}: the typed input when accepted, else the id of the broken rule when there is one. */");
+  w.line("    record Checked(Input input, String brokenRule) {}");
+  w.line();
+  w.line("    /**");
+  w.line("     * Decides {@code input}. A rejected input whose items all meet their schemas and that breaks a rule");
+  w.line("     * gives the id of the first broken rule; every other rejected input gives neither.");
+  w.line("     */");
+  w.line("    static Checked check(JsonNode input) {");
   w.line("        Input value;");
   w.line("        try {");
   w.line("            value = readInput(input);");
   w.line("        } catch (Mismatch mismatch) {");
-  w.line("            return false;");
+  w.line("            return new Checked(null, null);");
   w.line("        }");
-  w.line("        return VALIDATOR.validate(value).isEmpty();");
+  if (hasRuleResponses) {
+    w.line("        Set<ConstraintViolation<Input>> violations = VALIDATOR.validate(value);");
+    w.line("        if (violations.isEmpty()) {");
+    w.line("            return new Checked(value, null);");
+    w.line("        }");
+    w.line("        if (violations.stream().allMatch(violation -> violation.getConstraintDescriptor().getAnnotation() instanceof Rules)) {");
+    w.line("            return new Checked(null, brokenRule(value));");
+    w.line("        }");
+    w.line("        return new Checked(null, null);");
+  } else {
+    w.line("        return new Checked(VALIDATOR.validate(value).isEmpty() ? value : null, null);");
+  }
   w.line("    }");
   const section = (lines: string[]): void => {
     w.line();
@@ -1434,4 +1480,18 @@ function testFile(spec: Spec): GeneratedFile {
 export const javaEmitter: Emitter = {
   stubs: (spec) => [validatorFile(spec)],
   tests: (spec, patterns) => [testFile(spec), { path: `test/resources/${PACKAGE_PATH}/${spec.endpoint}.patterns.json`, content: patterns }],
+  handler: handlerFiles,
+  handlerTests: handlerTestFiles,
 };
+
+/** What the handlers of `java-handler.ts` share with the validator file. */
+export { header, lowerCamel, Names, PACKAGE, PACKAGE_PATH, quote, upperCamel };
+
+/** The record of each rule that has a response, in the order of the rules. */
+export function ruleRecords(spec: Spec): Array<{ id: string; record: string }> {
+  const { outputs } = declareTypes(spec, `${className(spec.endpoint)}Validator`);
+  return spec.rules.flatMap((rule) => {
+    const output = outputs.get(`rule:${rule.id}`);
+    return output ? [{ id: rule.id, record: output.name }] : [];
+  });
+}

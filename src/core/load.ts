@@ -2,18 +2,23 @@ import { type Document, isAlias, isMap, isScalar, isSeq, LineCounter, parseDocum
 import { decCmp, decIsMultiple, decOf, decParse, decSignificantDigits, MAX_SAFE } from "./decimal.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, isWellFormed } from "./judge.js";
+import { handlerProblems } from "./requests.js";
 import { compilePattern, parsePattern, PatternSyntaxError } from "./regex.js";
 import {
   type ArraySchema,
   ENDPOINT_ID,
   FORMATS,
   type Item,
+  type Lang,
+  LANGS,
   type Location,
   LOCATIONS,
   METHODS,
   type NumericSchema,
   type ObjectSchema,
   type OutputDef,
+  type Platform,
+  PLATFORMS,
   type Rule,
   type Scalar,
   type Schema,
@@ -571,7 +576,7 @@ class Loader {
     const rootValue: unknown = this.doc.toJS({ mapAsMap: true });
     this.surrogates(rootValue, []);
     if (this.errors.length > 0) return undefined;
-    const root = this.map(rootValue, [], ["endpoint", "method", "path", "combination", "input", "rules", "output"]);
+    const root = this.map(rootValue, [], ["endpoint", "method", "path", "combination", "language", "platform", "input", "rules", "output"]);
     if (!root) return undefined;
 
     const endpoint = lookup(root, "endpoint");
@@ -593,6 +598,14 @@ class Loader {
     const combination = rawCombination === undefined ? 2 : rawCombination;
     if (combination !== 2 && combination !== 3) {
       this.error(["combination"], 'Write 2 or 3 for "combination".');
+    }
+    const language = lookup(root, "language");
+    if (language !== undefined && !LANGS.includes(language as never)) {
+      this.error(["language"], `Write one of ${LANGS.slice(0, -1).join(", ")} and ${LANGS.at(-1)} for "language".`);
+    }
+    const platform = lookup(root, "platform");
+    if (platform !== undefined && !PLATFORMS.includes(platform as never)) {
+      this.error(["platform"], `Write one of ${PLATFORMS.slice(0, -1).join(", ")} and ${PLATFORMS.at(-1)} for "platform".`);
     }
 
     const { locations, items } = this.items(root, typeof path === "string" ? path : undefined);
@@ -618,7 +631,7 @@ class Loader {
     }
 
     if (this.errors.length > 0 || !accepted || !rejected) return undefined;
-    return {
+    const spec: Spec = {
       endpoint: endpoint as string,
       method: method as string,
       path: path as string,
@@ -628,6 +641,13 @@ class Loader {
       rules,
       output: { accepted, rejected },
     };
+    if (language !== undefined) spec.language = language as Lang;
+    if (platform !== undefined) {
+      spec.platform = platform as Platform;
+      for (const problem of handlerProblems(spec, platform as Platform)) this.error(problem.location?.split(".") ?? [], problem.message);
+      if (this.errors.length > 0) return undefined;
+    }
+    return spec;
   }
 }
 
