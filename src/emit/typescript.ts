@@ -1,6 +1,6 @@
 import { decOf } from "../core/decimal.js";
 import { translatePattern } from "../core/regex.js";
-import type { Rule, Schema, Spec } from "../core/schema.js";
+import { responsesOf, type Rule, type Schema, type Spec } from "../core/schema.js";
 import { outputRows } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
@@ -46,12 +46,7 @@ function usesMantissa(schema: Schema): boolean {
 }
 
 function allSchemas(spec: Spec): Schema[] {
-  return [
-    ...spec.items.map((item) => item.schema),
-    spec.output.accepted.schema,
-    spec.output.rejected.schema,
-    ...spec.rules.flatMap((rule) => (rule.response ? [rule.response.schema] : [])),
-  ];
+  return [...spec.items.map((item) => item.schema), ...responsesOf(spec).flatMap(({ def }) => (def.schema ? [def.schema] : []))];
 }
 
 /**
@@ -283,24 +278,41 @@ function validatorFile(spec: Spec): GeneratedFile {
     w.line(`export type ${typeName} = z.infer<typeof ${name}>;`);
     w.line();
   };
-  output("acceptedSchema", "Accepted", `The response body of status ${spec.output.accepted.status} for an accepted input.`, spec.output.accepted.schema);
-  output("rejectedSchema", "Rejected", `The response body of status ${spec.output.rejected.status} for a rejected input.`, spec.output.rejected.schema);
+  const { accepted, rejected } = spec.output;
+  if (accepted.schema) output("acceptedSchema", "Accepted", `The response body of status ${accepted.status} for an accepted input.`, accepted.schema);
+  if (rejected.schema) output("rejectedSchema", "Rejected", `The response body of status ${rejected.status} for a rejected input.`, rejected.schema);
 
-  const withResponse = spec.rules.filter((rule) => rule.response);
-  if (withResponse.length > 0) {
-    w.line("/** The response bodies of rules that answer a violation with their own response, keyed by rule id. */");
-    w.line("export const ruleResponseSchemas = {");
-    for (const rule of withResponse) {
-      const lines = zodLines((rule.response as NonNullable<Rule["response"]>).schema, "  ");
+  /** A table of output types, with one entry for each response of `entries` that has a body. */
+  const table = (name: string, typeName: string, index: string, comment: string, entries: Array<[string, Schema | undefined]>): void => {
+    const withBody = entries.filter((entry): entry is [string, Schema] => entry[1] !== undefined);
+    if (withBody.length === 0) return;
+    w.line(`/** ${comment} */`);
+    w.line(`export const ${name} = {`);
+    for (const [id, schema] of withBody) {
+      const lines = zodLines(schema, "  ");
       lines.push(`${lines.pop() as string},`);
-      w.line(`  ${key(rule.id)}: ${lines[0] as string}`);
+      w.line(`  ${key(id)}: ${lines[0] as string}`);
       for (const line of lines.slice(1)) w.line(line);
     }
     w.line("};");
     w.line();
-    w.line("export type RuleResponses = { [Id in keyof typeof ruleResponseSchemas]: z.infer<(typeof ruleResponseSchemas)[Id]> };");
+    w.line(`export type ${typeName} = { [${index} in keyof typeof ${name}]: z.infer<(typeof ${name})[${index}]> };`);
     w.line();
-  }
+  };
+  table(
+    "ruleResponseSchemas",
+    "RuleResponses",
+    "Id",
+    "The response bodies of rules that answer a violation with their own response, keyed by rule id.",
+    spec.rules.flatMap((rule): Array<[string, Schema | undefined]> => (rule.response ? [[rule.id, rule.response.schema]] : [])),
+  );
+  table(
+    "otherResponseSchemas",
+    "OtherResponses",
+    "Name",
+    "The response bodies of the responses beside `accepted` and `rejected`, keyed by response name.",
+    spec.output.others.map((other): [string, Schema | undefined] => [other.name, other.schema]),
+  );
 
   w.line("/** Returns whether `input` meets every constraint and rule of the spec. */");
   w.line("export function validate(input: unknown): boolean {");
@@ -421,13 +433,16 @@ function testFile(spec: Spec): GeneratedFile {
   w.line('import { describe, expect, it } from "vitest";');
   const outputs = outputRows(spec);
   const outputSchemas = new Map<string, string>();
+  const others = spec.output.others.map((other) => other.name);
   for (const { target } of outputs) {
     const id = target.startsWith("rule:") ? target.slice("rule:".length) : undefined;
-    outputSchemas.set(target, id === undefined ? `${target}Schema` : `ruleResponseSchemas[${quote(id)}]`);
+    if (others.includes(target)) outputSchemas.set(target, `otherResponseSchemas[${quote(target)}]`);
+    else outputSchemas.set(target, id === undefined ? `${target}Schema` : `ruleResponseSchemas[${quote(id)}]`);
   }
   const imported = [
     ...(outputSchemas.has("accepted") ? ["acceptedSchema"] : []),
     ...(hasRules ? ["inputSchema"] : []),
+    ...([...outputSchemas.keys()].some((target) => others.includes(target)) ? ["otherResponseSchemas"] : []),
     ...(outputSchemas.has("rejected") ? ["rejectedSchema"] : []),
     ...([...outputSchemas.keys()].some((target) => target.startsWith("rule:")) ? ["ruleResponseSchemas"] : []),
     "validate",

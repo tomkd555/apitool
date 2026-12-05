@@ -362,3 +362,22 @@ describe("outputRows", () => {
     expect(matrix.outputRows(spec).find((output) => output.row === row)).toMatchObject(expected);
   });
 });
+
+describe("outputRows of the other responses", () => {
+  const spec = parseSpec(`endpoint: sample.others
+method: GET
+path: /others
+output:
+  accepted: { status: 200, schema: { type: boolean } }
+  rejected: { status: 400, schema: { type: boolean } }
+  not_found: { status: 404, schema: { type: object, required: [code], properties: { code: { type: string, enum: [abc] } } } }
+`);
+  const rows = () => matrix.outputRows(spec).filter((output) => output.target === "not_found");
+
+  it.each([
+    { name: "the base value of another response", row: "base", expected: { value: { code: "abc" }, expected: "accept" } },
+    { name: "the value without a required property of another response", row: "missing:not_found.code", expected: { value: {}, expected: "reject", reason: "required:not_found.code" } },
+  ])("returns $name", ({ row, expected }) => {
+    expect(rows().find((output) => output.row === row)).toMatchObject(expected);
+  });
+});

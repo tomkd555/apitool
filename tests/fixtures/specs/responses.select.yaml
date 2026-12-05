@@ -1,0 +1,61 @@
+endpoint: responses.select
+method: POST
+path: /records/{id}
+input:
+  path:
+    id:
+      required: true
+      schema: { type: integer, minimum: 1 }
+  query:
+    mode:
+      required: false
+      schema: { type: string, enum: [full, short] }
+    since:
+      required: false
+      schema: { type: string, format: date }
+    limit:
+      required: false
+      schema: { type: integer, minimum: 1 }
+  body:
+    note:
+      required: true
+      schema: { type: string, minLength: 1 }
+rules:
+  - id: since-for-full
+    when: { mode: full }
+    require: [since]
+    response:
+      status: 422
+      schema:
+        type: object
+        required: [message]
+        properties:
+          message: { type: string }
+output:
+  accepted:
+    status: 200
+    schema:
+      type: object
+      required: [id]
+      properties:
+        id: { type: integer }
+        name: { type: string, nullable: true }
+  rejected:
+    status: 400
+    schema:
+      type: object
+      required: [errors]
+      properties:
+        errors:
+          type: array
+          items: { type: string }
+  not_found:
+    status: 404
+    schema:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string, enum: [missing, removed] }
+  conflict:
+    status: 409
+    schema: { type: string, minLength: 1 }

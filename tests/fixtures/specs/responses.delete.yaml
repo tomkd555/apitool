@@ -1,0 +1,31 @@
+endpoint: responses.delete
+method: DELETE
+path: /records/{id}
+input:
+  path:
+    id:
+      required: true
+      schema: { type: integer, minimum: 1 }
+  query:
+    force:
+      required: false
+      schema: { type: boolean }
+    tag:
+      required: false
+      schema: { type: string, minLength: 1 }
+output:
+  accepted:
+    status: 204
+  rejected:
+    status: 400
+    schema:
+      type: object
+      required: [errors]
+      properties:
+        errors:
+          type: array
+          items: { type: string }
+  not_found:
+    status: 404
+    headers:
+      X-Trace: { required: false, schema: { type: string } }

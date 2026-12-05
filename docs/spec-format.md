@@ -87,7 +87,7 @@ output:
 | `platform` | no | `aws-lambda` or `azure-functions`: the platform of the generated handler |
 | `input` | no | The input items, grouped by location |
 | `rules` | no | The conditions between input items |
-| `output` | yes | The accepted and the rejected response |
+| `output` | yes | The responses of the endpoint |
 
 ### `endpoint`
 
@@ -496,7 +496,7 @@ rules:
 | `when` | yes | A mapping from an item name to a value, with at least one entry |
 | `require` | one of the two | A list of optional items that must be specified |
 | `forbid` | one of the two | A list of optional items that must be left out |
-| `response` | no | The response for an input that breaks this rule, with `status` and `schema` as under [`output`](#output). The default is `output.rejected`. |
+| `response` | no | The response for an input that breaks this rule, with the keys of a response under [`output`](#output). Its `status` is an integer. The default is `output.rejected`. |
 
 - A rule applies to an input in which every item of `when` is specified and equals the value written for it. When one of them is left out or has another value, the input meets the rule.
 - An item in `when` has the type `string`, `integer`, `number` or `boolean`, and its value is valid under the item's schema.
@@ -509,19 +509,52 @@ The rules must leave an acceptable input for every row of the pattern table. Reg
 
 ## `output`
 
-`output` holds the two responses of the endpoint, and both are required.
+`output` holds the responses of the endpoint. `accepted` and `rejected` are required. Every other key adds one more response under the name of the key.
 
 | Key | Value |
 | --- | --- |
 | `accepted` | The response for an accepted input |
 | `rejected` | The response for a rejected input |
+| A name of your own | A response that your code selects for an accepted input, such as a 404 for a record that the server lacks |
 
-Each response has two required keys:
+A name of your own starts with a lower-case letter, and lower-case letters, digits and `_` follow it. The generated code gives each response a type with the name of the response, so the names of one spec differ apart from `_`: `not_found` beside `notfound` is an error.
 
-| Key | Value |
-| --- | --- |
-| `status` | The HTTP status code, an integer from 100 to 599 |
-| `schema` | The [schema](#schemas) of the response body |
+A response has these keys:
+
+| Key | Required | Value |
+| --- | --- | --- |
+| `status` | yes | The HTTP status code, an integer from 100 to 599. One response under a name of your own may have the word `default` here, and your code then gives the status code. |
+| `schema` | no | The [schema](#schemas) of the response body. A response without `schema` has no body. |
+| `headers` | no | The headers of the response. Each header name maps to `required`, which is `true` or `false`, and to a `schema` of the type `string`, `integer`, `number` or `boolean`. |
+| `contentType` | no | The content type of the body: `application/json`, which is the default, or a type that ends in `+json`, such as `application/problem+json`. A response with `contentType` has a `schema`. |
+
+```yaml
+output:
+  accepted:
+    status: 201
+    headers:
+      Location: { required: true, schema: { type: string } }
+    schema:
+      type: object
+      required: [id]
+      properties: { id: { type: string, format: uuid } }
+  rejected:
+    status: 400
+    contentType: application/problem+json
+    schema: { type: object }
+  not_found:
+    status: 404
+    schema: { type: object }
+  gone:
+    status: 410
+```
+
+These rules apply to the responses of one spec:
+
+- The `status` of a response under a name of your own differs from every other `status` in `output`. `accepted` and `rejected` may share one status.
+- A status range such as `4XX` is an error.
+- A header name holds the characters of an HTTP header name, and the header names of one response differ without regard to case.
+- `content-type` as a header name is an error. The handler writes that header from `contentType`.
 
 The schemas become the response sections of the OpenAPI and Markdown documents and the output types in the generated code. The generated tests give each output type a valid value and values that violate its constraints. The tool generates this test for each output type that has at least one valid value. Each generated test pattern records the `status` of the response it expects.
 
@@ -600,7 +633,7 @@ The AWS Lambda handler reads the fields that the events of an API Gateway REST A
 
 ### The response
 
-The status and the callback that supplies the body follow from the validator result:
+The status and the callback that answers follow from the validator result:
 
 | Result | Status | Callback |
 | --- | --- | --- |
@@ -608,7 +641,30 @@ The status and the callback that supplies the body follow from the validator res
 | Every item meets its schema, and the first rule that the input breaks, in the order of `rules`, has a `response` | That `response`'s `status` | The callback of that rule |
 | Any other rejected input, such as one whose first broken rule has no `response` | `output.rejected.status` | `rejected` |
 
-Every callback also receives the request object and the context of the platform, after its own arguments. The response has that status, the header `content-type: application/json` and a body with the callback's return value written as JSON. In Python and Java, a property whose value is `None` or `null` is left out of the JSON. A required property with `nullable: true` or the type `any` is the exception, and the handler writes it as `null`.
+Every callback also receives the request object and the context of the platform, after its own arguments. What a callback returns depends on the responses of the spec: a body or a reply.
+
+**A body.** The callbacks return the body of their response when all of these conditions hold:
+
+- `output` has `accepted` and `rejected` alone.
+- Every response of the spec has a `schema`, the `response` of a rule included.
+- The spec has no response with `headers`.
+
+The response then has the status of the table, the header `content-type` with the `contentType` of the response, and a body with the return value written as JSON.
+
+**A reply.** In every other spec, the callbacks return a reply. A reply holds these parts of its response:
+
+- the body, for a response with a `schema`
+- the header values under the header names of the spec, for a response with `headers`
+- the status code, for the response with the status `default`
+
+The reply of `accepted` also names its response: `accepted`, `rejected` or a response under a name of your own. `rejected` and the callback of a rule answer with their own response. The handler writes a reply by these rules:
+
+- A response with a `schema` has the body as JSON and the header `content-type` with its `contentType`. A response without a `schema` has no body, and the handler leaves `content-type` out. For such a response, the AWS Lambda handler returns `""` as `body`, and the Azure Functions handler returns a response without a body. In Python, the `azure-functions` library then adds the header `content-type: text/plain; charset=utf-8` to it.
+- A header value of the type string is written as it is. A value of another type is written as JSON text, such as `5` or `true`.
+- A header may be missing from the reply, or the reply may hold `null` for it. When its `required` is `false`, the handler leaves the header out of the response. When its `required` is `true`, the handler raises an error.
+- For the response with the status `default`, the handler raises an error for a status code outside the integers from 100 to 599.
+
+In Python and Java, a property of a body whose value is `None` or `null` is left out of the JSON. A required property with `nullable: true` or the type `any` is the exception, and the handler writes it as `null`.
 
 The handler doesn't check authentication. An exception thrown in a callback propagates to the platform. You write the deployment files, such as an AWS SAM template or `host.json`.
 
@@ -677,6 +733,31 @@ app.http("usersCreate", {
 
 For a spec with a rule response, `orders.update` for example, add `rules: { "address-for-real-run": () => ({ message: "..." }) }` to the callbacks.
 
+When the callbacks return a reply, both modules also export the reply types:
+
+| Type | Content |
+| --- | --- |
+| `Replies` | The reply of each response of `output`, by response name |
+| `Reply` | What `accepted` returns: one member of `Replies` with `response`, the name of that response |
+| `RuleReplies` | The reply of each rule with a `response`, by rule id |
+
+`rejected` returns `Replies["rejected"]`, and the callback of a rule returns its member of `RuleReplies`. A reply has `body`, `headers` and `status` where its response has them. The body of a response under a name of your own has the type `OtherResponses["<name>"]` of the validation code. This example is for a spec with the response `not_found` and the header `Location` on `accepted`:
+
+```ts
+import * as jobsStart from "./jobs.start.aws-lambda.js";
+
+export const handler = jobsStart.handler({
+  accepted: async (input) => {
+    const job = await find(input.path.id);
+    if (job === undefined) {
+      return { response: "not_found", body: { code: "missing" } };
+    }
+    return { response: "accepted", body: { id: job.id }, headers: { Location: `/jobs/${job.id}` } };
+  },
+  rejected: () => ({ body: { errors: [] } }),
+});
+```
+
 ### Python
 
 The callbacks are keyword arguments: `accepted(input, request, context)`, `rejected(request, context)` and, when a rule has a `response`, `rules={"<id>": callback(request, context)}`. `input` is the `Input` model of `<snake>_validator`. A callback returns a model of the validator module or any JSON value. The handler writes it with `pydantic_core.to_json(value, exclude_none=True)`. By default, `to_json` writes a model with its aliases, which are the property names of the spec.
@@ -711,6 +792,31 @@ import users_create_azure_functions
 
 app = func.FunctionApp()
 app.register_functions(users_create_azure_functions.blueprint(accepted=on_accepted, rejected=on_rejected))
+```
+
+When the callbacks return a reply, both modules also declare the reply classes, which are dataclasses with `frozen=True`:
+
+- Each response of `output` has one class: `AcceptedReply`, `RejectedReply`, and `<Name>Reply` for a response under a name of your own, such as `NotFoundReply` for `not_found`.
+- Each rule with a `response` has a class named after the rule, such as `AddressForRealRunReply`.
+
+A reply class has these fields where its response has them, in this order: `status`, `body` and `headers`, a `dict` of the header values by header name. `headers` has the default `None` when every header of the response is optional. `accepted` returns an instance of the class of its response, `rejected` returns a `RejectedReply`, and the callback of a rule returns the class of its rule. The handler raises a `ValueError` for a required header that the reply lacks and for a status code outside the integers from 100 to 599. This example is for a spec with the response `not_found` and the header `Location` on `accepted`:
+
+```python
+import jobs_start_aws_lambda
+
+
+def on_accepted(input, request, context):
+    job_id = find(input)
+    if job_id is None:
+        return jobs_start_aws_lambda.NotFoundReply(body={"code": "missing"})
+    return jobs_start_aws_lambda.AcceptedReply(body={"id": job_id}, headers={"Location": f"/jobs/{job_id}"})
+
+
+def on_rejected(request, context):
+    return jobs_start_aws_lambda.RejectedReply(body={"errors": []})
+
+
+handler = jobs_start_aws_lambda.handler(accepted=on_accepted, rejected=on_rejected)
 ```
 
 ### Java
@@ -763,6 +869,24 @@ public class Function {
 
 `responses` is your implementation of `OrdersUpdateAzureFunctions.Responses`.
 
+When the callbacks return a reply, the handler class of each platform also declares the reply records:
+
+- `Reply` is a sealed interface with one record for each response of `output`: `AcceptedReply`, `RejectedReply`, and `<Name>Reply` for a response under a name of your own, such as `NotFoundReply` for `not_found`.
+- Each rule with a `response` has a record named after the rule, such as `AddressForRealRunReply`.
+
+A reply record has these components where its response has them, in this order: `int status`, `body` with the output record of the validator class, and `Map<String, Object> headers`. `accepted` returns a `Reply`, `rejected` returns a `RejectedReply`, and the method of a rule returns the record of its rule. The output record of a response under a name of your own is `<Class>Validator.<Name>Response`. The handler raises an `IllegalArgumentException` for a required header that the reply lacks and for a status code outside 100 to 599. This example is for a spec with the response `not_found` and the header `Location` on `accepted`:
+
+```java
+@Override
+protected Reply accepted(JobsStartValidator.Input input, JsonNode event, Context context) {
+    Optional<String> id = find(input);
+    if (id.isEmpty()) {
+        return new NotFoundReply(new JobsStartValidator.NotFoundResponse("missing"));
+    }
+    return new AcceptedReply(new JobsStartValidator.Accepted(id.get()), Map.of("Location", "/jobs/" + id.get()));
+}
+```
+
 ### Libraries
 
 A project that uses a handler needs the library of its platform, besides the libraries of the validation code. The generated handlers and their tests are checked with these versions:
@@ -792,8 +916,10 @@ A project that uses a handler needs the library of its platform, besides the lib
 }
 ```
 
-- `responses` holds one sample body for each response of the spec: `accepted`, `rejected`, and `rule:<id>` for each rule with a `response`.
-- In each case, `request` holds the text of the path, query and header items by name, and `body` holds the body text or `null` for no body. `base64: true` marks a case whose body is sent as Base64 text. `status` and `response` are the answer the handler must give, and `input`, present on accepted cases, is the validator input the request must produce.
+- `responses` holds one sample body for each response of the spec that has a body: `accepted`, `rejected`, `rule:<id>` for each rule with a `response`, and each response under a name of your own by that name.
+- `headers`, present for a spec with response headers, holds one sample value for each header of each response, under the same names as `responses`.
+- In each case, `request` holds the text of the path, query and header items by name, and `body` holds the body text or `null` for no body. `base64: true` marks a case whose body is sent as Base64 text. `status` is the status that the handler must give, and `response` names the callback that must answer. `input`, present on accepted cases, is the validator input the request must produce.
+- `select`, present where the callbacks return a reply, names the response of `output` that `accepted` returns in the case.
 - The cases start with the test patterns that can be sent as an HTTP request. The cases built for the handler follow in this order:
   - the first case rejected for header items alone, with the header name in upper case and in lower case
   - the text `abc` and the JSON string `"1"` for the first item outside the body whose type is other than `string`
@@ -805,6 +931,7 @@ A project that uses a handler needs the library of its platform, besides the lib
   - a request that breaks a rule with a `response` and lacks a required item; it must take the `rejected` response
   - the case rejected for header items, with the header under a name that the spec doesn't declare; the case takes the response of the same request without that header
   - for each schema keyword other than `type` and `required`, a request that breaks a rule with a `response` while another item breaks that keyword; it must take the `rejected` response
+  - where the callbacks return a reply, the first accepted case once more for `rejected` and for each response under a name of your own, with that response under `select`; the case of the response with the status `default` has the first status from 500 on that no response of `output` has
 
 apitool doesn't add a case whose request an earlier case already holds.
 
@@ -812,8 +939,9 @@ apitool builds the cases from the header names to the body in Base64, and the ca
 
 For each case, the handler tests check these points:
 
-- the status and the `content-type` header
-- the body, which must equal the sample that the callback returned. In Python, the callbacks return the sample as a JSON value and, for a response whose schema is an object, also as a model of the validator module.
+- the status
+- the response headers: `content-type` for a response with a body, and each sample header value as text
+- the body, which must equal the sample that the callback returned. A response without a body must have none. In Python, the callbacks return the sample as a JSON value and, for a response whose schema is an object, also as a model of the validator module.
 - the callback: only the callback of the expected response is called, `accepted` receives the typed input, and the request object and the context are passed on
 
 The AWS Lambda tests send each case in payload versions 1.0 and 2.0. The Java Azure Functions tests send each case twice: with the header names as written, and with lower-case header names and `null` for an empty map and for a missing body. The Azure Functions tests check the route of the function, and in TypeScript and Python its method. The Python Azure Functions tests also check the function name `<snake>` and the `http_auth_level` of the `FunctionApp`. The function that `options` or `blueprint` registers answers the first case in the TypeScript tests and every case in the Python tests.
@@ -840,6 +968,11 @@ The Python tests send these requests as well:
 - AWS Lambda: an accepted case with a header, plus a second header whose name differs in case alone; the handler reads the first of the two
 
 A request case file without an accepted case gives tests without these requests.
+
+Where the callbacks return a reply, the tests also change the reply of a case:
+
+- For each header of each response, the reply of that response leaves the header out. A required header must raise an error, and an optional header must give a response without it.
+- For the response with the status `default`, the statuses 100 and 599 must be written as the reply gives them, and the statuses 99 and 600 must raise an error. The TypeScript and Python tests also give 200.5, which must raise an error.
 
 ### OpenAPI output
 
@@ -873,6 +1006,11 @@ The document is OpenAPI 3.1.0, and some keys of a spec take another form in it:
 | `example` | A member of `examples` |
 | `type: any` | A schema without `type` |
 | `description` and `deprecated` of an item | The same keys of the parameter, or of the property for an item under `body` |
+| A response without `schema` | A response without `content` |
+| `headers` of a response | `headers` of the response, each with its `schema`, and with `required: true` for a required header |
+| `contentType` of a response | The media type under `content` |
+| `status: default` | The response `default` |
+| Responses that share a status | One response whose `description` joins theirs. Bodies of one content type that differ become the members of `oneOf`. |
 
 ## Errors
 

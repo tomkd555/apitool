@@ -1,7 +1,7 @@
 import { findViolation } from "../core/judge.js";
-import { type Json, type Platform, type Schema, type Spec, snakeName } from "../core/schema.js";
+import { camelName, hasReplies, JSON_TYPE, type Json, type OutputDef, type Platform, type ResponseDef, responsesOf, type Schema, type Spec, snakeName } from "../core/schema.js";
 import { CodeWriter, type GeneratedFile } from "./code.js";
-import { header, quote } from "./python.js";
+import { header, quote, responseModelNames } from "./python.js";
 
 const SUFFIX: { [platform in Platform]: string } = { "aws-lambda": "aws_lambda", "azure-functions": "azure_functions" };
 const TITLE: { [platform in Platform]: string } = { "aws-lambda": "AWS Lambda", "azure-functions": "Azure Functions" };
@@ -60,23 +60,94 @@ const BROKEN_RULE = [
   '    return str(first["ctx"]["error"]).removeprefix("rule:")',
 ];
 
+/** What the responses of a spec ask of the code that sends a response. */
+interface Features {
+  /** A response has no body. */
+  bodiless: boolean;
+  /** A response declares headers. */
+  headers: boolean;
+  /** A header has a type other than string. */
+  nonText: boolean;
+  /** Some headers are required and some are optional, so each header name goes with whether it is required. */
+  mixed: boolean;
+  /** Every header is required. */
+  required: boolean;
+  /** A response has the status `default`, so its reply gives the status. */
+  given: boolean;
+  /** A response names a content type of its own. */
+  typed: boolean;
+}
+
+function featuresOf(spec: Spec): Features {
+  const all = responsesOf(spec);
+  const headers = all.flatMap(({ def }) => def.headers ?? []);
+  const required = headers.filter((header) => header.required).length;
+  return {
+    bodiless: all.some(({ def }) => def.schema === undefined),
+    headers: headers.length > 0,
+    nonText: headers.some((header) => header.schema.type !== "string"),
+    mixed: required > 0 && required < headers.length,
+    required: required === headers.length,
+    given: all.some(({ status }) => status === "default"),
+    typed: all.some(({ def }) => def.contentType !== undefined && def.contentType !== JSON_TYPE),
+  };
+}
+
+/** The content type that a response with a body is written with. */
+const typeOf = (def: ResponseDef): string => def.contentType ?? JSON_TYPE;
+
+/** Whether `_answer` returns the headers and the body written, in place of the status and the value of the callback. */
+const writes = (spec: Spec): boolean => hasReplies(spec) || featuresOf(spec).typed;
+
+/** A response of the spec as a reply class of the handler module. */
+interface Reply {
+  /** The target name of the response: `accepted`, `rejected`, `rule:<id>` or the name of another response. */
+  target: string;
+  cls: string;
+  def: ResponseDef;
+  status: number | "default";
+}
+
+/** The reply class of each response of the spec: `accepted`, `rejected`, the others, then the rules with a response. */
+function replyClasses(spec: Spec): Reply[] {
+  const models = responseModelNames(spec);
+  const taken = new Set<string>();
+  const reply = (target: string, def: ResponseDef, status: number | "default", stem: string): Reply => {
+    let cls = `${stem}Reply`;
+    for (let n = 2; taken.has(cls); n += 1) cls = `${stem}Reply_${n}`;
+    taken.add(cls);
+    return { target, cls, def, status };
+  };
+  const stem = (target: string): string => (models.get(target) as string).replace(/Response(_\d+)?$/, "");
+  const { accepted, rejected, others } = spec.output;
+  return [
+    reply("accepted", accepted, accepted.status, "Accepted"),
+    reply("rejected", rejected, rejected.status, "Rejected"),
+    ...others.map((other) => reply(other.name, other, other.status, stem(other.name))),
+    ...responseRules(spec).map((rule) => reply(`rule:${rule.id}`, rule.response as ResponseDef, (rule.response as OutputDef).status, stem(`rule:${rule.id}`))),
+  ];
+}
+
 function answerLines(spec: Spec): string[] {
   const rules = responseRules(spec).length > 0;
+  const replies = hasReplies(spec);
+  const typed = !replies && writes(spec);
+  const answer = (status: string, type: string, call: string): string => (replies ? `_send(${call})` : typed ? `_written(${status}, ${type}, ${call})` : `${status}, ${call}`);
   return [
-    `def _answer(value: dict[str, Any], request: Any, context: Any, accepted: _Callback, rejected: _Callback${rules ? ", rules: dict[str, _Callback]" : ""}) -> tuple[int, Any]:`,
-    '    """Return the status and the body value that answer the validator input ``value``."""',
+    `def _answer(value: dict[str, Any], request: Any, context: Any, accepted: _Callback, rejected: _Callback${rules ? ", rules: dict[str, _Callback]" : ""}) -> ${writes(spec) ? "tuple[int, dict[str, str], bytes]" : "tuple[int, Any]"}:`,
+    writes(spec) ? '    """Return the status, the headers and the body that answer the validator input ``value``."""' : '    """Return the status and the body value that answer the validator input ``value``."""',
     "    try:",
     "        model = Input.model_validate(value)",
     "    except ValidationError as error:",
     ...(rules
       ? [
           "        rule = _broken_rule(error)",
-          "        if rule in RULE_STATUSES:",
-          "            return RULE_STATUSES[rule], rules[rule](request, context)",
+          `        if rule in ${replies ? "rules" : "RULE_STATUSES"}:`,
+          `            return ${answer("RULE_STATUSES[rule]", "RULE_TYPES[rule]", "rules[rule](request, context)")}`,
         ]
       : []),
-    "        return REJECTED_STATUS, rejected(request, context)",
-    "    return ACCEPTED_STATUS, accepted(model, request, context)",
+    `        return ${answer("REJECTED_STATUS", "REJECTED_TYPE", "rejected(request, context)")}`,
+    `    return ${answer("ACCEPTED_STATUS", "ACCEPTED_TYPE", "accepted(model, request, context)")}`,
   ];
 }
 
@@ -87,13 +158,95 @@ function constantLines(spec: Spec): string[] {
     const items = spec.items.filter((item) => item.location === location);
     lines.push(`${ITEMS_NAME[location]}: list[tuple[str, bool]] = [${items.map((item) => `(${quote(item.name)}, ${bool(item.schema.type === "string")})`).join(", ")}]`);
   }
+  if (hasReplies(spec)) return lines;
+  const typed = featuresOf(spec).typed;
   lines.push("", `ACCEPTED_STATUS = ${spec.output.accepted.status}`, `REJECTED_STATUS = ${spec.output.rejected.status}`);
+  if (typed) lines.push(`ACCEPTED_TYPE = ${quote(typeOf(spec.output.accepted))}`, `REJECTED_TYPE = ${quote(typeOf(spec.output.rejected))}`);
   const rules = responseRules(spec);
   if (rules.length > 0) {
     lines.push("", "# The status of each rule that answers with its own response, keyed by rule id.");
     lines.push(`RULE_STATUSES = {${rules.map((rule) => `${quote(rule.id)}: ${rule.response?.status}`).join(", ")}}`);
+    if (typed) {
+      lines.push("", "# The content type of each rule that answers with its own response, keyed by rule id.");
+      lines.push(`RULE_TYPES = {${rules.map((rule) => `${quote(rule.id)}: ${quote(typeOf(rule.response as ResponseDef))}`).join(", ")}}`);
+    }
   }
   return lines;
+}
+
+/** The sentence part that says what a reply holds. */
+function holds(reply: Reply): string {
+  const parts = [...(reply.status === "default" ? ["its status"] : []), ...(reply.def.schema ? ["its body"] : []), ...(reply.def.headers ? ["its header values"] : [])];
+  return parts.length === 0 ? ", which holds no value" : `: ${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`}`;
+}
+
+/** The reply classes, and the table of what the handler writes for each. */
+function replyLines(spec: Spec): string[] {
+  const features = featuresOf(spec);
+  const replies = replyClasses(spec);
+  const reply = (entry: Reply): string[] => {
+    const { def } = entry;
+    const named = entry.target.startsWith("rule:") ? `the response of the rule ${entry.target.slice("rule:".length)}` : `the response ${entry.target}`;
+    const fields = [
+      ...(entry.status === "default" ? ["    status: int"] : []),
+      ...(def.schema ? ["    body: Any"] : []),
+      ...(def.headers ? [def.headers.some((header) => header.required) ? "    headers: dict[str, Any]" : "    headers: dict[str, Any] | None = None"] : []),
+    ];
+    return ["@dataclass(frozen=True)", `class ${entry.cls}:`, `    """The reply of ${named}${holds(entry)}."""`, ...(fields.length > 0 ? ["", ...fields] : [])];
+  };
+  const plan = (entry: Reply): string => {
+    const parts = [entry.status === "default" ? "None" : String(entry.status), entry.def.schema ? quote(typeOf(entry.def)) : "None"];
+    if (features.headers) parts.push(`[${(entry.def.headers ?? []).map((header) => (features.mixed ? `(${quote(header.name)}, ${bool(header.required)})` : quote(header.name))).join(", ")}]`);
+    return `    ${entry.cls}: (${parts.join(", ")}),`;
+  };
+  const plans = [
+    `# What the handler writes for each reply class: the status${features.given ? " (None where the reply gives it)" : ""}, the content type of the body${features.bodiless ? " (None for no body)" : ""}${features.headers ? (features.mixed ? " and the header names with whether each is required" : " and the header names") : ""}.`,
+    "PLANS = {",
+    ...replies.map(plan),
+    "}",
+  ];
+  return join([...replies.map(reply), plans]);
+}
+
+/** The functions that write a response: `_send` for a reply, `_written` for a callback that returns a body under a content type of its own. */
+function sendLines(spec: Spec): string[] {
+  if (!hasReplies(spec)) {
+    return [
+      "def _written(status: int, content_type: str, value: Any) -> tuple[int, dict[str, str], bytes]:",
+      '    """Return the status, the headers and the body that write ``value`` as ``content_type``."""',
+      '    return status, {"content-type": content_type}, to_json(value, exclude_none=True)',
+    ];
+  }
+  const features = featuresOf(spec);
+  const text = features.nonText ? "value if isinstance(value, str) else json.dumps(value)" : "str(value)";
+  return [
+    "def _send(reply: Any) -> tuple[int, dict[str, str], bytes]:",
+    '    """Return the status, the headers and the body that write ``reply`` as its response."""',
+    `    status, content_type${features.headers ? ", names" : ""} = PLANS[type(reply)]`,
+    ...(features.given
+      ? [
+          "    if status is None:",
+          "        status = reply.status",
+          "        if type(status) is not int or not 100 <= status <= 599:",
+          '            raise ValueError(f"The reply has the status {status!r}. Give an integer from 100 to 599.")',
+        ]
+      : []),
+    ...(features.bodiless ? ["    headers = {}", "    if content_type is not None:", '        headers["content-type"] = content_type'] : ['    headers = {"content-type": content_type}']),
+    ...(features.headers
+      ? [
+          '    values = getattr(reply, "headers", None) or {}',
+          `    for ${features.mixed ? "name, required" : "name"} in names:`,
+          "        value = values.get(name)",
+          ...(features.mixed
+            ? ["        if value is not None:", `            headers[name] = ${text}`, "        elif required:", '            raise ValueError(f"The reply lacks the header {name}.")']
+            : features.required
+              ? ["        if value is None:", '            raise ValueError(f"The reply lacks the header {name}.")', `        headers[name] = ${text}`]
+              : ["        if value is not None:", `            headers[name] = ${text}`]),
+        ]
+      : []),
+    features.bodiless ? '    body = b"" if content_type is None else to_json(reply.body, exclude_none=True)' : "    body = to_json(reply.body, exclude_none=True)",
+    "    return status, headers, body",
+  ];
 }
 
 /** The parameters of the public functions: the callbacks, with `rules` when the spec has a rule with a response. */
@@ -111,6 +264,7 @@ function lambdaModule(spec: Spec): string[] {
   const imports = [
     ...(hasBody ? ["import base64"] : []),
     "import json",
+    ...(hasReplies(spec) ? ["from dataclasses import dataclass"] : []),
     "from typing import Any, Callable",
     "",
     "from pydantic import ValidationError",
@@ -118,7 +272,7 @@ function lambdaModule(spec: Spec): string[] {
     "",
     `from ${snakeName(spec.endpoint)}_validator import Input`,
   ];
-  const blocks: string[][] = [constantLines(spec), READ];
+  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), READ];
   if (spec.locations.includes("path") || spec.locations.includes("query")) blocks.push(PICK);
   if (spec.locations.includes("header")) {
     blocks.push([
@@ -167,19 +321,27 @@ function lambdaModule(spec: Spec): string[] {
   }
   input.push("    return value");
   blocks.push(input);
+  if (writes(spec)) blocks.push(sendLines(spec));
   if (responseRules(spec).length > 0) blocks.push(BROKEN_RULE);
   blocks.push(answerLines(spec));
   blocks.push([
     `def handler(*, ${callbackParameters(spec)}) -> Callable[[dict[str, Any], Any], dict[str, Any]]:`,
-    '    """Return the Lambda handler that answers with the return value of one callback."""',
+    `    """Return the Lambda handler that answers with the ${hasReplies(spec) ? "reply" : "return value"} of one callback."""`,
     "",
     "    def handle(event: dict[str, Any], context: Any) -> dict[str, Any]:",
-    `        status, value = _answer(_input(event), event, context, ${callbackArguments(spec)})`,
-    "        return {",
-    '            "statusCode": status,',
-    '            "headers": {"content-type": "application/json"},',
-    '            "body": to_json(value, exclude_none=True).decode(),',
-    "        }",
+    ...(writes(spec)
+      ? [
+          `        status, headers, body = _answer(_input(event), event, context, ${callbackArguments(spec)})`,
+          '        return {"statusCode": status, "headers": headers, "body": body.decode()}',
+        ]
+      : [
+          `        status, value = _answer(_input(event), event, context, ${callbackArguments(spec)})`,
+          "        return {",
+          '            "statusCode": status,',
+          '            "headers": {"content-type": "application/json"},',
+          '            "body": to_json(value, exclude_none=True).decode(),',
+          "        }",
+        ]),
     "",
     "    return handle",
   ]);
@@ -193,6 +355,7 @@ function azureModule(spec: Spec): string[] {
   const hasBody = spec.locations.includes("body");
   const imports = [
     "import json",
+    ...(hasReplies(spec) ? ["from dataclasses import dataclass"] : []),
     "from typing import Any, Callable",
     "",
     "import azure.functions as func",
@@ -201,7 +364,7 @@ function azureModule(spec: Spec): string[] {
     "",
     `from ${snakeName(spec.endpoint)}_validator import Input`,
   ];
-  const blocks: string[][] = [constantLines(spec), READ];
+  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), READ];
   if (spec.locations.includes("path") || spec.locations.includes("query")) blocks.push(PICK);
   if (hasBody) {
     blocks.push([
@@ -239,18 +402,23 @@ function azureModule(spec: Spec): string[] {
   }
   input.push("    return value");
   blocks.push(input);
+  if (writes(spec)) blocks.push(sendLines(spec));
   if (responseRules(spec).length > 0) blocks.push(BROKEN_RULE);
   blocks.push(answerLines(spec));
   blocks.push([
     `def handle(req: func.HttpRequest, context: Any, *, ${callbackParameters(spec)}) -> func.HttpResponse:`,
-    '    """Answer ``req`` with the return value of one callback."""',
-    `    status, value = _answer(_input(req), req, context, ${callbackArguments(spec)})`,
-    "    return func.HttpResponse(",
-    "        to_json(value, exclude_none=True),",
-    "        status_code=status,",
-    '        mimetype="application/json",',
-    '        headers={"content-type": "application/json"},',
-    "    )",
+    `    """Answer \`\`req\`\` with the ${hasReplies(spec) ? "reply" : "return value"} of one callback."""`,
+    ...(writes(spec)
+      ? [`    status, headers, body = _answer(_input(req), req, context, ${callbackArguments(spec)})`, "    return func.HttpResponse(body, status_code=status, headers=headers)"]
+      : [
+          `    status, value = _answer(_input(req), req, context, ${callbackArguments(spec)})`,
+          "    return func.HttpResponse(",
+          "        to_json(value, exclude_none=True),",
+          "        status_code=status,",
+          '        mimetype="application/json",',
+          '        headers={"content-type": "application/json"},',
+          "    )",
+        ]),
   ]);
   blocks.push([
     `def blueprint(*, ${callbackParameters(spec)}) -> func.Blueprint:`,
@@ -270,15 +438,35 @@ function azureModule(spec: Spec): string[] {
 /** The model class of each response whose schema is an object and accepts its sample in the request case file text `requests`, as the validator module names it. */
 export function modelEntries(spec: Spec, requests: string): Array<[string, string]> {
   const { responses } = JSON.parse(requests) as { responses: { [target: string]: Json } };
-  const targets: Array<[string, Schema, string]> = [
+  const targets: Array<[string, Schema | undefined, string]> = [
     ["accepted", spec.output.accepted.schema, "Accepted"],
     ["rejected", spec.output.rejected.schema, "Rejected"],
   ];
   for (const rule of responseRules(spec)) {
     if (rule.response) targets.push([`rule:${rule.id}`, rule.response.schema, `RULE_RESPONSES[${quote(rule.id)}]`]);
   }
-  return targets.filter(([target, schema]) => schema.type === "object" && findViolation(schema, responses[target] as Json) === null).map(([target, , model]) => [target, model]);
+  for (const other of spec.output.others) targets.push([other.name, other.schema, `OTHER_RESPONSES[${quote(other.name)}]`]);
+  return targets.filter(([target, schema]) => schema?.type === "object" && findViolation(schema, responses[target] as Json) === null).map(([target, , model]) => [target, model]);
 }
+
+/** The Python expression of the response that a case answers with: the one it selects, else its callback. */
+const sentOf = (spec: Spec): string => (hasReplies(spec) ? 'case.get("select", case["response"])' : 'case["response"]');
+
+/** The parameters of `_callbacks` after `as_model` and the arguments with which `_invoke` fills them: where the callbacks return a reply, `accepted` returns the response that the case selects. */
+function callbackFields(spec: Spec): Array<[parameter: string, argument: string]> {
+  const features = featuresOf(spec);
+  if (!hasReplies(spec)) return [];
+  return [['select="accepted"', 'case.get("select", "accepted")'], ...(features.given ? [["status=0", 'case["status"]'] as [string, string]] : []), ...(features.headers ? [["leave=None", "leave"] as [string, string]] : [])];
+}
+
+/** The parameters of `_registered` after `calls` and the arguments that fill them: those of `_callbacks`, apart from `leave`. */
+const registered = (spec: Spec): Array<[string, string]> => callbackFields(spec).filter(([parameter]) => !parameter.startsWith("leave"));
+
+/** The arguments that `_invoke` passes to `_callbacks`. */
+const invokeArguments = (spec: Spec): string => ["as_model", ...callbackFields(spec).map(([, argument]) => argument)].join(", ");
+
+/** The parameters that `_invoke` takes after `as_model`. */
+const invokeParameters = (spec: Spec): string => (featuresOf(spec).headers ? ", leave=None" : "");
 
 /** What differs between the tests of the two platforms. */
 interface Flavor {
@@ -304,6 +492,7 @@ interface Flavor {
   /** Python expressions on `response`. */
   status: string;
   contentType: string;
+  headers: string;
   body: string;
   /** The tests that only this platform has, after the hand-built tests. */
   extra: (spec: Spec) => string[];
@@ -313,12 +502,14 @@ const CASE_PARAMETER = '@pytest.mark.parametrize("case", CASES, ids=[case["id"] 
 const ACCEPTED_PARAMETER = '@pytest.mark.parametrize("case", ACCEPTED_CASES[:1], ids=[case["id"] for case in ACCEPTED_CASES[:1]])';
 
 /** The tests that run every case of the request case file. */
-function caseTests(flavor: Flavor, hasModels: boolean): string[] {
+function caseTests(spec: Spec, flavor: Flavor, hasModels: boolean): string[] {
   const { versions } = flavor;
-  const stack = (withModel: boolean): string[] => [
+  const sent = sentOf(spec);
+  const bodiless = featuresOf(spec).bodiless;
+  const stack = (withModel: boolean, cases = "CASES"): string[] => [
     ...(withModel && hasModels ? ['@pytest.mark.parametrize("as_model", [False, True], ids=["plain", "model"])'] : []),
     ...(versions ? ['@pytest.mark.parametrize("version", VERSIONS)'] : []),
-    CASE_PARAMETER,
+    cases === "CASES" ? CASE_PARAMETER : `@pytest.mark.parametrize("case", ${cases}, ids=[case["id"] for case in ${cases}])`,
   ];
   const params = (withModel: boolean): string => `case${versions ? ", version" : ""}${withModel && hasModels ? ", as_model" : ""}`;
   const call = (withModel: boolean): string => `_invoke(case${versions ? ", version" : ""}, ${withModel && hasModels ? "as_model" : "False"})`;
@@ -330,15 +521,25 @@ function caseTests(flavor: Flavor, hasModels: boolean): string[] {
     "",
     "",
     ...stack(true),
-    `def test_handler_request_case_returns_json_content_type(${params(true)}):`,
-    `    response, _, _, _ = ${call(true)}`,
-    `    assert ${flavor.contentType}`,
+    ...(writes(spec)
+      ? [`def test_handler_request_case_returns_headers_of_response(${params(true)}):`, `    response, _, _, _ = ${call(true)}`, `    assert ${flavor.headers} == _expected_headers(${sent})`]
+      : [`def test_handler_request_case_returns_json_content_type(${params(true)}):`, `    response, _, _, _ = ${call(true)}`, `    assert ${flavor.contentType}`]),
     "",
     "",
-    ...stack(true),
+    ...stack(true, bodiless ? "BODY_CASES" : "CASES"),
     `def test_handler_request_case_returns_sample_json_body(${params(true)}):`,
     `    response, _, _, _ = ${call(true)}`,
-    `    assert json.loads(${flavor.body}) == RESPONSES[case["response"]]`,
+    `    assert json.loads(${flavor.body}) == RESPONSES[${sent}]`,
+    ...(bodiless
+      ? [
+          "",
+          "",
+          ...stack(false, "BODILESS_CASES"),
+          `def test_handler_request_case_without_body_returns_empty_body(${params(false)}):`,
+          `    response, _, _, _ = ${call(false)}`,
+          `    assert not ${flavor.body}`,
+        ]
+      : []),
     "",
     "",
     ...stack(false),
@@ -360,6 +561,80 @@ function caseTests(flavor: Flavor, hasModels: boolean): string[] {
     "    assert calls[0][-2] is request",
     "    assert calls[0][-1] is context",
   ];
+}
+
+/** The request case file, as far as the tests read it. */
+interface CaseFile {
+  cases: Array<{ response: string; select?: string }>;
+}
+
+/** The tests of the header values and of the status that a reply gives, for the responses that some case answers. */
+function replyTests(spec: Spec, flavor: Flavor, file: CaseFile): string[] {
+  if (!hasReplies(spec)) return [];
+  const answered = (target: string): boolean => file.cases.some((entry) => (entry.select ?? entry.response) === target);
+  const rows = responsesOf(spec).flatMap(({ target, def }) => (answered(target) ? (def.headers ?? []).map((header) => ({ target, header })) : []));
+  const given = spec.output.others.find((other) => other.status === "default");
+  const lines: string[] = [];
+  if (rows.length === 0 && !(given && answered(given.name))) return lines;
+  lines.push(
+    "",
+    "",
+    "def _answering(target):",
+    '    """Return the first case that the handler answers with the response ``target``."""',
+    '    return next(case for case in CASES if case.get("select", case["response"]) == target)',
+  );
+  const first = flavor.versions ? '"2.0", ' : "";
+  const table = (name: string, list: typeof rows): string[] => [`${name} = [`, ...list.map(({ target, header }) => `    (${quote(target)}, ${quote(header.name)}),`), "]"];
+  const parameters = (name: string): string[] => ['@pytest.mark.parametrize("how", ["missing", "null"])', `@pytest.mark.parametrize(("target", "name"), ${name}, ids=[f"{target}-{name}" for target, name in ${name}])`];
+  const required = rows.filter(({ header }) => header.required);
+  if (required.length > 0) {
+    lines.push(
+      "",
+      "",
+      ...table("REQUIRED_HEADERS", required),
+      "",
+      "",
+      ...parameters("REQUIRED_HEADERS"),
+      "def test_handler_reply_without_required_header_raises(target, name, how):",
+      "    with pytest.raises(ValueError) as caught:",
+      `        _invoke(_answering(target), ${first}False, (name, how))`,
+      "    assert name in str(caught.value)",
+    );
+  }
+  const optional = rows.filter(({ header }) => !header.required);
+  if (optional.length > 0) {
+    lines.push(
+      "",
+      "",
+      ...table("OPTIONAL_HEADERS", optional),
+      "",
+      "",
+      ...parameters("OPTIONAL_HEADERS"),
+      "def test_handler_reply_without_optional_header_omits_header(target, name, how):",
+      `    response, _, _, _ = _invoke(_answering(target), ${first}False, (name, how))`,
+      "    expected = _expected_headers(target)",
+      "    del expected[name]",
+      `    assert ${flavor.headers} == expected`,
+    );
+  }
+  if (given && answered(given.name)) {
+    lines.push(
+      "",
+      "",
+      '@pytest.mark.parametrize("status", [100, 599])',
+      "def test_handler_default_reply_with_status_in_range_returns_status(status):",
+      `    response, _, _, _ = _invoke({**_answering(${quote(given.name)}), "status": status}, ${first}False)`,
+      `    assert ${flavor.status} == status`,
+      "",
+      "",
+      '@pytest.mark.parametrize("status", [99, 600, 200.5, True])',
+      "def test_handler_default_reply_with_status_out_of_range_raises(status):",
+      "    with pytest.raises(ValueError) as caught:",
+      `        _invoke({**_answering(${quote(given.name)}), "status": status}, ${first}False)`,
+      "    assert str(status) in str(caught.value)",
+    );
+  }
+  return lines;
 }
 
 /** Requests that the case file cannot carry: bodies that fail to parse as JSON, and a body that a spec without `body` ignores. */
@@ -402,7 +677,8 @@ function handBuiltTests(spec: Spec, flavor: Flavor): string[] {
 }
 
 /** The test that a model property holding None is left out of the response body. */
-function noneTest(flavor: Flavor): string[] {
+function noneTest(spec: Spec, flavor: Flavor): string[] {
+  if (!spec.output.accepted.schema) return [];
   return [
     "",
     "",
@@ -416,7 +692,7 @@ function noneTest(flavor: Flavor): string[] {
     ACCEPTED_PARAMETER,
     "def test_handler_model_with_none_property_omits_property(case):",
     `    request = ${flavor.build}`,
-    '    callbacks = {**_callbacks([], False), "accepted": lambda value, request, context: _Sample(kept=1)}',
+    `    callbacks = {**_callbacks([], False), "accepted": lambda value, request, context: ${hasReplies(spec) ? 'replace(_reply("accepted"), body=_Sample(kept=1))' : "_Sample(kept=1)"}}`,
     `    response = ${flavor.sendWith("callbacks")}`,
     `    assert json.loads(${flavor.body}) == {"kept": 1}`,
   ];
@@ -452,14 +728,14 @@ function lambdaFlavor(spec: Spec): Flavor {
       "    return event",
       "",
       "",
-      "def _invoke(case, version, as_model):",
+      `def _invoke(case, version, as_model${invokeParameters(spec)}):`,
       '    """Send the request of ``case`` and return the outcome.',
       "",
       "    The outcome is the response, the recorded calls, the event and the context.",
       '    """',
       "    calls = []",
       "    event, context = _event(case, version), object()",
-      "    response = handler(**_callbacks(calls, as_model))(event, context)",
+      `    response = handler(**_callbacks(calls, ${invokeArguments(spec)}))(event, context)`,
       "    return response, calls, event, context",
     ],
     withText: (body) => ['    request = _event(case, "2.0")', `    request.update(body=${body})`],
@@ -476,6 +752,7 @@ function lambdaFlavor(spec: Spec): Flavor {
     send: "handler(**_callbacks(calls, False))(request, object())",
     status: 'response["statusCode"]',
     contentType: 'response["headers"] == {"content-type": "application/json"}',
+    headers: 'response["headers"]',
     body: 'response["body"]',
     extra: (spec) => [
       ...(spec.locations.includes("body")
@@ -549,14 +826,14 @@ function azureFlavor(spec: Spec): Flavor {
       '    return None if text is None else text.encode("utf-8")',
       "",
       "",
-      "def _invoke(case, as_model):",
+      `def _invoke(case, as_model${invokeParameters(spec)}):`,
       '    """Send the request of ``case`` and return the outcome.',
       "",
       "    The outcome is the response, the recorded calls, the request and the context.",
       '    """',
       "    calls = []",
       "    request, context = _request(case, _body_of(case)), object()",
-      "    response = handle(request, context, **_callbacks(calls, as_model))",
+      `    response = handle(request, context, **_callbacks(calls, ${invokeArguments(spec)}))`,
       "    return response, calls, request, context",
     ],
     withText: (body) => [`    request = _request(case, ${body}.encode("utf-8"))`],
@@ -570,6 +847,7 @@ function azureFlavor(spec: Spec): Flavor {
     send: "handle(request, object(), **_callbacks(calls, False))",
     status: "response.status_code",
     contentType: 'response.mimetype == "application/json" and dict(response.headers) == {"content-type": "application/json"}',
+    headers: "dict(response.headers)",
     body: "response.get_body()",
     extra: (spec) => [
       ...(spec.locations.includes("body")
@@ -589,13 +867,13 @@ function azureFlavor(spec: Spec): Flavor {
         : []),
       "",
       "",
-      "def _registered(calls):",
+      `def _registered(calls${registered(spec).map(([parameter]) => `, ${parameter}`).join("")}):`,
       '    """Register the blueprint in an app and return its functions.',
       "",
       "    The app has a distinctive default authorization level.",
       '    """',
       "    app = func.FunctionApp(http_auth_level=func.AuthLevel.ADMIN)",
-      "    app.register_functions(blueprint(**_callbacks(calls, False)))",
+      `    app.register_functions(blueprint(**_callbacks(calls, False${registered(spec).map(([parameter]) => `, ${parameter.split("=")[0]}`).join("")})))`,
       "    return app.get_functions()",
       "",
       "",
@@ -617,7 +895,7 @@ function azureFlavor(spec: Spec): Flavor {
       "",
       CASE_PARAMETER,
       "def test_blueprint_function_request_case_returns_case_status(case):",
-      "    function = _registered([])[0].get_user_function()",
+      `    function = _registered([]${registered(spec).map(([, argument]) => `, ${argument}`).join("")})[0].get_user_function()`,
       '    assert function(_request(case, _body_of(case)), object()).status_code == case["status"]',
       "",
       "",
@@ -634,14 +912,20 @@ function azureFlavor(spec: Spec): Flavor {
 function testModule(spec: Spec, flavor: Flavor, requests: string): string[] {
   const module = `${snakeName(spec.endpoint)}_${SUFFIX[flavor.platform]}`;
   const models = modelEntries(spec, requests);
+  const file = JSON.parse(requests) as CaseFile;
   const has = (test: (target: string) => boolean): boolean => models.some(([target]) => test(target));
-  const imported = [...(has((target) => target === "accepted") ? ["Accepted"] : []), "Input", ...(has((target) => target === "rejected") ? ["Rejected"] : []), ...(has((target) => target.startsWith("rule:")) ? ["RULE_RESPONSES"] : [])];
-  const entry = flavor.platform === "aws-lambda" ? "handler" : "blueprint, handle";
+  const imported = [...(has((target) => target === "accepted") ? ["Accepted"] : []), "Input", ...(has((target) => target === "rejected") ? ["Rejected"] : []), ...(has((target) => target.startsWith("rule:")) ? ["RULE_RESPONSES"] : []),
+    ...(models.some(([, model]) => model.startsWith("OTHER_RESPONSES")) ? ["OTHER_RESPONSES"] : []),
+  ];
+  const entry = [flavor.platform === "aws-lambda" ? "handler" : "blueprint, handle", ...(hasReplies(spec) ? [...new Set(replyClasses(spec).map(({ cls }) => cls))].sort() : [])].join(", ");
+  const none = noneTest(spec, flavor).length > 0;
+  const imports = flavor.imports.filter((line) => none || line !== "from pydantic import BaseModel");
+  if (none && hasReplies(spec)) imports.splice(imports.indexOf("from pathlib import Path"), 0, "from dataclasses import replace");
   return [
     header(spec),
     `"""Tests of the ${TITLE[flavor.platform]} handler of ${spec.endpoint}."""`,
     "",
-    ...flavor.imports,
+    ...imports,
     "",
     `from ${module} import ${entry}`,
     `from ${snakeName(spec.endpoint)}_validator import ${imported.join(", ")}`,
@@ -652,58 +936,115 @@ function testModule(spec: Spec, flavor: Flavor, requests: string): string[] {
     ...flavor.builders,
     "",
     "",
-    ...caseTests(flavor, models.length > 0),
+    ...caseTests(spec, flavor, models.length > 0),
+    ...replyTests(spec, flavor, file),
     "",
     "",
     ...handBuiltTests(spec, flavor),
-    ...noneTest(flavor),
+    ...noneTest(spec, flavor),
     ...flavor.extra(spec),
+  ];
+}
+
+/** The lines of `_reply`: the reply of one response with the sample body and the sample header values of the request case file. */
+function replyFunction(spec: Spec): string[] {
+  const features = featuresOf(spec);
+  const given = spec.output.others.find((other) => other.status === "default");
+  return [
+    `def _reply(name, as_model=False${features.given ? ", status=0" : ""}${features.headers ? ", leave=None" : ""}):`,
+    '    """Return the reply of the response ``name`` with its sample body and header values.',
+    "",
+    ...(features.given ? [`    The reply of the response ${given?.name} takes the status \`\`status\`\`.`] : []),
+    ...(features.headers ? ["    ``leave`` is None, or a pair of a header name and ``\"missing\"`` or ``\"null\"``: the reply then leaves that header out or gives it as None."] : []),
+    '    """',
+    "    fields = {}",
+    ...(given ? [`    if name == ${quote(given.name)}:`, '        fields["status"] = status'] : []),
+    "    if name in RESPONSES:",
+    '        fields["body"] = MODELS[name].model_validate(RESPONSES[name]) if as_model and name in MODELS else RESPONSES[name]',
+    ...(features.headers
+      ? [
+          "    if name in HEADERS:",
+          "        headers = dict(HEADERS[name])",
+          "        if leave is not None and leave[0] in headers:",
+          '            if leave[1] == "missing":',
+          "                del headers[leave[0]]",
+          "            else:",
+          "                headers[leave[0]] = None",
+          '        fields["headers"] = headers or None',
+        ]
+      : []),
+    "    return REPLIES[name](**fields)",
   ];
 }
 
 /** The lines both test files share: the request case file, the models and the callbacks that record their calls. */
 function sharedTestLines(spec: Spec, models: Array<[string, string]>): string[] {
   const rules = responseRules(spec).length > 0;
+  const replies = hasReplies(spec);
+  const features = featuresOf(spec);
+  const sent = sentOf(spec);
+  const callbackArgs = replies ? ["as_model", ...(features.given ? ["status"] : []), ...(features.headers ? ["leave"] : [])] : [];
+  const types = responsesOf(spec).flatMap(({ target, def }) => (def.schema ? [`${quote(target)}: ${quote(typeOf(def))}`] : []));
   return [
     `REQUESTS = json.loads((Path(__file__).parent / ${quote(`${spec.endpoint}.requests.json`)}).read_text(encoding="utf-8"))`,
     'RESPONSES = REQUESTS["responses"]',
+    ...(features.headers ? ['HEADERS = REQUESTS["headers"]'] : []),
     'CASES = REQUESTS["cases"]',
     'ACCEPTED_CASES = [case for case in CASES if case["response"] == "accepted"]',
+    ...(features.bodiless
+      ? [`BODY_CASES = [case for case in CASES if ${sent} in RESPONSES]`, `BODILESS_CASES = [case for case in CASES if ${sent} not in RESPONSES]`]
+      : []),
     `REJECTED_STATUS = ${spec.output.rejected.status}`,
     "",
     "# The model class of each response whose schema is an object.",
     `MODELS = {${models.map(([target, model]) => `${quote(target)}: ${model}`).join(", ")}}`,
+    ...(replies ? ["", "# The reply class of each response.", `REPLIES = {${replyClasses(spec).map(({ target, cls }) => `${quote(target)}: ${cls}`).join(", ")}}`] : []),
+    ...(writes(spec)
+      ? [
+          "",
+          "# The content type of the body of each response that has one.",
+          `CONTENT_TYPES = {${types.join(", ")}}`,
+          "",
+          "",
+          "def _expected_headers(name):",
+          `    """Return the headers that the handler writes for the response \`\`name\`\`: the content type of its body${features.headers ? " and each sample header value as text" : ""}."""`,
+          ...(features.headers
+            ? [
+                '    headers = {"content-type": CONTENT_TYPES[name]} if name in CONTENT_TYPES else {}',
+                "    headers.update({key: value if isinstance(value, str) else json.dumps(value) for key, value in HEADERS.get(name, {}).items()})",
+                "    return headers",
+              ]
+            : ['    return {"content-type": CONTENT_TYPES[name]} if name in CONTENT_TYPES else {}']),
+        ]
+      : []),
+    ...(replies ? ["", "", ...replyFunction(spec)] : []),
     "",
     "",
-    "def _callbacks(calls, as_model):",
+    replies ? `def _callbacks(calls, as_model, ${callbackFields(spec).map(([parameter]) => parameter).join(", ")}):` : "def _callbacks(calls, as_model):",
     '    """Return callbacks that record their calls.',
     "",
-    "    Each callback returns the sample body of its response.",
+    replies ? "    Each callback returns the reply of its response, and accepted returns the reply of the response select." : "    Each callback returns the sample body of its response.",
     '    """',
     "",
-    "    def sample(name):",
-    "        if as_model and name in MODELS:",
-    "            return MODELS[name].model_validate(RESPONSES[name])",
-    "        return RESPONSES[name]",
-    "",
+    ...(replies ? [] : ["    def sample(name):", "        if as_model and name in MODELS:", "            return MODELS[name].model_validate(RESPONSES[name])", "        return RESPONSES[name]", ""]),
     "    def accepted(value, request, context):",
     '        calls.append(("accepted", value, request, context))',
-    '        return sample("accepted")',
+    replies ? `        return _reply(select, ${callbackArgs.join(", ")})` : '        return sample("accepted")',
     "",
     "    def rejected(request, context):",
     '        calls.append(("rejected", request, context))',
-    '        return sample("rejected")',
+    replies ? `        return _reply("rejected", ${callbackArgs.join(", ")})` : '        return sample("rejected")',
     "",
     ...(rules
       ? [
           "    def rule(name):",
           "        def respond(request, context):",
           "            calls.append((name, request, context))",
-          "            return sample(name)",
+          replies ? `            return _reply(name, ${callbackArgs.join(", ")})` : "            return sample(name)",
           "",
           "        return respond",
           "",
-          '    rules = {name.removeprefix("rule:"): rule(name) for name in RESPONSES if name.startswith("rule:")}',
+          `    rules = {name.removeprefix("rule:"): rule(name) for name in ${replies ? "REPLIES" : "RESPONSES"} if name.startswith("rule:")}`,
           '    return {"accepted": accepted, "rejected": rejected, "rules": rules}',
         ]
       : ['    return {"accepted": accepted, "rejected": rejected}']),

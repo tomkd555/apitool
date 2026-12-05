@@ -2,7 +2,7 @@ import { stringify } from "yaml";
 import { fail } from "../core/errors.js";
 import { type ItemNode, itemNode, type Row } from "../core/matrix.js";
 import { translatePattern } from "../core/regex.js";
-import type { Json, OutputDef, Schema, Spec } from "../core/schema.js";
+import { JSON_TYPE, type Json, type ResponseDef, responsesOf, type Schema, type Spec } from "../core/schema.js";
 import type { GeneratedFile } from "./code.js";
 
 export interface Endpoint {
@@ -109,31 +109,44 @@ export function patternTable(rows: Row[]): string[] {
 
 interface ResponseEntry {
   descriptions: string[];
-  schemas: JsonObject[];
+  /** The body schemas of the responses with this status, by content type. */
+  schemas: Map<string, JsonObject[]>;
+  headers: JsonObject;
+}
+
+/** The words that describe a response of the spec in the documents. */
+function responseTitle(target: string): string {
+  if (target === "accepted") return "Response for an accepted input";
+  if (target === "rejected") return "Response for a rejected input";
+  return target.startsWith("rule:") ? `Response for an input that breaks the rule ${target.slice("rule:".length)}` : `Response ${target}`;
 }
 
 function responses(spec: Spec): JsonObject {
-  const byStatus = new Map<number, ResponseEntry>();
-  const add = (def: OutputDef, description: string): void => {
-    const entry = byStatus.get(def.status) ?? { descriptions: [], schemas: [] };
-    entry.descriptions.push(description);
-    const schema = jsonSchema(def.schema);
-    if (!entry.schemas.some((known) => JSON.stringify(known) === JSON.stringify(schema))) entry.schemas.push(schema);
-    byStatus.set(def.status, entry);
-  };
-  add(spec.output.accepted, "Response for an accepted input");
-  add(spec.output.rejected, "Response for a rejected input");
-  for (const rule of spec.rules) {
-    if (rule.response) add(rule.response, `Response for an input that breaks the rule ${rule.id}`);
+  const byStatus = new Map<number | "default", ResponseEntry>();
+  for (const { target, def, status } of responsesOf(spec)) {
+    const entry = byStatus.get(status) ?? { descriptions: [], schemas: new Map<string, JsonObject[]>(), headers: {} };
+    entry.descriptions.push(responseTitle(target));
+    if (def.schema) {
+      const type = def.contentType ?? JSON_TYPE;
+      const schema = jsonSchema(def.schema);
+      const known = entry.schemas.get(type) ?? [];
+      if (!known.some((other) => JSON.stringify(other) === JSON.stringify(schema))) known.push(schema);
+      entry.schemas.set(type, known);
+    }
+    for (const header of def.headers ?? []) {
+      entry.headers[header.name] = { ...(header.required ? { required: true } : {}), schema: jsonSchema(header.schema) };
+    }
+    byStatus.set(status, entry);
   }
   const out: JsonObject = {};
-  for (const status of [...byStatus.keys()].sort((a, b) => a - b)) {
+  const numbered = [...byStatus.keys()].filter((status) => status !== "default").sort((a, b) => a - b);
+  for (const status of [...numbered, ...(byStatus.has("default") ? ["default" as const] : [])]) {
     const entry = byStatus.get(status) as ResponseEntry;
+    const content = Object.fromEntries([...entry.schemas].map(([type, schemas]) => [type, { schema: schemas.length === 1 ? (schemas[0] as JsonObject) : { oneOf: schemas } }]));
     out[String(status)] = {
       description: entry.descriptions.join(", "),
-      content: {
-        "application/json": { schema: entry.schemas.length === 1 ? (entry.schemas[0] as JsonObject) : { oneOf: entry.schemas } },
-      },
+      ...(Object.keys(entry.headers).length > 0 ? { headers: entry.headers } : {}),
+      ...(entry.schemas.size > 0 ? { content } : {}),
     };
   }
   return out;
@@ -275,8 +288,17 @@ function ruleRows(spec: Spec): string[][] {
   ]);
 }
 
-function outputSection(title: string, def: OutputDef): string[] {
-  return [`${title} (status code ${def.status})`, "", "```json", JSON.stringify(jsonSchema(def.schema), null, 2), "```", ""];
+/** The section of one response: its status, its content type where the spec writes one, its headers and the schema of its body. */
+function outputSection(title: string, def: ResponseDef, status: number | "default"): string[] {
+  const lines = [`${title} (status code ${status === "default" ? "given by the handler callback" : status})`, ""];
+  if (def.contentType !== undefined) lines.push(`Content type: ${code(def.contentType)}`, "");
+  if (def.headers) {
+    const rows = def.headers.map((header) => [code(header.name), header.required ? "required" : "optional", header.schema.type, constraints(header.schema)]);
+    lines.push(...table(["Header", "Required", "Type", "Values"], rows), "");
+  }
+  if (def.schema) lines.push("```json", JSON.stringify(jsonSchema(def.schema), null, 2), "```", "");
+  else lines.push("No body.", "");
+  return lines;
 }
 
 export function markdownDocument(endpoints: Endpoint[]): string {
@@ -292,10 +314,10 @@ export function markdownDocument(endpoints: Endpoint[]): string {
     lines.push("### Rules", "");
     lines.push(...table(["id", "When", "Required items", "Forbidden items", "Status code on violation"], ruleRows(spec)), "");
     lines.push("### Output", "");
-    lines.push(...outputSection("Response for an accepted input", spec.output.accepted));
-    lines.push(...outputSection("Response for a rejected input", spec.output.rejected));
-    for (const rule of spec.rules) {
-      if (rule.response) lines.push(...outputSection(`Response for an input that breaks the rule ${code(rule.id)}`, rule.response));
+    for (const { target, def, status } of responsesOf(spec)) {
+      const name = target.startsWith("rule:") ? target.slice("rule:".length) : target;
+      const title = responseTitle(target);
+      lines.push(...outputSection(target === "accepted" || target === "rejected" ? title : title.replace(name, code(name)), def, status));
     }
     lines.push("### Pattern table", "");
     lines.push(...patternTable(rows), "");

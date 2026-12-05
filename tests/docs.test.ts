@@ -399,3 +399,70 @@ describe("documents of a map", () => {
     expect(read()).toEqual(expected);
   });
 });
+
+describe("documents of the other responses", () => {
+  const spec = fixtureSpec("responses.select");
+  const selected = [{ spec, rows: buildMatrix(spec) }];
+  const responses = () => parse(docs.openapiDocument(selected)).paths["/records/{id}"].post.responses;
+
+  it.each([
+    { name: "one response for each status", read: () => Object.keys(responses()), expected: ["200", "400", "404", "409", "422"] },
+    { name: "the name of another response in its description", read: () => responses()["404"].description, expected: "Response not_found" },
+    {
+      name: "the schema of another response",
+      read: () => responses()["404"].content["application/json"].schema,
+      expected: { type: "object", required: ["code"], properties: { code: { type: "string", enum: ["missing", "removed"] } } },
+    },
+  ])("writes $name in the OpenAPI document", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+
+  it.each([{ name: "a document that passes the OpenAPI 3.1 schema", given: selected }])("returns $name", async ({ given }) => {
+    const result = await new Validator().validate(parse(docs.openapiDocument(given)));
+
+    expect(result.valid).toBe(true);
+  });
+
+  it.each([
+    { name: "the section of another response with an object body", expected: "Response `not_found` (status code 404)" },
+    { name: "the section of another response with a text body", expected: "Response `conflict` (status code 409)" },
+  ])("returns $name in the Markdown document", ({ expected }) => {
+    expect(docs.markdownDocument(selected)).toContain(expected);
+  });
+});
+
+describe("documents of the headers, the content type and the status of a response", () => {
+  const spec = fixtureSpec("responses.full");
+  const full = [{ spec, rows: buildMatrix(spec) }];
+  const responses = () => parse(docs.openapiDocument(full)).paths["/jobs/{id}"].post.responses;
+
+  it.each([
+    { name: "the response with the status default after the numbered ones", read: () => Object.keys(responses()), expected: ["201", "202", "400", "409", "410", "422", "default"] },
+    {
+      name: "a response without a body with its header",
+      read: () => responses()["202"],
+      expected: { description: "Response queued", headers: { "Retry-After": { required: true, schema: { type: "integer", minimum: 1 } } } },
+    },
+    { name: "a response without a body and without a header", read: () => responses()["410"], expected: { description: "Response gone" } },
+    { name: "the body under the content type of the response", read: () => Object.keys(responses()["400"].content), expected: ["application/problem+json"] },
+    { name: "an optional header without the key required", read: () => responses().default.headers, expected: { "X-Trace": { schema: { type: "string", minLength: 1 } } } },
+  ])("writes $name in the OpenAPI document", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+
+  it.each([{ name: "a document that passes the OpenAPI 3.1 schema", given: full }])("returns $name", async ({ given }) => {
+    const result = await new Validator().validate(parse(docs.openapiDocument(given)));
+
+    expect(result.valid).toBe(true);
+  });
+
+  it.each([
+    { name: "the words for a response without a body", expected: "Response `gone` (status code 410)\n\nNo body.\n" },
+    { name: "the row of a required header", expected: "| `Retry-After` | required | integer | at least 1 |" },
+    { name: "the content type of a response", expected: "Response for a rejected input (status code 400)\n\nContent type: `application/problem+json`\n" },
+    { name: "the words for the status default", expected: "Response `failure` (status code given by the handler callback)" },
+    { name: "the id of a rule as code in the title of its response", expected: "Response for an input that breaks the rule `since-for-full` (status code 422)" },
+  ])("returns $name in the Markdown document", ({ expected }) => {
+    expect(docs.markdownDocument(full)).toContain(expected);
+  });
+});
