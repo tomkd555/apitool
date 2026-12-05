@@ -260,11 +260,14 @@ const plainItems = (spec: Spec, location: Location): Item[] => spec.items.filter
 /** Whether the handler of `spec` reads a table of the items of `location`: the location has an item without a style, or has no item. */
 const hasTable = (spec: Spec, location: Location): boolean => spec.locations.includes(location) && (plainItems(spec, location).length > 0 || !spec.items.some((item) => item.location === location));
 
-/** Whether an item that the handler reads without a style has a union for its schema. */
-const hasUnionItem = (spec: Spec): boolean => spec.items.some((item) => item.location !== "body" && item.style === undefined && (item.schema.type === "anyOf" || item.schema.type === "oneOf"));
+/** Whether the text of a value of `schema` stays text where it is not JSON: a union takes it for a member, and the type `any` takes any value. */
+const readsEither = (schema: Schema): boolean => schema.type === "anyOf" || schema.type === "oneOf" || schema.type === "any";
+
+/** Whether an item that the handler reads without a style has a union or the type `any` for its schema. */
+const hasUnionItem = (spec: Spec): boolean => spec.items.some((item) => item.location !== "body" && item.style === undefined && readsEither(item.schema));
 
 /** How the handler reads the text of an item without a style: `text` as received, `json` as JSON, `either` as JSON where the text parses and as received otherwise. */
-const modeOf = (item: Item): "text" | "json" | "either" => (item.schema.type === "string" ? "text" : item.schema.type === "anyOf" || item.schema.type === "oneOf" ? "either" : "json");
+const modeOf = (item: Item): "text" | "json" | "either" => (item.schema.type === "string" ? "text" : readsEither(item.schema) ? "either" : "json");
 
 /** The lines of `READ` and `_item`; for a spec with a union item, `_item` takes the mode of the item in place of whether it is a string, with the branches that the modes of the items need. */
 function readLines(spec: Spec): string[] {

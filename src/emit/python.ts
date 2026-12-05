@@ -1,7 +1,7 @@
 import { decOf } from "../core/decimal.js";
 import { LEVEL_LIMIT, refersToItself } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { camelName, type Definition, definitionSchema, type Json, type Rule, type Schema, snakeName, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
+import { camelName, type Definition, definitionSchema, type Json, type ObjectSchema, type Rule, type Schema, snakeName, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
 import { outputRows } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
@@ -70,7 +70,7 @@ const adapterName = (definition: string): string => `_${definition}_ADAPTER`;
 /** Builds the model classes of one validator module, nested models first. */
 class Models {
   readonly classes: string[][] = [];
-  readonly uses = { annotated: false, levels: false, reentered: false, adapter: false, aliasType: false, union: false, members: false, oneOf: false, selected: false, string: false, integer: false, number: false, multiple: false, date: false, dateTime: false, uuid: false, literal: false, optional: false, nullable: false, nullWritten: false, additional: false, member: false, unique: false };
+  readonly uses = { annotated: false, levels: false, reentered: false, adapter: false, aliasType: false, union: false, members: false, oneOf: false, selected: false, string: false, integer: false, number: false, multiple: false, date: false, dateTime: false, uuid: false, literal: false, optional: false, nullable: false, nullWritten: false, additional: false, collected: false, patterned: false, counted: false, negated: false, member: false, unique: false };
   private readonly classNames = new Names();
   /** The name of the class or alias of each definition. */
   private readonly defined = new Map<string, string>();
@@ -95,7 +95,7 @@ class Models {
       const name = this.defined.get(definition.name) as string;
       const doc = `The definition \`\`${definition.name}\`\` of the spec.`;
       if (root.type === "object") {
-        this.model([name], root.properties, root.required, { extra: closedConfig(root), doc, fixedName: name, additional: root.additionalProperties || undefined });
+        this.model([name], root.properties, root.required, { extra: closedConfig(root), doc, fixedName: name, additional: root.additionalProperties || undefined, keywords: root });
       } else {
         // The alias leaves null to the places that use it, as a model class does.
         const lines = this.typedLines(root, "", [name]);
@@ -174,12 +174,16 @@ class Models {
     const annotated = (base: string[], extras: string[]): string[] => (extras.length === 0 ? base : this.annotate(base, extras, indent));
     const field = (argument: string): string => `Field(${argument})`;
     switch (schema.type) {
-      case "any":
-        return ["Any"];
+      case "any": {
+        if (schema.not === undefined) return ["Any"];
+        this.uses.annotated = this.uses.negated = this.uses.members = true;
+        const inner = this.typeLines(schema.not, `${indent}        `, [...path, "not"]);
+        return ["Annotated[", `${indent}    Any,`, `${indent}    _outside(`, `${indent}        ${inner[0] as string}`, ...inner.slice(1), `${indent}    ),`, `${indent}]`];
+      }
       case "string": {
-        if (schema.enum !== undefined) {
+        if (schema.enum !== undefined || schema.const !== undefined) {
           this.uses.literal = true;
-          return [`Literal[${schema.enum.map(quote).join(", ")}]`];
+          return [`Literal[${(schema.enum ?? [schema.const as string]).map(quote).join(", ")}]`];
         }
         this.uses.string = true;
         const extras: string[] = ["BeforeValidator(_string)"];
@@ -207,6 +211,10 @@ class Models {
         if (integer) this.uses.integer = true;
         else this.uses.number = true;
         const extras: string[] = [`BeforeValidator(${integer ? "_integer" : "_number"})`];
+        if (schema.const !== undefined) {
+          extras.push(field(`ge=${schema.const}, le=${schema.const}`));
+          return annotated([integer ? "int" : "float"], extras);
+        }
         if (schema.minimum !== undefined) extras.push(field(`ge=${schema.minimum}`));
         if (schema.exclusiveMinimum !== undefined) extras.push(field(`gt=${schema.exclusiveMinimum}`));
         if (schema.maximum !== undefined) extras.push(field(`le=${schema.maximum}`));
@@ -227,7 +235,10 @@ class Models {
         return annotated([integer ? "int" : "float"], extras);
       }
       case "boolean":
-        return ["bool"];
+        if (schema.const === undefined) return ["bool"];
+        // A `Literal` takes 1 for True, so the strict `bool` decides the type and `_member` the value.
+        this.uses.member = true;
+        return annotated(["bool"], [`AfterValidator(partial(_member, members=(${literal(schema.const)},)))`]);
       case "array": {
         const inner = this.typeLines(schema.items, `${indent}    `, [...path, "item"]);
         const first = inner[0] as string;
@@ -249,7 +260,7 @@ class Models {
         return annotated(base, extras);
       }
       case "object":
-        return [this.model(path, schema.properties, schema.required, { extra: closedConfig(schema), additional: schema.additionalProperties || undefined })];
+        return [this.model(path, schema.properties, schema.required, { extra: closedConfig(schema), additional: schema.additionalProperties || undefined, keywords: schema })];
       case "anyOf":
       case "oneOf":
         return this.union(schema, indent, path);
@@ -289,28 +300,58 @@ class Models {
     path: string[],
     properties: Array<{ name: string; schema: Schema }>,
     required: string[],
-    options: { extra?: string[]; doc?: string; fixedName?: string; additional?: Schema; levelled?: string[] } = {},
+    options: { extra?: string[]; doc?: string; fixedName?: string; additional?: Schema; keywords?: ObjectSchema; levelled?: string[] } = {},
   ): string {
-    const { doc, fixedName, additional, levelled = [] } = options;
+    const { doc, fixedName, additional, keywords, levelled = [] } = options;
     let extra = options.extra ?? [];
-    if (additional !== undefined) {
-      // The keys outside `properties` form one mapping, which a validator collects and the serializer writes back in place.
-      this.uses.additional = true;
-      let key = "additional";
-      while (properties.some((property) => property.name === key)) key += "_";
-      extra = [
-        ...extra,
-        ...(extra.length > 0 ? [""] : []),
-        `    ADDITIONAL: ClassVar[Optional[str]] = ${quote(key)}`,
-        "",
-        '    @model_validator(mode="before")',
-        "    @classmethod",
-        "    def _additional(cls, data: Any) -> Any:",
-        `        return _collect(data, frozenset({${properties.map((property) => quote(property.name)).join(", ")}}), ${quote(key)})`,
-      ];
-      this.uses.optional = true;
-      properties = [...properties, { name: key, schema: MAP_MARK }];
-      required = [...required, key];
+    const patterns = keywords?.patternProperties ?? [];
+    const [min, max] = [keywords?.minProperties, keywords?.maxProperties];
+    const sizes = min === undefined && max === undefined ? undefined : `range(${min ?? 0}, ${max === undefined ? "2**53" : max + 1})`;
+    // The keys outside `properties` form mappings, which a validator collects and the serializer writes back in place.
+    const maps: Array<{ key: string; schema: Schema }> = [];
+    if (additional !== undefined || patterns.length > 0 || sizes !== undefined) {
+      const mapKey = (wanted: string): string => {
+        let key = wanted;
+        while (properties.some((property) => property.name === key) || maps.some((map) => map.key === key)) key += "_";
+        return key;
+      };
+      const declared = `frozenset({${properties.map((property) => quote(property.name)).join(", ")}})`;
+      // The count runs on the keys as received, before a model drops the keys it leaves out.
+      let data = "data";
+      if (sizes !== undefined) {
+        this.uses.counted = true;
+        data = `_count(data, ${sizes})`;
+      }
+      const lines: string[] = [];
+      if (patterns.length > 0) {
+        this.uses.patterned = true;
+        this.uses.optional = true;
+        for (const [at, { schema }] of patterns.entries()) maps.push({ key: mapKey(`pattern_${at + 1}`), schema });
+        const pairs = patterns.map(({ pattern }, at) => `(${quote((maps[at] as { key: string }).key)}, TypeAdapter(Annotated[str, Field(pattern=${quote(translatePattern(pattern, "rust"))})]))`);
+        this.uses.annotated = true;
+        lines.push(`    PATTERNS: ClassVar[tuple[tuple[str, Any], ...]] = (${pairs.join(", ")},)`);
+      }
+      let other = "";
+      if (additional !== undefined) {
+        this.uses.additional = true;
+        this.uses.optional = true;
+        const key = mapKey("additional");
+        maps.push({ key, schema: additional });
+        lines.push(`    ADDITIONAL: ClassVar[Optional[str]] = ${quote(key)}`);
+        other = quote(key);
+      }
+      if (patterns.length > 0) {
+        const closed = keywords?.additionalProperties === false;
+        lines.push("", '    @model_validator(mode="before")', "    @classmethod", "    def _patterned(cls, data: Any) -> Any:", `        return _distribute(${data}, ${declared}, cls.PATTERNS${other === "" ? "" : `, other=${other}`}${closed ? ", closed=True" : ""})`);
+      } else if (additional !== undefined) {
+        this.uses.collected = true;
+        lines.push("", '    @model_validator(mode="before")', "    @classmethod", "    def _additional(cls, data: Any) -> Any:", `        return _collect(${data}, ${declared}, ${other})`);
+      } else {
+        lines.push('    @model_validator(mode="before")', "    @classmethod", "    def _counted(cls, data: Any) -> Any:", `        return ${data}`);
+      }
+      extra = [...extra, ...(extra.length > 0 ? [""] : []), ...lines];
+      properties = [...properties, ...maps.map(({ key }) => ({ name: key, schema: MAP_MARK }))];
+      required = [...required, ...maps.map(({ key }) => key)];
     }
     const fields: string[] = [];
     const nullable: string[] = [];
@@ -318,7 +359,7 @@ class Models {
     const names = new Names();
     for (const property of properties) {
       const name = fieldName(names, property.name);
-      let lines = property.schema === MAP_MARK ? this.mapLines(additional as Schema, [...path, property.name]) : this.typeLines(property.schema, "    ", [...path, property.name]);
+      let lines = property.schema === MAP_MARK ? this.mapLines((maps.find((map) => map.key === property.name) as { schema: Schema }).schema, [...path, property.name]) : this.typeLines(property.schema, "    ", [...path, property.name]);
       if (levelled.includes(property.name)) {
         // The check of the levels runs first, so that no model walks a value of more levels.
         this.uses.levels = true;
@@ -329,7 +370,8 @@ class Models {
         nullable.push(name);
         if (required.includes(property.name)) written.push(`${quote(name)}: ${quote(property.name)}`);
       }
-      if (required.includes(property.name) || property.schema.nullable) {
+      // A type `any` with `not` takes null itself, and `Optional` would skip the check of `not` for null.
+      if (required.includes(property.name) || property.schema.nullable || (property.schema.type === "any" && property.schema.not !== undefined)) {
         // A nullable type is already `Optional`; without a default it stays required.
         const argument = required.includes(property.name) ? "" : "default=None, ";
         const last = lines[lines.length - 1] as string;
@@ -372,7 +414,7 @@ const MAP_MARK: Schema = { type: "object", properties: [], required: [] };
 
 /** The lines that make a model refuse an undeclared key, for a schema that leaves such keys out. */
 function closedConfig(schema: Schema): string[] {
-  return schema.type === "object" && schema.additionalProperties === false ? ['    model_config = ConfigDict(extra="forbid")'] : [];
+  return schema.type === "object" && schema.additionalProperties === false && schema.patternProperties === undefined ? ['    model_config = ConfigDict(extra="forbid")'] : [];
 }
 
 /** A class name stem: an id gives none when it starts with a digit or holds no letter or digit. */
@@ -523,21 +565,62 @@ const HELPERS = {
     "    known = {name: value for name, value in data.items() if name in declared}",
     '    return {**known, key: {name: value for name, value in data.items() if name not in declared and name != "__proto__"}}',
   ],
+  count: [
+    "def _count(data: Any, sizes: range) -> Any:",
+    '    """Refuse a mapping with a count of keys outside ``sizes``: the keys that a model leaves out count too."""',
+    "    if isinstance(data, dict) and len(data) not in sizes:",
+    '        raise ValueError("the count of properties is out of range")',
+    "    return data",
+  ],
+  distribute: [
+    "def _matches(pattern: TypeAdapter[str], name: str) -> bool:",
+    '    """Return whether ``pattern`` matches ``name`` anywhere in it."""',
+    "    try:",
+    "        pattern.validate_python(name)",
+    "    except ValidationError:",
+    "        return False",
+    "    return True",
+    "",
+    "",
+    "def _distribute(data: Any, declared: frozenset[str], patterns: tuple[tuple[str, TypeAdapter[str]], ...], other: Optional[str] = None, closed: bool = False) -> Any:",
+    '    """Move the keys of ``data`` outside ``declared`` into the mapping of each pattern that matches the key, else into ``other``; refuse them when ``closed``."""',
+    "    if not isinstance(data, dict):",
+    "        return data",
+    "    result = {name: value for name, value in data.items() if name in declared}",
+    "    for key, _ in patterns:",
+    "        result[key] = {}",
+    "    if other is not None:",
+    "        result[other] = {}",
+    "    for name, value in data.items():",
+    "        if name in declared:",
+    "            continue",
+    '        # The key ``__proto__`` matches no pattern and is no value of ``other``.',
+    '        matched = [] if name == "__proto__" else [key for key, pattern in patterns if _matches(pattern, name)]',
+    "        for key in matched:",
+    "            result[key][name] = value",
+    "        if matched:",
+    "            continue",
+    "        if closed:",
+    '            raise ValueError("the property is not declared")',
+    '        if other is not None and name != "__proto__":',
+    "            result[other][name] = value",
+    "    return result",
+  ],
   members: [
     "def _adapter(member: Any) -> Any:",
     '    """Return the adapter that validates a value as ``member`` does, with the strict types of the models."""',
     "    bare = isinstance(member, type) and issubclass(member, BaseModel)",
     "    return TypeAdapter(member, config=None if bare else _Model.model_config)",
   ],
-  oneOf: [
+  accepted: [
     "def _accepted(member: Any, value: Any) -> list[Any]:",
     '    """Return the value as ``member`` validates it, in a list, or an empty list when ``member`` refuses ``value``."""',
     "    try:",
     "        return [member.validate_python(value)]",
     "    except ValidationError:",
     "        return []",
-    "",
-    "",
+  ],
+  oneOf: [
     "def _one_of(members: list[Any], value: Any) -> Any:",
     '    """Return the value as the one member that accepts ``value`` validates it."""',
     "    # The search for a second member ends at the first one that accepts.",
@@ -552,6 +635,18 @@ const HELPERS = {
     '    """Return the validator of a ``oneOf`` over the member ``types``."""',
     "    members = [_adapter(member) for member in types]",
     "    return WrapValidator(lambda value, handler: _one_of(members, value))",
+  ],
+  negated: [
+    "def _outside(member: Any) -> AfterValidator:",
+    '    """Return the validator of a ``not`` over the ``member`` type: it refuses a value that ``member`` accepts."""',
+    "    adapter = _adapter(member)",
+    "",
+    "    def check(value: Any) -> Any:",
+    "        if _accepted(adapter, value):",
+    '            raise ValueError("the value meets the schema under not")',
+    "        return value",
+    "",
+    "    return AfterValidator(check)",
   ],
   selected: [
     "def _select(name: str, members: dict[str, Any], value: Any) -> Any:",
@@ -579,7 +674,7 @@ const HELPERS = {
     "        row = [inner for holder in holders for inner in (holder.values() if isinstance(holder, dict) else holder)]",
     '    raise ValueError("the value holds more than 100 levels")',
   ],
-  model: (nullable: boolean, nullWritten: boolean, additional: boolean): string[] => [
+  model: (nullable: boolean, nullWritten: boolean, additional: boolean, patterned: boolean): string[] => [
     `def _refuse_null(model: ${nullable ? '"_Model"' : "BaseModel"}) -> None:`,
     nullable
       ? '    """Refuse a key given with null where the schema leaves null out: a missing key and null are different inputs."""'
@@ -597,14 +692,15 @@ const HELPERS = {
     ...(nullable ? ["    NULLABLE: ClassVar[frozenset[str]] = frozenset()"] : []),
     ...(nullWritten ? ["    NULL_WRITTEN: ClassVar[dict[str, str]] = {}"] : []),
     ...(additional ? ["    ADDITIONAL: ClassVar[Optional[str]] = None"] : []),
-    ...(nullable || additional ? [""] : []),
+    ...(patterned ? ["    PATTERNS: ClassVar[tuple[tuple[str, Any], ...]] = ()"] : []),
+    ...(nullable || additional || patterned ? [""] : []),
     '    model_config = ConfigDict(strict=True, extra="ignore")',
     "",
     '    @model_validator(mode="after")',
     '    def _null_refused(self) -> "_Model":',
     "        _refuse_null(self)",
     "        return self",
-    ...(nullWritten || additional
+    ...(nullWritten || additional || patterned
       ? [
           "",
           '    @model_serializer(mode="wrap")',
@@ -620,6 +716,7 @@ const HELPERS = {
               ]
             : []),
           ...(additional ? ["        if self.ADDITIONAL is not None:", "            data.update(data.pop(self.ADDITIONAL))"] : []),
+          ...(patterned ? ["        for key, _ in self.PATTERNS:", "            data.update(data.pop(key))"] : []),
           "        return data",
         ]
       : []),
@@ -670,7 +767,7 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   const output = (name: string, doc: string, schema: Schema | undefined): void => {
     if (schema === undefined) return;
     if (schema.type === "object" && schema.definition === undefined) {
-      models.model([name], schema.properties, schema.required, { extra: closedConfig(schema), doc, fixedName: name, additional: schema.additionalProperties || undefined });
+      models.model([name], schema.properties, schema.required, { extra: closedConfig(schema), doc, fixedName: name, additional: schema.additionalProperties || undefined, keywords: schema });
       return;
     }
     const lines = models.typeLines(schema, "", [name]);
@@ -705,21 +802,21 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   if (uses.date || uses.uuid) w.line("import re");
   if (uses.multiple) w.line("from fractions import Fraction");
   if (uses.multiple || uses.member) w.line("from functools import partial");
-  const typing = [...(uses.annotated ? ["Annotated"] : []), "Any", ...(uses.nullable || uses.additional ? ["ClassVar"] : []), ...(uses.literal ? ["Literal"] : []), ...(uses.optional ? ["Optional"] : []), ...(uses.union ? ["Union"] : [])];
+  const typing = [...(uses.annotated ? ["Annotated"] : []), "Any", ...(uses.nullable || uses.additional || uses.patterned ? ["ClassVar"] : []), ...(uses.literal ? ["Literal"] : []), ...(uses.optional ? ["Optional"] : []), ...(uses.union ? ["Union"] : [])];
   w.line(`from typing import ${typing.join(", ")}`);
   w.line();
   const pydantic = [
-    ...(uses.date || uses.uuid || uses.multiple || uses.member || uses.unique ? ["AfterValidator"] : []),
+    ...(uses.date || uses.uuid || uses.multiple || uses.member || uses.unique || uses.negated ? ["AfterValidator"] : []),
     "BaseModel",
     ...(uses.string || uses.integer || uses.number || uses.levels ? ["BeforeValidator"] : []),
     "ConfigDict",
     "Field",
     ...(uses.reentered ? ["PlainValidator"] : []),
-    ...(uses.nullWritten || uses.additional ? ["SerializerFunctionWrapHandler"] : []),
-    ...(uses.adapter || uses.members ? ["TypeAdapter"] : []),
+    ...(uses.nullWritten || uses.additional || uses.patterned ? ["SerializerFunctionWrapHandler"] : []),
+    ...(uses.adapter || uses.members || uses.patterned ? ["TypeAdapter"] : []),
     "ValidationError",
     ...(uses.oneOf || uses.selected ? ["WrapValidator"] : []),
-    ...(uses.nullWritten || uses.additional ? ["model_serializer"] : []),
+    ...(uses.nullWritten || uses.additional || uses.patterned ? ["model_serializer"] : []),
     "model_validator",
   ];
   w.line(`from pydantic import ${pydantic.join(", ")}`);
@@ -738,12 +835,16 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   helper(HELPERS.date, "date");
   helper(HELPERS.dateTime, "dateTime");
   helper(HELPERS.uuid, "uuid");
-  helper(HELPERS.collect, "additional");
+  helper(HELPERS.count, "counted");
+  helper(HELPERS.collect, "collected");
+  helper(HELPERS.distribute, "patterned");
   helper(HELPERS.levels, "levels");
   helper(HELPERS.members, "members");
+  if (uses.oneOf || uses.negated) helper(HELPERS.accepted);
+  helper(HELPERS.negated, "negated");
   helper(HELPERS.oneOf, "oneOf");
   helper(HELPERS.selected, "selected");
-  helper(HELPERS.model(uses.nullable, uses.nullWritten, uses.additional));
+  helper(HELPERS.model(uses.nullable, uses.nullWritten, uses.additional, uses.patterned));
   for (const lines of [...definitionClasses, ...inputClasses, ...(rules.length > 0 ? [rules] : []), inputClass, ...outputClasses]) {
     w.line().line();
     w.block(lines);
@@ -880,6 +981,9 @@ const CHECK_CASES: Array<{ helper: string; id: string; call: string; value: stri
   { helper: "_select", id: "select-key-outside-the-mapping", call: 'partial(_select, "kind", {"a": TypeAdapter(dict)})', value: '{"kind": "b"}', cause: "no member is selected" },
   { helper: "_select", id: "select-key-that-is-no-text", call: 'partial(_select, "kind", {"a": TypeAdapter(dict)})', value: '{"kind": ["a"]}', cause: "no member is selected" },
   { helper: "_select", id: "select-member-of-the-key", call: 'partial(_select, "kind", {"a": TypeAdapter(dict)})', value: '{"kind": "a"}' },
+  { helper: "_count", id: "count-value-that-is-no-mapping", call: "partial(_count, sizes=range(1, 2))", value: "[1, 2]" },
+  { helper: "_distribute", id: "distribute-value-that-is-no-mapping", call: "partial(_distribute, declared=frozenset(), patterns=())", value: "[1]" },
+  { helper: "_distribute", id: "distribute-proto-key-of-closed-mapping", call: "partial(_distribute, declared=frozenset(), patterns=(), closed=True)", value: '{"__proto__": 1}', cause: "the property is not declared" },
   { helper: "_collect", id: "collect-value-that-is-no-mapping", call: 'partial(_collect, declared=frozenset({"a"}), key="b")', value: "[1]" },
   { helper: "_refuse_null", id: "null-for-key", call: "_refuse_null", value: 'SimpleNamespace(model_fields_set={"key"}, key=None)', cause: "null is not a value" },
 ];
@@ -940,7 +1044,7 @@ def ${helper}(`)).map((entry) =>
   const adapted = checked.includes("_one_of") || checked.includes("_select");
   w.line("import json");
   if (checked.includes("_multiple_of")) w.line("from fractions import Fraction");
-  if (["_multiple_of", "_member", "_collect", "_one_of", "_select"].some((name) => checked.includes(name))) w.line("from functools import partial");
+  if (["_multiple_of", "_member", "_count", "_distribute", "_collect", "_one_of", "_select"].some((name) => checked.includes(name))) w.line("from functools import partial");
   w.line("from pathlib import Path");
   if (checked.includes("_refuse_null")) w.line("from types import SimpleNamespace");
   w.line();
