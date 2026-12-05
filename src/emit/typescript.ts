@@ -38,10 +38,11 @@ function regexLiteral(source: string): string {
 
 const hasFormat = (format: string) => (part: Schema): boolean => part.type === "string" && part.format === format;
 
-const hasDecimalMultiple = (part: Schema): boolean => part.type === "number" && part.multipleOf !== undefined;
+// A `const` is judged as a literal, so the checks of the multiple are not written.
+const hasDecimalMultiple = (part: Schema): boolean => part.type === "number" && part.multipleOf !== undefined && part.const === undefined;
 
 /** Whether a number schema has a `multipleOf` other than a power of ten. */
-const hasMantissa = (part: Schema): boolean => part.type === "number" && part.multipleOf !== undefined && decOf(part.multipleOf).m !== 1n;
+const hasMantissa = (part: Schema): boolean => part.type === "number" && hasDecimalMultiple(part) && decOf(part.multipleOf as number).m !== 1n;
 
 /** Whether a schema of `spec` is an integer of the format int64, in the items, the bodies, the headers of the responses and the definitions. */
 export function hasInt64(spec: Spec): boolean {
@@ -266,13 +267,17 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
       if (schema.maxProperties !== undefined) lines.push(chain(`.refine((value) => Object.keys(Object(value)).length <= ${schema.maxProperties})`));
       if (patterns !== undefined) {
         const rest = schema.additionalProperties === undefined ? ["true"] : schema.additionalProperties === false ? ["false"] : zodLines(schema.additionalProperties, `${indent}      `, inside);
-        lines.push(chain(".refine((value) =>"), `${indent}    judgesNames(`, `${indent}      value,`, `${indent}      ${list(schema.properties.map((property) => property.name))},`, `${indent}      [`);
+        lines.push(chain(".refine((value) =>"), `${indent}    judgesNames(`, `${indent}      value,`, `${indent}      [`);
         for (const entry of patterns) {
           const judged = zodLines(entry.schema, `${indent}        `, inside);
           judged.push(`${judged.pop() as string}],`);
           lines.push(`${indent}        [${regexLiteral(translatePattern(entry.pattern, "js"))}, ${judged[0] as string}`, ...judged.slice(1));
         }
-        lines.push(`${indent}      ],`, `${indent}      ${rest[0] as string}`, ...rest.slice(1), `${indent}    ),`, chain(")"));
+        // The names of the declared properties follow the other arguments, and are left out where there is none.
+        if (schema.properties.length > 0) rest.push(`${rest.pop() as string},`);
+        lines.push(`${indent}      ],`, `${indent}      ${rest[0] as string}`, ...rest.slice(1));
+        if (schema.properties.length > 0) lines.push(`${indent}      ${list(schema.properties.map((property) => property.name))}`);
+        lines.push(`${indent}    ),`, chain(")"));
       }
       const inner = objectLines(schema, `${indent}    `, place);
       lines.push(chain(".pipe("), `${indent}    ${inner[0] as string}`, ...inner.slice(1), chain(")"));
@@ -386,7 +391,7 @@ const hasPlainString = (part: Schema): boolean => part.type === "string" && part
 const WIDEN_HELPER = [
   "/** The bigint of `value` where it is a number that is an integer; any other value stays. */",
   "function widen(value: unknown): unknown {",
-  '  return typeof value === "number" && Number.isInteger(value) ? BigInt(value) : value;',
+  "  return Number.isInteger(value) ? BigInt(value as number) : value;",
   "}",
 ];
 
@@ -397,13 +402,16 @@ const NARROW_HELPER = [
   "}",
 ];
 
-/** The reader of JSON text for the code of a spec with an integer of the format int64; it keeps every digit of an integer that a double cannot hold. */
+/**
+ * The reader of JSON text for the code of a spec with an integer of the format int64; it keeps every digit of an integer that a double cannot hold.
+ * The source text of a string and of `true`, `false` and `null` is no integer text, and an array or an object has no source, so only a number is read as a bigint.
+ */
 export const PARSE_JSON = [
   "/** The JSON value of `text`. An integer whose double shows other digits is a bigint. */",
   "function parseJson(text: string): unknown {",
   "  // The third argument of a reviver holds the source text of a primitive value.",
   "  const revive = (_key: string, value: unknown, context: { source: string }): unknown =>",
-  '    typeof value === "number" && /^-?[0-9]+$/.test(context.source) && String(value) !== String(BigInt(context.source)) ? BigInt(context.source) : value;',
+  "    /^-?[0-9]+$/.test(context.source) && String(value) !== String(BigInt(context.source)) ? BigInt(context.source) : value;",
   "  return JSON.parse(text, revive as (key: string, value: unknown) => unknown);",
   "}",
 ];
@@ -423,10 +431,10 @@ const LEVELS_HELPER = [
 
 const NAMES_HELPER = [
   "/** Whether each property of `value` outside `declared` meets the schemas of the patterns its name matches, or `rest` where none matches. */",
-  "function judgesNames(value: unknown, declared: string[], patterns: Array<[RegExp, z.ZodType]>, rest: boolean | z.ZodType): boolean {",
+  "function judgesNames(value: unknown, patterns: Array<[RegExp, z.ZodType]>, rest: boolean | z.ZodType, declared?: string[]): boolean {",
   "  const object = Object(value) as Record<string, unknown>;",
   "  return Object.keys(object).every((name) => {",
-  "    if (declared.includes(name)) return true;",
+  "    if (declared?.includes(name)) return true;",
   '    const matching = name === "__proto__" ? [] : patterns.filter(([pattern]) => pattern.test(name));',
   "    if (matching.length > 0) return matching.every(([, schema]) => schema.safeParse(object[name]).success);",
   '    return typeof rest === "boolean" ? rest : name === "__proto__" || rest.safeParse(object[name]).success;',
