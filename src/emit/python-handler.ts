@@ -77,12 +77,41 @@ const FIELDS = [
   '_INDEX = re.compile(r"(?:0|[1-9][0-9]*)?")',
   "",
   "",
+  "@dataclass",
+  "class _Shape:",
+  '    """How the texts at a place and under it are read: as JSON for ``as_json``, else as received.',
+  "",
+  "    ``items`` is the shape of the elements of an array. ``properties`` and ``other`` are the shapes of the named",
+  "    properties of an object and of its other properties.",
+  '    """',
+  "",
+  "    as_json: bool",
+  "    items: Any",
+  "    properties: dict[str, Any]",
+  "    other: Any",
+  "",
+  "",
+  "_AS_TEXT = _Shape(False, None, {}, None)",
+  "_AS_TEXT.items = _AS_TEXT",
+  "_AS_TEXT.other = _AS_TEXT",
+  "_AS_JSON = _Shape(True, _AS_TEXT, {}, _AS_TEXT)",
+  "",
+  "",
   "class _Branch:",
   '    """The places under an object or an array of a form."""',
   "",
   "    def __init__(self, array: bool) -> None:",
   "        self.array = array",
   "        self.children: dict[str, Any] = {}",
+  "",
+  "",
+  "class _Text:",
+  '    """A text of a form. Its ``array`` is None, which tells it from a branch."""',
+  "",
+  "    array = None",
+  "",
+  "    def __init__(self, text: str) -> None:",
+  "        self.text = text",
   "",
   "",
   "def _steps(name: str) -> list[str]:",
@@ -96,46 +125,48 @@ const FIELDS = [
   '    return [match[1], *match[2][1:-1].split("][")]',
   "",
   "",
-  "def _place(holder: dict[str, Any], path: list[str], text: str) -> bool:",
-  '    """Put ``text`` at ``path`` under ``holder``.',
+  "def _place(root: dict[str, Any], path: list[str], text: str) -> bool:",
+  '    """Put ``text`` at the place that ``path`` leads to under ``root``.',
   "",
   "    Return False for a place that holds a value already or a value of another kind.",
   '    """',
-  "    in_array = False",
-  "    for step, after in zip(path, path[1:]):",
-  '        key = str(len(holder)) if in_array and step == "" else step',
-  "        array = _INDEX.fullmatch(after) is not None",
-  "        found = holder.setdefault(key, _Branch(array))",
-  "        if isinstance(found, str) or found.array != array:",
+  "    holder = root",
+  "    key = path[0]",
+  "    for step in path[1:]:",
+  "        array = _INDEX.fullmatch(step) is not None",
+  "        node = holder.setdefault(key, _Branch(array))",
+  "        if node.array != array:",
   "            return False",
-  "        holder, in_array = found.children, array",
-  '    key = str(len(holder)) if in_array and path[-1] == "" else path[-1]',
+  "        holder = node.children",
+  "        # An empty step stands for the next element of the array.",
+  '        key = str(len(holder)) if step == "" else step',
   "    if key in holder:",
   "        return False",
-  "    holder[key] = text",
+  "    holder[key] = _Text(text)",
   "    return True",
   "",
   "",
-  "def _value_of(node: Any, shape: Any) -> Any:",
-  '    """Return the value of ``node`` read by ``shape``.',
+  "def _whole(node: Any) -> bool:",
+  '    """Return whether each array at or under ``node`` holds its elements under the indices from 0 on."""',
+  "    if node.array is None:",
+  "        return True",
+  "    return all((not node.array or str(index) in node.children) and _whole(child) for index, child in enumerate(node.children.values()))",
   "",
-  "    A text stays as received for ``True`` and outside a shape, else it is read as JSON.",
-  "    Raise ValueError for an array whose indices leave a gap.",
+  "",
+  "def _value_of(node: Any, shape: _Shape) -> Any:",
+  '    """Return the value of ``node``.',
+  "",
+  "    A text is read by ``shape``, and the places under an array or an object by the shapes that ``shape`` holds for them.",
   '    """',
-  "    if isinstance(node, str):",
-  "        return node if shape is True or shape is None else _read(node)",
-  "    held = shape if isinstance(shape, dict) else {}",
+  "    if node.array is None:",
+  "        return _read(node.text) if shape.as_json else node.text",
   "    if node.array:",
-  "        elements = [node.children.get(str(index)) for index in range(len(node.children))]",
-  "        if None in elements:",
-  "            raise ValueError",
-  '        return [_value_of(element, held.get("items")) for element in elements]',
-  '    properties = held.get("properties", {})',
-  '    return {name: _value_of(child, properties.get(name, held.get("other"))) for name, child in node.children.items()}',
+  "        return [_value_of(node.children[str(index)], shape.items) for index in range(len(node.children))]",
+  "    return {name: _value_of(child, shape.properties.get(name, shape.other)) for name, child in node.children.items()}",
   "",
   "",
-  "def _fields(pairs: list[tuple[str, str]], shapes: dict[str, Any]) -> dict[str, Any] | None:",
-  '    """Return the fields that ``pairs`` hold, read by ``shapes``.',
+  "def _fields(pairs: list[tuple[str, str]], shape: _Shape) -> dict[str, Any] | None:",
+  '    """Return the value of the fields that ``pairs`` hold, read by ``shape``.',
   "",
   "    The result is None when the decoding rule cannot read the pairs.",
   '    """',
@@ -144,9 +175,10 @@ const FIELDS = [
   "        if not _place(root.children, _steps(name), text):",
   "            return None",
   "    try:",
-  '        return _value_of(root, {"properties": shapes})',
-  "    except (ValueError, RecursionError):",
+  "        complete = _whole(root)",
+  "    except RecursionError:",
   "        return None",
+  "    return _value_of(root, shape) if complete else None",
 ];
 
 const FORM = [
@@ -161,25 +193,45 @@ const FORM = [
   '    """',
   "    if _BROKEN_PERCENT.search(text):",
   "        return None",
-  "    pairs = []",
   "    try:",
-  '        for part in text.split("&"):',
-  "            if part:",
-  '                name, _, value = part.partition("=")',
-  '                pairs.append((urllib.parse.unquote_plus(name, errors="strict"), urllib.parse.unquote_plus(value, errors="strict")))',
+  '        pairs = urllib.parse.parse_qsl(text, keep_blank_values=True, errors="strict")',
   "    except UnicodeDecodeError:",
   "        return None",
-  "    return _fields(pairs, BODY_SHAPES)",
+  "    return _fields(pairs, BODY)",
 ];
 
-/** The shape by which the texts of a value of `schema` are read: True as received, False as JSON, or by the items or properties of an array or an object. */
+/** The shape by which the texts of a value of `schema` are read: `_AS_TEXT` for a string, else `_AS_JSON` or a `_Shape` that holds the shapes under the value. */
 function shapeOf(schema: Schema): string {
-  if (schema.type === "string") return "True";
-  if (schema.type === "array") return `{"items": ${shapeOf(schema.items)}}`;
-  if (schema.type !== "object") return "False";
-  const properties = schema.properties.map((property) => `${quote(property.name)}: ${shapeOf(property.schema)}`);
-  const other = typeof schema.additionalProperties === "object" ? `, "other": ${shapeOf(schema.additionalProperties)}` : "";
-  return `{"properties": {${properties.join(", ")}}${other}}`;
+  if (schema.type === "string") return "_AS_TEXT";
+  if (schema.type === "array") {
+    const items = shapeOf(schema.items);
+    return items === "_AS_TEXT" ? "_AS_JSON" : `_Shape(True, ${items}, {}, _AS_TEXT)`;
+  }
+  if (schema.type !== "object") return "_AS_JSON";
+  const other = typeof schema.additionalProperties === "object" ? shapeOf(schema.additionalProperties) : "_AS_TEXT";
+  // A named property that is read as received needs an entry where the other properties are read otherwise.
+  const entries = propertyEntries(schema.properties, other !== "_AS_TEXT");
+  return entries.length === 0 && other === "_AS_TEXT" ? "_AS_JSON" : `_Shape(True, _AS_TEXT, {${entries.join(", ")}}, ${other})`;
+}
+
+/** The entries of the `properties` of a shape for the named schemas; a string has one only with `all`. */
+function propertyEntries(properties: Array<{ name: string; schema: Schema }>, all: boolean): string[] {
+  return properties.flatMap((property) => {
+    const shape = shapeOf(property.schema);
+    return shape === "_AS_TEXT" && !all ? [] : [`${quote(property.name)}: ${shape}`];
+  });
+}
+
+/** The shape of the fields that the named schemas hold. */
+const rootShape = (properties: Array<{ name: string; schema: Schema }>): string => `_Shape(False, _AS_TEXT, {${propertyEntries(properties, false).join(", ")}}, _AS_TEXT)`;
+
+/** The module constants that hold the shapes of the fields to read: `DEEP` for the query items with the style deepObject, `BODY` for the body of a form. */
+function roots(spec: Spec): string[] {
+  const roots: string[] = [];
+  const of = (location: Location, keep: (item: Item) => boolean) => rootShape(spec.items.filter((item) => item.location === location && keep(item)));
+  if (styledItems(spec).some((item) => item.style === "deepObject")) roots.push(`DEEP = ${of("query", (item) => item.style === "deepObject")}`);
+  if (spec.requestContentType !== undefined) roots.push(`BODY = ${of("body", () => true)}`);
+  return roots;
 }
 
 /** The items of `location` that the handler reads without a style. */
@@ -202,9 +254,9 @@ function styledLines(item: Item, received: string): string[] {
     return [
       `    own = [pair for pair in pairs if _steps(pair[0])[0] == ${name}]`,
       "    if own:",
-      `        fields = _fields(own, {${name}: ${shapeOf(item.schema)}})`,
-      "        # Pairs that the rule cannot read give the first text, which the schema rejects.",
-      `        query[${name}] = own[0][1] if fields is None else fields[${name}]`,
+      "        fields = _fields(own, DEEP)",
+      "        # Pairs that the rule cannot read give a value that the schema rejects.",
+      `        query[${name}] = _NOT_JSON if fields is None else fields[${name}]`,
     ];
   }
   if (item.style === "form") {
@@ -332,10 +384,6 @@ function constantLines(spec: Spec): string[] {
     const items = plainItems(spec, location);
     lines.push(`${ITEMS_NAME[location]}: list[tuple[str, bool]] = [${items.map((item) => `(${quote(item.name)}, ${bool(item.schema.type === "string")})`).join(", ")}]`);
   }
-  if (spec.requestContentType !== undefined) {
-    const shapes = spec.items.filter((item) => item.location === "body").map((item) => `${quote(item.name)}: ${shapeOf(item.schema)}`);
-    lines.push("", "# How the texts of each body field are read: True as received, False as JSON, or by the items or properties of an array or an object.", `BODY_SHAPES: dict[str, Any] = {${shapes.join(", ")}}`);
-  }
   if (hasReplies(spec)) return lines;
   const typed = featuresOf(spec).typed;
   lines.push("", `ACCEPTED_STATUS = ${spec.output.accepted.status}`, `REJECTED_STATUS = ${spec.output.rejected.status}`);
@@ -441,7 +489,7 @@ function lambdaModule(spec: Spec): string[] {
     "import json",
     ...(deep || form ? ["import re"] : []),
     ...(paired || form ? ["import urllib.parse"] : []),
-    ...(hasReplies(spec) ? ["from dataclasses import dataclass"] : []),
+    ...(hasReplies(spec) || deep || form ? ["from dataclasses import dataclass"] : []),
     "from typing import Any, Callable",
     "",
     "from pydantic import ValidationError",
@@ -482,6 +530,7 @@ function lambdaModule(spec: Spec): string[] {
   }
   if (paired) blocks.push(QUERY_PAIRS);
   if (deep || form) blocks.push(FIELDS);
+  if (deep || form) blocks.push(roots(spec));
   if (form) blocks.push(FORM);
   const input = ["def _input(event: dict[str, Any]) -> dict[str, Any]:", '    """Return the validator input that the fields of ``event`` carry."""', "    value: dict[str, Any] = {}"];
   if (spec.locations.includes("path")) input.push(`    value["path"] = _pick(event.get("pathParameters") or {}, PATH_ITEMS)`);
@@ -492,14 +541,25 @@ function lambdaModule(spec: Spec): string[] {
   if (spec.locations.includes("header")) input.push(`    value["header"] = _headers(event.get("headers") or {})`);
   if (hasBody) {
     input.push(
-      '    text = event.get("body")',
-      "    if not text:",
-      '        value["body"] = {}',
-      "    else:",
-      '        decoded = _decode(text) if event.get("isBase64Encoded") is True else text',
       ...(form
-        ? ["        fields = None if decoded is None else _form(decoded)", "        if fields is not None:", '            value["body"] = fields']
-        : ["        parsed = _NOT_JSON if decoded is None else _read(decoded)", "        if parsed is not _NOT_JSON:", '            value["body"] = parsed']),
+        ? [
+            "    # A missing body is the empty text, which holds no field.",
+            '    text = event.get("body") or str()',
+            '    decoded = _decode(text) if event.get("isBase64Encoded") is True else text',
+            "    fields = None if decoded is None else _form(decoded)",
+            "    if fields is not None:",
+            '        value["body"] = fields',
+          ]
+        : [
+            '    text = event.get("body")',
+            "    if not text:",
+            '        value["body"] = {}',
+            "    else:",
+            '        decoded = _decode(text) if event.get("isBase64Encoded") is True else text',
+            "        parsed = _NOT_JSON if decoded is None else _read(decoded)",
+            "        if parsed is not _NOT_JSON:",
+            '            value["body"] = parsed',
+          ]),
     );
   }
   input.push("    return value");
@@ -553,7 +613,7 @@ function azureModule(spec: Spec): string[] {
     "import json",
     ...(deep || form ? ["import re"] : []),
     ...(paired || form ? ["import urllib.parse"] : []),
-    ...(hasReplies(spec) ? ["from dataclasses import dataclass"] : []),
+    ...(hasReplies(spec) || deep || form ? ["from dataclasses import dataclass"] : []),
     "from typing import Any, Callable",
     "",
     "import azure.functions as func",
@@ -575,6 +635,7 @@ function azureModule(spec: Spec): string[] {
     ]);
   }
   if (deep || form) blocks.push(FIELDS);
+  if (deep || form) blocks.push(roots(spec));
   if (form) blocks.push(FORM);
   const input = ["def _input(req: func.HttpRequest) -> dict[str, Any]:", '    """Return the validator input that ``req`` carries."""', "    value: dict[str, Any] = {}"];
   if (spec.locations.includes("path")) input.push(`    value["path"] = _pick(req.route_params, PATH_ITEMS)`);
@@ -593,14 +654,24 @@ function azureModule(spec: Spec): string[] {
   }
   if (hasBody) {
     input.push(
-      "    raw = req.get_body()",
-      "    if not raw:",
-      '        value["body"] = {}',
-      "    else:",
-      "        decoded = _utf8(raw)",
       ...(form
-        ? ["        fields = None if decoded is None else _form(decoded)", "        if fields is not None:", '            value["body"] = fields']
-        : ["        parsed = _NOT_JSON if decoded is None else _read(decoded)", "        if parsed is not _NOT_JSON:", '            value["body"] = parsed']),
+        ? [
+            "    # A missing body is the empty text, which holds no field.",
+            "    decoded = _utf8(req.get_body() or bytes())",
+            "    fields = None if decoded is None else _form(decoded)",
+            "    if fields is not None:",
+            '        value["body"] = fields',
+          ]
+        : [
+            "    raw = req.get_body()",
+            "    if not raw:",
+            '        value["body"] = {}',
+            "    else:",
+            "        decoded = _utf8(raw)",
+            "        parsed = _NOT_JSON if decoded is None else _read(decoded)",
+            "        if parsed is not _NOT_JSON:",
+            '            value["body"] = parsed',
+          ]),
     );
   }
   input.push("    return value");
