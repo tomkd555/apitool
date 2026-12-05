@@ -410,6 +410,16 @@ test.describe('output', () => {
     await expect(yamlPane()).toContainText('type: integer')
   })
 
+  test('adds a header row on one click right after a field that shows an error text', async () => {
+    await category('レスポンス').click()
+    const output = page.locator('[data-category="output"]')
+    await output.getByRole('textbox', { name: 'contentType' }).first().fill('application/problem+json')
+    await output.getByRole('button', { name: '行を追加' }).first().click()
+
+    await expect(output.getByRole('textbox', { name: '物理名' })).toBeVisible()
+    await expect(output.getByRole('alert').first()).toBeVisible()
+  })
+
   test('writes no schema for a response whose data type stays unselected', async () => {
     await category('レスポンス').click()
     const output = page.locator('[data-category="output"]')
