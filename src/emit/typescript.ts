@@ -1,7 +1,7 @@
 import { decOf } from "../core/decimal.js";
 import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { definitionSchema, responsesOf, type Rule, type Schema, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
+import { definitionSchema, type ObjectSchema, responsesOf, type Rule, type Schema, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
 import { outputRows } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
@@ -108,12 +108,13 @@ function ownType(schema: Schema, place: Place): string {
       case "any":
         return "unknown";
       case "string":
+        if (schema.const !== undefined) return quote(schema.const);
         return schema.enum === undefined ? "string" : schema.enum.map(quote).join(" | ");
       case "integer":
       case "number":
-        return "number";
+        return schema.const === undefined ? "number" : String(schema.const);
       case "boolean":
-        return "boolean";
+        return schema.const === undefined ? "boolean" : String(schema.const);
       case "array":
         return `Array<${typeText(schema.items, place)}>`;
       case "object": {
@@ -121,6 +122,7 @@ function ownType(schema: Schema, place: Place): string {
           schema.required.includes(property.name) ? `${key(property.name)}: ${typeText(property.schema, place)}` : `${key(property.name)}?: ${typeText(property.schema, place)} | undefined`,
         );
         const declared = fields.length === 0 ? "{}" : `{ ${fields.join("; ")} }`;
+        if (schema.patternProperties !== undefined) return `${declared} & { [key: string]: unknown }`;
         return typeof schema.additionalProperties === "object" ? `${declared} & { [key: string]: ${typeText(schema.additionalProperties, place)} }` : declared;
       }
       case "anyOf":
@@ -136,13 +138,49 @@ function ownType(schema: Schema, place: Place): string {
   return schema.nullable ? `${text()} | null` : text();
 }
 
+/** The Zod object of `schema`, without the checks of the properties as received. */
+function objectLines(schema: ObjectSchema, indent: string, place: Place): string[] {
+  const inside: Place = { names: place.names, roots: place.roots, above: place.above };
+  const lines: string[] = [schema.patternProperties !== undefined ? "z.looseObject({" : schema.additionalProperties === false ? "z.strictObject({" : "z.object({"];
+  for (const property of schema.properties) {
+    const judgedLines = zodLines(property.schema, `${indent}  `, inside);
+    // The check of the levels runs first, so that no schema walks a value of more levels.
+    const inner = place.levelled?.has(property.name)
+      ? [
+          "z",
+          `${indent}    .unknown()`,
+          `${indent}    .refine(isShallow)`,
+          ...(judgedLines.length === 1
+            ? [`${indent}    .pipe(${judgedLines[0] as string})`]
+            : [`${indent}    .pipe(`, `${indent}      ${judgedLines[0] as string}`, ...judgedLines.slice(1).map((line) => `    ${line}`), `${indent}    )`]),
+        ]
+      : judgedLines;
+    if (!schema.required.includes(property.name)) {
+      inner.push(`${indent}    .optional()`);
+    }
+    inner.push(`${inner.pop() as string},`);
+    lines.push(`${indent}  ${key(property.name)}: ${inner[0] as string}`, ...inner.slice(1));
+  }
+  lines.push(`${indent}})`);
+  const judged = schema.additionalProperties;
+  if (judged !== undefined && judged !== false && schema.patternProperties === undefined) {
+    const inner = zodLines(judged, `${indent}    `, inside);
+    lines.push(`${indent}  .catchall(`, `${indent}    ${inner[0] as string}`, ...inner.slice(1), `${indent}  )`);
+  }
+  return lines;
+}
+
 function typedLines(schema: Schema, indent: string, place: Place): string[] {
   const chain = (call: string): string => `${indent}  ${call}`;
   const inside: Place = { names: place.names, roots: place.roots, above: place.above };
   switch (schema.type) {
-    case "any":
-      return ["z.unknown()"];
+    case "any": {
+      if (schema.not === undefined) return ["z.unknown()"];
+      const inner = zodLines(schema.not, `${indent}    `, inside);
+      return ["z.unknown()", chain(".refine((value) => !("), `${indent}    ${inner[0] as string}`, ...inner.slice(1), chain(").safeParse(value).success)")];
+    }
     case "string": {
+      if (schema.const !== undefined) return [`z.literal(${quote(schema.const)})`];
       if (schema.enum !== undefined) {
         return [`z.enum(${list(schema.enum)})`];
       }
@@ -159,6 +197,7 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
     }
     case "integer":
     case "number": {
+      if (schema.const !== undefined) return [`z.literal(${schema.const})`];
       const lines: string[] = [schema.type === "integer" ? "z.int()" : "z.number()"];
       if (schema.minimum !== undefined) lines.push(chain(`.min(${schema.minimum})`));
       if (schema.exclusiveMinimum !== undefined) lines.push(chain(`.gt(${schema.exclusiveMinimum})`));
@@ -178,7 +217,7 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
       return lines;
     }
     case "boolean":
-      return ["z.boolean()"];
+      return [schema.const === undefined ? "z.boolean()" : `z.literal(${schema.const})`];
     case "array": {
       const inner = zodLines(schema.items, `${indent}  `, inside);
       const lines: string[] = ["z.array(", `${indent}  ${inner[0] as string}`, ...inner.slice(1), `${indent})`];
@@ -188,32 +227,24 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
       return lines;
     }
     case "object": {
-      const lines: string[] = [schema.additionalProperties === false ? "z.strictObject({" : "z.object({"];
-      for (const property of schema.properties) {
-        const judgedLines = zodLines(property.schema, `${indent}  `, inside);
-        // The check of the levels runs first, so that no schema walks a value of more levels.
-        const inner = place.levelled?.has(property.name)
-          ? [
-              "z",
-              `${indent}    .unknown()`,
-              `${indent}    .refine(isShallow)`,
-              ...(judgedLines.length === 1
-                ? [`${indent}    .pipe(${judgedLines[0] as string})`]
-                : [`${indent}    .pipe(`, `${indent}      ${judgedLines[0] as string}`, ...judgedLines.slice(1).map((line) => `    ${line}`), `${indent}    )`]),
-            ]
-          : judgedLines;
-        if (!schema.required.includes(property.name)) {
-          inner.push(`${indent}    .optional()`);
+      const patterns = schema.patternProperties;
+      if (schema.minProperties === undefined && schema.maxProperties === undefined && patterns === undefined) return objectLines(schema, indent, place);
+      // The checks run on the value as received, before the object drops the properties it does not declare.
+      const lines = ["z.unknown()"];
+      if (schema.minProperties !== undefined) lines.push(chain(`.refine((value) => Object.keys(Object(value)).length >= ${schema.minProperties})`));
+      if (schema.maxProperties !== undefined) lines.push(chain(`.refine((value) => Object.keys(Object(value)).length <= ${schema.maxProperties})`));
+      if (patterns !== undefined) {
+        const rest = schema.additionalProperties === undefined ? ["true"] : schema.additionalProperties === false ? ["false"] : zodLines(schema.additionalProperties, `${indent}      `, inside);
+        lines.push(chain(".refine((value) =>"), `${indent}    judgesNames(`, `${indent}      value,`, `${indent}      ${list(schema.properties.map((property) => property.name))},`, `${indent}      [`);
+        for (const entry of patterns) {
+          const judged = zodLines(entry.schema, `${indent}        `, inside);
+          judged.push(`${judged.pop() as string}],`);
+          lines.push(`${indent}        [${regexLiteral(translatePattern(entry.pattern, "js"))}, ${judged[0] as string}`, ...judged.slice(1));
         }
-        inner.push(`${inner.pop() as string},`);
-        lines.push(`${indent}  ${key(property.name)}: ${inner[0] as string}`, ...inner.slice(1));
+        lines.push(`${indent}      ],`, `${indent}      ${rest[0] as string}`, ...rest.slice(1), `${indent}    ),`, chain(")"));
       }
-      lines.push(`${indent}})`);
-      const judged = schema.additionalProperties;
-      if (judged !== undefined && judged !== false) {
-        const inner = zodLines(judged, `${indent}    `, inside);
-        lines.push(`${indent}  .catchall(`, `${indent}    ${inner[0] as string}`, ...inner.slice(1), `${indent}  )`);
-      }
+      const inner = objectLines(schema, `${indent}    `, place);
+      lines.push(chain(".pipe("), `${indent}    ${inner[0] as string}`, ...inner.slice(1), chain(")"));
       return lines;
     }
     case "anyOf":
@@ -322,6 +353,19 @@ const LEVELS_HELPER = [
   "}",
 ];
 
+const NAMES_HELPER = [
+  "/** Whether each property of `value` outside `declared` meets the schemas of the patterns its name matches, or `rest` where none matches. */",
+  "function judgesNames(value: unknown, declared: string[], patterns: Array<[RegExp, z.ZodType]>, rest: boolean | z.ZodType): boolean {",
+  "  const object = Object(value) as Record<string, unknown>;",
+  "  return Object.keys(object).every((name) => {",
+  "    if (declared.includes(name)) return true;",
+  '    const matching = name === "__proto__" ? [] : patterns.filter(([pattern]) => pattern.test(name));',
+  "    if (matching.length > 0) return matching.every(([, schema]) => schema.safeParse(object[name]).success);",
+  '    return typeof rest === "boolean" ? rest : name === "__proto__" || rest.safeParse(object[name]).success;',
+  "  });",
+  "}",
+];
+
 const PLACES_HELPER = [
   "/** The digits after the point in the shortest decimal of `value`, less the exponent that decimal is printed with. */",
   "function decimalPlaces(value: number): number {",
@@ -363,6 +407,7 @@ function validatorFile(spec: Spec): GeneratedFile {
   helper(FORMAT_HELPERS.uuid as string[], hasFormat("uuid"));
   helper(PLACES_HELPER, hasDecimalMultiple);
   helper(MULTIPLE_HELPER, hasMantissa);
+  helper(NAMES_HELPER, (part) => part.type === "object" && part.patternProperties !== undefined);
   if (spec.items.some((item) => refersToItself(item.schema))) w.block(LEVELS_HELPER).line();
 
   const place = placeOf(spec);
