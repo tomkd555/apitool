@@ -1135,7 +1135,7 @@ AWS Lambda のハンドラーは、次のイベントに共通する5つのフ�
 `accepted` のリプライでは、レスポンスの名前も指定し、指定できる名前は、`accepted`、`rejected`、任意の名前のレスポンスです。一方、`rejected` と条件のコールバックは、自分のレスポンスで応答します。ハンドラーは、これらのリプライを次の規則で出力します。
 
 - `schema` のあるレスポンスでは、ボディを JSON で出力し、`content-type` ヘッダーにそのレスポンスの `contentType` を設定します。`schema` のないレスポンスにはボディがなく、ハンドラーは `content-type` を出力しません。この場合、AWS Lambda のハンドラーは、`body` に空文字列の `""` を返します。一方、Azure Functions のハンドラーは、ボディのないレスポンスを返します。なお、Python では、`azure-functions` ライブラリーがこのレスポンスにヘッダーを追加します。追加されるヘッダーは、`content-type: text/plain; charset=utf-8` です。
-- `text/plain` のレスポンスでは、コールバックが文字列を返します。ハンドラーは、この文字列を UTF-8 のボディとして出力し、ヘッダーに `content-type: text/plain; charset=utf-8` を設定します。
+- `text/plain` のレスポンスでは、コールバックが文字列を返します。Java では、コンポーネント `value` に文字列を保持する、レスポンスのレコードを返します。ハンドラーは、この文字列を UTF-8 のボディとして出力し、ヘッダーに `content-type: text/plain; charset=utf-8` を設定します。
 - `application/octet-stream` のレスポンスでは、コールバックがバイト列を返します。戻り値は、TypeScript では `Uint8Array`、Python では `bytes`、Java では `byte[]` です。AWS Lambda のハンドラーは、このバイト列を Base64 の文字列にして `body` に設定し、`isBase64Encoded: true` を付けて返します。一方、Azure Functions のハンドラーは、バイト列をそのままボディとして返します。
 - データ型が文字列のヘッダーの値は、そのまま出力されます。それ以外のデータ型の値は、`5` や `true` のように JSON の文字列で出力されます。
 - リプライにヘッダーがない場合と、ヘッダーの値が `null` の場合、`required` が `false` のヘッダーはレスポンスに出力されません。`required` が `true` のヘッダーでは、ハンドラーがエラーを発生させます。
