@@ -64,6 +64,8 @@ interface Place {
   roots: Map<string, Schema>;
   /** The definitions whose constants stand above the place. */
   above: Set<string>;
+  /** The spec has an integer of the format int64, so a `number` schema takes the bigint of a JSON text that a double cannot hold exactly. */
+  wide: boolean;
   /** The properties whose values are checked for their levels before their schema judges them. */
   levelled?: Set<string>;
 }
@@ -74,6 +76,7 @@ function placeOf(spec: Spec): Place {
     names: new Map(definitions.map(({ name }) => [name, MODULE_NAMES.includes(name) ? `${name}_` : name])),
     roots: new Map(definitions.map((definition) => [definition.name, definitionSchema(definition)])),
     above: new Set(definitions.map(({ name }) => name)),
+    wide: hasInt64(spec),
   };
 }
 
@@ -172,7 +175,7 @@ function shallowLines(judged: string[], indent: string): string[] {
 
 /** The Zod object of `schema`, without the checks of the properties as received. */
 function objectLines(schema: ObjectSchema, indent: string, place: Place): string[] {
-  const inside: Place = { names: place.names, roots: place.roots, above: place.above };
+  const inside: Place = { names: place.names, roots: place.roots, above: place.above, wide: place.wide };
   const lines: string[] = [schema.patternProperties !== undefined ? "z.looseObject({" : schema.additionalProperties === false ? "z.strictObject({" : "z.object({"];
   for (const property of schema.properties) {
     const judgedLines = zodLines(property.schema, `${indent}  `, inside);
@@ -194,7 +197,7 @@ function objectLines(schema: ObjectSchema, indent: string, place: Place): string
 
 function typedLines(schema: Schema, indent: string, place: Place): string[] {
   const chain = (call: string): string => `${indent}  ${call}`;
-  const inside: Place = { names: place.names, roots: place.roots, above: place.above };
+  const inside: Place = { names: place.names, roots: place.roots, above: place.above, wide: place.wide };
   switch (schema.type) {
     case "any": {
       if (schema.not === undefined) return ["z.unknown()"];
@@ -220,8 +223,10 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
     case "integer":
     case "number": {
       const wide = isInt64(schema);
+      // The function that gives the schema the number that a value stands for: a number that is an integer becomes a bigint, and a bigint becomes a number.
+      const step = wide ? "widen" : place.wide && schema.type === "number" ? "narrow" : undefined;
       const num = (value: Num): string => integerText(schema, value);
-      if (schema.const !== undefined) return [wide ? `z.preprocess(widen, z.literal(${num(schema.const)}))` : `z.literal(${schema.const})`];
+      if (schema.const !== undefined) return [step ? `z.preprocess(${step}, z.literal(${num(schema.const)}))` : `z.literal(${schema.const})`];
       const lines: string[] = [wide ? "z.int64()" : schema.type === "integer" ? "z.int()" : "z.number()"];
       if (schema.minimum !== undefined) lines.push(chain(`.min(${num(schema.minimum)})`));
       if (schema.exclusiveMinimum !== undefined) lines.push(chain(`.gt(${num(schema.exclusiveMinimum)})`));
@@ -238,10 +243,9 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
         }
       }
       if (schema.enum !== undefined) lines.push(chain(`.refine((value) => [${schema.enum.map(num).join(", ")}].includes(value))`));
-      if (!wide) return lines;
-      // A number that is an integer takes the place of its bigint, so that the schema judges both.
-      if (lines.length === 1) return [`z.preprocess(widen, ${lines[0] as string})`];
-      return ["z.preprocess(", `${indent}  widen,`, `${indent}  ${lines[0] as string}`, ...lines.slice(1).map((line) => `  ${line}`), `${indent})`];
+      if (step === undefined) return lines;
+      if (lines.length === 1) return [`z.preprocess(${step}, ${lines[0] as string})`];
+      return ["z.preprocess(", `${indent}  ${step},`, `${indent}  ${lines[0] as string}`, ...lines.slice(1).map((line) => `  ${line}`), `${indent})`];
     }
     case "boolean":
       return [schema.const === undefined ? "z.boolean()" : `z.literal(${schema.const})`];
@@ -386,6 +390,13 @@ const WIDEN_HELPER = [
   "}",
 ];
 
+const NARROW_HELPER = [
+  "/** The number of `value` where it is a bigint; any other value stays. */",
+  "function narrow(value: unknown): unknown {",
+  '  return typeof value === "bigint" ? Number(value) : value;',
+  "}",
+];
+
 /** The reader of JSON text for the code of a spec with an integer of the format int64; it keeps every digit of an integer that a double cannot hold. */
 export const PARSE_JSON = [
   "/** The JSON value of `text`. An integer whose double shows other digits is a bigint. */",
@@ -465,6 +476,7 @@ function validatorFile(spec: Spec): GeneratedFile {
   helper(PLACES_HELPER, hasDecimalMultiple);
   helper(MULTIPLE_HELPER, hasMantissa);
   helper(WIDEN_HELPER, isInt64);
+  helper(NARROW_HELPER, (part) => part.type === "number" && hasInt64(spec));
   helper(NAMES_HELPER, (part) => part.type === "object" && part.patternProperties !== undefined);
   if (spec.items.some((item) => refersToItself(item.schema))) w.block(LEVELS_HELPER).line();
 

@@ -902,8 +902,9 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
     w.line("    if (encoded) {");
     w.line("      input.body = encoded;");
     w.line("    }");
-  } else if (form || root) {
+  } else if (form || root || itemsOf(spec, "body").some((item) => item.required)) {
     // Text without a pair holds no field and text without JSON holds no value, so a request without a body has no `body`.
+    // The empty object that a request without a body would give is no input where a body item is required: both ways are rejected.
     w.line(lambda ? '    const parsed = parseBody(request.body ?? "", request.isBase64Encoded === true);' : "    const parsed = parseBody(await request.arrayBuffer());");
     w.line("    if (parsed !== undefined) {");
     w.line("      input.body = parsed.value;");
