@@ -90,8 +90,8 @@ describe('fromYaml', () => {
     },
     {
       name: 'unknown_location',
-      text: doc('input:', '  cookie: {}'),
-      expected: [{ location: 'input.cookie', line: 5, message: unknown('cookie') }]
+      text: doc('input:', '  aaa: {}'),
+      expected: [{ location: 'input.aaa', line: 5, message: unknown('aaa') }]
     },
     {
       name: 'item_not_a_map',

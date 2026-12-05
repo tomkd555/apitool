@@ -232,7 +232,8 @@ test.describe('input', () => {
       '$ref',
       'allOf',
       'anyOf',
-      'oneOf'
+      'oneOf',
+      'not'
     ])
   })
 
@@ -646,5 +647,28 @@ test.describe('definitions and composition', () => {
     await expect(source.getByRole('textbox', { name: 'mapping 2', exact: true })).toHaveValue('credit')
     await expect(source.getByRole('combobox', { name: 'mapping 3 $ref', exact: true })).toContainText('Bank')
     await expect(yamlPane()).toContainText('propertyName: kind')
+  })
+
+  test('writes a not row and a patternProperties row of body items', async () => {
+    await category('インプット').click()
+    await body().getByRole('button', { name: '項目を追加' }).click()
+    await body().getByRole('button', { name: '項目を追加' }).click()
+    const [first, second] = [body().getByRole('listitem').nth(0), body().getByRole('listitem').nth(1)]
+    const choose = async (row: Locator, index: number, type: string): Promise<void> => {
+      await row.getByRole('combobox', { name: 'データ型' }).nth(index).click()
+      await page.getByRole('option', { name: type, exact: true }).click()
+    }
+    await first.getByRole('textbox', { name: '物理名', exact: true }).fill('abc')
+    await choose(first, 0, 'not')
+    await choose(first, 1, 'integer')
+    await second.getByRole('textbox', { name: '物理名', exact: true }).fill('def')
+    await choose(second, 0, 'object')
+    await second.getByRole('button', { name: '行を追加' }).click()
+    await second.getByRole('textbox', { name: '物理名', exact: true }).nth(1).fill('^x-')
+    await choose(second, 1, 'string')
+
+    await expect(yamlPane()).toContainText('not:')
+    await expect(yamlPane()).toContainText('patternProperties:')
+    await expect(yamlPane()).toContainText('^x-:')
   })
 })

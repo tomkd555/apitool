@@ -93,11 +93,13 @@ function pushMarks(schema: SchemaDraft, map: Entry[]): void {
   }
 }
 
-/** A schema written as `$ref`, `allOf`, `anyOf` or `oneOf`: that key first, then the keys beside it. */
+/** A schema written as `$ref`, `allOf`, `anyOf`, `oneOf` or `not`: that key first, then the keys beside it. */
 function formNode(schema: SchemaDraft, form: FormName): MapNode {
   const map: Entry[] = []
   if (form === '$ref') {
     map.push(['$ref', reference(schema.ref)])
+  } else if (form === 'not') {
+    map.push(['not', schemaNode(schema.not ?? emptySchema(), true)])
   } else {
     map.push([form, { seq: schema.members.map((member) => schemaNode(member, true)) }])
     if (schema.discriminator !== null) {
@@ -122,7 +124,7 @@ function schemaNode(schema: SchemaDraft, nested: boolean): MapNode {
   if (schema.description !== '') map.push(['description', text(schema.description)])
   const members = schema.type === 'string' ? text : number
   const value = schema.type === 'string' ? text : schema.type === 'integer' || schema.type === 'number' ? number : json
-  const numeric = (key: 'minLength' | 'maxLength' | 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum' | 'multipleOf' | 'minItems' | 'maxItems'): void => {
+  const numeric = (key: 'minLength' | 'maxLength' | 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum' | 'multipleOf' | 'minItems' | 'maxItems' | 'minProperties' | 'maxProperties'): void => {
     if (schema[key] !== '') map.push([key, number(schema[key])])
   }
   switch (schema.type) {
@@ -132,6 +134,7 @@ function schemaNode(schema: SchemaDraft, nested: boolean): MapNode {
       if (schema.enum.length > 0) map.push(['enum', { seq: schema.enum.map(members) }])
       if (schema.pattern !== null) map.push(['pattern', text(schema.pattern)])
       if (schema.format !== '') map.push(['format', text(schema.format)])
+      if (schema.const !== null) map.push(['const', text(schema.const)])
       if (nested && schema.examples !== null) map.push(['examples', examplesNode(schema.examples)])
       break
     case 'integer':
@@ -143,6 +146,10 @@ function schemaNode(schema: SchemaDraft, nested: boolean): MapNode {
       numeric('multipleOf')
       if (schema.enum.length > 0) map.push(['enum', { seq: schema.enum.map(members) }])
       if (schema.format !== '') map.push(['format', text(schema.format)])
+      if (schema.const !== null) map.push(['const', number(schema.const)])
+      break
+    case 'boolean':
+      if (schema.const !== null) map.push(['const', schema.const === 'true' || schema.const === 'false' ? schema.const : text(schema.const)])
       break
     case 'array':
       map.push(['items', schemaNode(schema.items ?? emptySchema(), true)])
@@ -159,6 +166,11 @@ function schemaNode(schema: SchemaDraft, nested: boolean): MapNode {
         const additional = schema.additionalProperties
         map.push(['additionalProperties', typeof additional === 'boolean' ? flag(additional) : schemaNode(additional, true)])
       }
+      if (schema.patternProperties.length > 0) {
+        map.push(['patternProperties', { map: schema.patternProperties.map((p): Entry => [p.pattern, schemaNode(p.schema, true)]) }])
+      }
+      numeric('minProperties')
+      numeric('maxProperties')
       break
     default:
       break
@@ -222,6 +234,7 @@ function schemeNode(scheme: SecurityDraft): MapNode {
 
 function ruleNode(rule: RuleDraft): MapNode {
   const when: Entry[] = rule.when.map((row): Entry => {
+    if (row.kind === 'present') return [row.item, { map: [['present', row.value === 'true' || row.value === 'false' ? row.value : text(row.value)]] }]
     if (row.kind === 'number') return [row.item, number(row.value)]
     if (row.kind === 'boolean' && (row.value === 'true' || row.value === 'false')) return [row.item, row.value]
     return [row.item, text(row.value)]
@@ -278,6 +291,7 @@ export function toYaml(draft: SpecDraft): string {
   if (draft.tags !== undefined) root.push(['tags', { seq: draft.tags.map(text) }])
   if (draft.deprecated !== undefined) root.push(['deprecated', flag(draft.deprecated)])
   if (draft.security !== undefined) root.push(['security', { seq: draft.security.map(schemeNode) }])
+  if (draft.servers !== undefined) root.push(['servers', { seq: draft.servers.map(text) }])
   if (draft.requestContentType !== undefined) root.push(['requestContentType', draft.requestContentType])
   if (draft.combination !== '') root.push(['combination', draft.combination])
   if (draft.language !== undefined) root.push(['language', draft.language])

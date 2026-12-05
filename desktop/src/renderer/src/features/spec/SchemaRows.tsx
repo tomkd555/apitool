@@ -7,6 +7,7 @@ import { emptySchema, FORMATS, STYLES, type ExamplesDraft, type SchemaDraft } fr
 import {
   addMapping,
   addMember,
+  addPattern,
   addProperty,
   changeKind,
   digitsOf,
@@ -15,6 +16,7 @@ import {
   KINDS,
   removeMapping,
   removeMember,
+  removePattern,
   removeProperty,
   renameProperty,
   setFractionDigits,
@@ -52,10 +54,13 @@ type NumericKey =
   | 'multipleOf'
   | 'minItems'
   | 'maxItems'
+  | 'minProperties'
+  | 'maxProperties'
 
 const KIND_OPTIONS = optionsOf(KINDS)
 const ADDITIONAL_OPTIONS = optionsOf(['true', 'false', 'schema'])
 const STYLE_OPTIONS = optionsOf(STYLES)
+const BOOLEAN_OPTIONS = optionsOf(['true', 'false'])
 type Mark = 'nullable' | 'deprecated' | 'readOnly' | 'writeOnly' | 'uniqueItems'
 
 /**
@@ -273,11 +278,14 @@ function EnumField({
 function detailFilled(schema: SchemaDraft): boolean {
   return (
     schema.enum.length > 0 ||
+    schema.const !== null ||
     schema.pattern !== null ||
     schema.exclusiveMinimum !== '' ||
     schema.exclusiveMaximum !== '' ||
     schema.minItems !== '' ||
     schema.maxItems !== '' ||
+    schema.minProperties !== '' ||
+    schema.maxProperties !== '' ||
     (schema.multipleOf !== '' && (schema.type === 'integer' || digitsOf(schema).fraction === '')) ||
     (schema.format !== '' && !(FORMATS as readonly string[]).includes(schema.format)) ||
     schema.description !== '' ||
@@ -348,6 +356,7 @@ export function SchemaRow({
   const rangeId = useId()
   const propertyRow = useNewRow()
   const memberRow = useNewRow()
+  const patternRow = useNewRow()
   const [toggled, setToggled] = useState<boolean | null>(null)
   const kind = kindOf(schema)
   const isText = schema.type === 'string'
@@ -385,7 +394,7 @@ export function SchemaRow({
       location={`${location}.${key}`}
       onChange={(value, k) => set({ [key]: value }, k)}
       className={className}
-      inputMode={key === 'minLength' || key === 'maxLength' || key === 'minItems' || key === 'maxItems' ? 'numeric' : 'decimal'}
+      inputMode={key === 'minLength' || key === 'maxLength' || key === 'minItems' || key === 'maxItems' || key === 'minProperties' || key === 'maxProperties' ? 'numeric' : 'decimal'}
     />
   )
   const cell = cn(LABEL_HIDDEN, 'w-20 min-w-0 @5xl/form:w-auto @5xl/form:flex-1')
@@ -559,6 +568,12 @@ export function SchemaRow({
             </div>
           )}
           {kind === 'object' && (
+            <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
+              {keyword('minProperties')}
+              {keyword('maxProperties')}
+            </div>
+          )}
+          {kind === 'object' && (
             <SelectField
               label="additionalProperties"
               value={additional === null ? '' : typeof additional === 'boolean' ? String(additional) : 'schema'}
@@ -574,6 +589,26 @@ export function SchemaRow({
             />
           )}
           {kind === 'oneOf' && <DiscriminatorFields schema={schema} onChange={onChange} location={location} />}
+          {(isText || isNumeric) && (
+            <TextField
+              label="const"
+              value={schema.const ?? ''}
+              location={`${location}.const`}
+              onChange={(next, key) => set({ const: next === '' ? null : next }, key)}
+              inputMode={isNumeric ? 'decimal' : undefined}
+              className="w-56"
+            />
+          )}
+          {kind === 'boolean' && (
+            <SelectField
+              label="const"
+              value={schema.const ?? ''}
+              options={BOOLEAN_OPTIONS}
+              location={`${location}.const`}
+              onChange={(next) => set({ const: next === '' ? null : next })}
+              className="w-56"
+            />
+          )}
           {(isText || isNumeric) && (
             <TextField
               label="format"
@@ -616,7 +651,7 @@ export function SchemaRow({
             {value('example')}
           </div>
           <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
-            {kind !== 'any' && mark('nullable')}
+            {kind !== 'any' && kind !== 'not' && mark('nullable')}
             {itemNotes && (
               <CheckField
                 label="deprecated"
@@ -639,6 +674,16 @@ export function SchemaRow({
           input={input}
           depth={depth + 1}
           lead={{ fixedName: form.element }}
+        />
+      )}
+      {kind === 'not' && (
+        <SchemaRow
+          schema={schema.not ?? emptySchema()}
+          onChange={(next, key) => set({ not: next }, key)}
+          location={`${location}.not`}
+          input={input}
+          depth={depth + 1}
+          lead={{ fixedName: 'not' }}
         />
       )}
       {isComposite && (
@@ -705,6 +750,42 @@ export function SchemaRow({
           <div className={cn('flex flex-wrap items-center gap-3', indent(depth + 1))}>
             {schema.properties.length === 0 && <EmptyText>{form.noProperties}</EmptyText>}
             <ActionButton onClick={addOne}>{form.addProperty}</ActionButton>
+          </div>
+          {schema.patternProperties.map((entry, index) => {
+            const at = `${location}.patternProperties.${entry.pattern}`
+            return (
+              <SchemaRow
+                key={index}
+                schema={entry.schema}
+                onChange={(next, key) =>
+                  set({ patternProperties: schema.patternProperties.map((p, i) => (i === index ? { ...p, schema: next } : p)) }, key)
+                }
+                location={at}
+                input={input}
+                depth={depth + 1}
+                lead={{
+                  name: {
+                    value: entry.pattern,
+                    location: `${at}#name`,
+                    coalesceKey: `${location}.patternProperties[${index}]`,
+                    onChange: (pattern, key) =>
+                      set({ patternProperties: schema.patternProperties.map((p, i) => (i === index ? { ...p, pattern } : p)) }, key)
+                  },
+                  onRemove: () => onChange(removePattern(schema, index)),
+                  firstField: patternRow.ref(index)
+                }}
+              />
+            )
+          })}
+          <div className={cn('flex flex-wrap items-center gap-3', indent(depth + 1))}>
+            <ActionButton
+              onClick={() => {
+                patternRow.mark(schema.patternProperties.length)
+                onChange(addPattern(schema))
+              }}
+            >
+              {form.addRow}
+            </ActionButton>
           </div>
           {typeof additional === 'object' && additional !== null && (
             <SchemaRow

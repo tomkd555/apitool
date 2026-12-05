@@ -10,17 +10,17 @@ import type { Lang } from '../api'
 export const TYPES = ['string', 'integer', 'number', 'boolean', 'array', 'object', 'any'] as const
 export type TypeName = (typeof TYPES)[number]
 
-/** The keys that write a schema in place of `type`: a reference, and the three compositions. */
-export const FORMS = ['$ref', 'allOf', 'anyOf', 'oneOf'] as const
+/** The keys that write a schema in place of `type`: a reference, the three compositions and `not`. */
+export const FORMS = ['$ref', 'allOf', 'anyOf', 'oneOf', 'not'] as const
 export type FormName = (typeof FORMS)[number]
 
-export const LOCATIONS = ['path', 'query', 'header', 'body'] as const
+export const LOCATIONS = ['path', 'query', 'header', 'cookie', 'body'] as const
 export type Location = (typeof LOCATIONS)[number]
 
 export const PLATFORMS = ['aws-lambda', 'azure-functions'] as const
 export type Platform = (typeof PLATFORMS)[number]
 
-export const METHODS = ['GET', 'PUT', 'POST', 'DELETE', 'OPTIONS', 'HEAD', 'PATCH', 'TRACE'] as const
+export const METHODS = ['GET', 'PUT', 'POST', 'DELETE', 'OPTIONS', 'HEAD', 'PATCH', 'TRACE', 'QUERY'] as const
 export const FORMATS = ['date', 'date-time', 'uuid'] as const
 
 /** `valid` and `invalid` of the `examples` beside a `pattern`. */
@@ -40,9 +40,15 @@ export interface PropertyDraft {
   schema: SchemaDraft
 }
 
+/** One entry of `patternProperties`: the pattern and the schema of the properties whose name matches it. */
+export interface PatternDraft {
+  pattern: string
+  schema: SchemaDraft
+}
+
 /**
  * One schema. `type` is '' until the reader chooses one; it also names the key that writes the schema in place of
- * `type`: `$ref`, `allOf`, `anyOf` or `oneOf`. Every keyword is text as typed, and '' stands for a keyword the file
+ * `type`: `$ref`, `allOf`, `anyOf`, `oneOf` or `not`. Every keyword is text as typed, and '' stands for a keyword the file
  * leaves out. A schema holds the keywords of its `type` alone: a change of `type` starts from `emptySchema()`.
  */
 export interface SchemaDraft {
@@ -64,6 +70,8 @@ export interface SchemaDraft {
   nullable: boolean | null
   minLength: string
   maxLength: string
+  /** The `const` of a string, numeric or boolean schema as text, a number as typed and a boolean as 'true' or 'false'; null stands for no key. */
+  const: string | null
   /** The members of a string or a numeric schema in order, a number as typed; an empty list stands for no `enum`. */
   enum: string[]
   /** null stands for no `pattern`; '' is the empty pattern. */
@@ -80,6 +88,8 @@ export interface SchemaDraft {
   minItems: string
   maxItems: string
   uniqueItems: boolean | null
+  minProperties: string
+  maxProperties: string
   /** The element schema of an `array`, and null for every other type. */
   items: SchemaDraft | null
   properties: PropertyDraft[]
@@ -87,10 +97,14 @@ export interface SchemaDraft {
   required: string[]
   /** true, false or the schema of the other properties of an `object`; null stands for no key. */
   additionalProperties: SchemaDraft | boolean | null
+  /** The entries of `patternProperties` in the file's order; an empty list stands for no key. */
+  patternProperties: PatternDraft[]
   /** The definition name of a `$ref`; '' stands for none. */
   ref: string
   /** The list of an `allOf`, an `anyOf` or a `oneOf`. */
   members: SchemaDraft[]
+  /** The schema under a `not`, and null for every other type. */
+  not: SchemaDraft | null
   /** Beside the list of a `oneOf`; null stands for no `discriminator`. */
   discriminator: DiscriminatorDraft | null
 }
@@ -145,12 +159,13 @@ export interface NamedResponseDraft extends ResponseDraft {
 
 /**
  * One row of `when`. `kind` is the YAML type the value is written in: `number` holds a decimal
- * number as typed, `boolean` holds 'true' or 'false', and `string` holds any text.
+ * number as typed, `boolean` holds 'true' or 'false', `string` holds any text, and `present` holds 'true' or 'false'
+ * for the entry `{ present: <value> }`.
  */
 export interface WhenDraft {
   item: string
   value: string
-  kind: 'string' | 'number' | 'boolean'
+  kind: 'string' | 'number' | 'boolean' | 'present'
 }
 
 export interface RuleDraft {
@@ -205,10 +220,11 @@ export interface SpecDraft {
   endpoint: string
   method: (typeof METHODS)[number] | ''
   path: string
-  /** Each of the next six is absent where the file has no such key. */
+  /** Each of the next seven is absent where the file has no such key. */
   summary?: string
   description?: string
   tags?: string[]
+  servers?: string[]
   deprecated?: boolean
   security?: SecurityDraft[]
   requestContentType?: (typeof REQUEST_TYPES)[number]
@@ -240,6 +256,7 @@ export function emptySchema(): SchemaDraft {
     nullable: null,
     minLength: '',
     maxLength: '',
+    const: null,
     enum: [],
     pattern: null,
     format: '',
@@ -252,12 +269,16 @@ export function emptySchema(): SchemaDraft {
     minItems: '',
     maxItems: '',
     uniqueItems: null,
+    minProperties: '',
+    maxProperties: '',
     items: null,
     properties: [],
     required: [],
     additionalProperties: null,
+    patternProperties: [],
     ref: '',
     members: [],
+    not: null,
     discriminator: null
   }
 }
