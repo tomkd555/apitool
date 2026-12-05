@@ -1,4 +1,5 @@
 import {
+  emptyFlow,
   emptyScheme,
   emptySchema,
   FORMS,
@@ -21,10 +22,25 @@ import { NUMBER_TEXT } from '../../../../shared/spec/toYaml'
 
 const WHEN_TYPES: readonly string[] = ['string', 'integer', 'number', 'boolean']
 
+/** `holder` with `value` at the end under `key` when `keep`, else without the key. */
+function withKey<T extends object>(holder: T, key: keyof T & string, value: unknown, keep: boolean): T {
+  const rest = Object.fromEntries(Object.entries(holder).filter(([name]) => name !== key)) as T
+  return keep ? { ...rest, [key]: value } : rest
+}
+
+/** `holder` with the list under `key`, and without the key for an empty list. */
+function withList<T extends object>(holder: T, key: keyof T & string, list: readonly unknown[]): T {
+  return withKey(holder, key, list, list.length > 0)
+}
+
+/** `holder` with the mark `deprecated`, and without the key once the mark is taken away. */
+function withMark<T extends object>(holder: T, key: keyof T & string, mark: boolean): T {
+  return withKey(holder, key, true, mark)
+}
+
 /** The draft with `definitions`, and without the key for an empty list. */
 export function withDefinitions(draft: SpecDraft, definitions: NonNullable<SpecDraft['definitions']>): SpecDraft {
-  const { definitions: _earlier, ...rest } = draft
-  return definitions.length === 0 ? rest : { ...rest, definitions }
+  return withList(draft, 'definitions', definitions)
 }
 
 /** A new definition: no name, with an empty schema. */
@@ -35,6 +51,11 @@ export function newDefinition(): NonNullable<SpecDraft['definitions']>[number] {
 /** The names a `$ref` can choose: the names of the definitions, then `current` where no definition has it. */
 export function definitionNames(draft: SpecDraft, current = ''): string[] {
   const names = (draft.definitions ?? []).map((definition) => definition.name).filter((name, i, all) => name !== '' && all.indexOf(name) === i)
+  return withHeldName(names, current)
+}
+
+/** `names`, then `current` where `names` lacks it and it is not empty. */
+export function withHeldName(names: string[], current: string): string[] {
   return current !== '' && !names.includes(current) ? [...names, current] : names
 }
 
@@ -58,22 +79,25 @@ export function setPropertyName(schema: SchemaDraft, name: string): SchemaDraft 
   return withDiscriminator(schema, { propertyName: name, mapping: schema.discriminator?.mapping ?? [] })
 }
 
+/** The schema with `change` applied to the `mapping` of its `discriminator`, which starts empty where the schema has none. */
+function withMapping(schema: SchemaDraft, change: (mapping: DiscriminatorDraft['mapping']) => DiscriminatorDraft['mapping']): SchemaDraft {
+  const held = schema.discriminator ?? { propertyName: '', mapping: [] }
+  return withDiscriminator(schema, { ...held, mapping: change(held.mapping) })
+}
+
 /** The schema with one more, empty row in the `mapping` of its `discriminator`. */
 export function addMapping(schema: SchemaDraft): SchemaDraft {
-  const held = schema.discriminator ?? { propertyName: '', mapping: [] }
-  return withDiscriminator(schema, { ...held, mapping: [...held.mapping, { key: '', ref: '' }] })
+  return withMapping(schema, (mapping) => [...mapping, { key: '', ref: '' }])
 }
 
 /** The schema with the `mapping` row at `index` replaced. */
 export function setMapping(schema: SchemaDraft, index: number, row: { key: string; ref: string }): SchemaDraft {
-  const held = schema.discriminator ?? { propertyName: '', mapping: [] }
-  return withDiscriminator(schema, { ...held, mapping: held.mapping.map((entry, i) => (i === index ? row : entry)) })
+  return withMapping(schema, (mapping) => mapping.map((entry, i) => (i === index ? row : entry)))
 }
 
 /** The schema without the `mapping` row at `index`. */
 export function removeMapping(schema: SchemaDraft, index: number): SchemaDraft {
-  const held = schema.discriminator ?? { propertyName: '', mapping: [] }
-  return withDiscriminator(schema, { ...held, mapping: held.mapping.filter((_, i) => i !== index) })
+  return withMapping(schema, (mapping) => mapping.filter((_, i) => i !== index))
 }
 
 /** A new item: required, with an empty schema. */
@@ -89,8 +113,7 @@ export function withDescription(item: ItemDraft, text: string): ItemDraft {
 
 /** The item with the mark `deprecated`, and without the key once the mark is taken away. */
 export function withDeprecated(item: ItemDraft, deprecated: boolean): ItemDraft {
-  const { deprecated: _earlier, ...rest } = item
-  return deprecated ? { ...rest, deprecated: true } : rest
+  return withMark(item, 'deprecated', deprecated)
 }
 
 /** `holder` with `text` under `key`, and without the key for an empty text. */
@@ -113,20 +136,17 @@ export function withRequestType(draft: SpecDraft, type: SpecDraft['requestConten
 
 /** The draft with `tags`, and without the key for an empty list. */
 export function withTags(draft: SpecDraft, tags: string[]): SpecDraft {
-  const { tags: _earlier, ...rest } = draft
-  return tags.length === 0 ? rest : { ...rest, tags }
+  return withList(draft, 'tags', tags)
 }
 
 /** The draft with the mark `deprecated`, and without the key once the mark is taken away. */
 export function withEndpointDeprecated(draft: SpecDraft, deprecated: boolean): SpecDraft {
-  const { deprecated: _earlier, ...rest } = draft
-  return deprecated ? { ...rest, deprecated: true } : rest
+  return withMark(draft, 'deprecated', deprecated)
 }
 
 /** The draft with `security` as its schemes, and without the key for an empty list. */
 export function withSecurity(draft: SpecDraft, security: SecurityDraft[]): SpecDraft {
-  const { security: _earlier, ...rest } = draft
-  return security.length === 0 ? rest : { ...rest, security }
+  return withList(draft, 'security', security)
 }
 
 /** The scheme with `type`: its `id` stays, and the keys of the earlier type go. */
@@ -138,7 +158,7 @@ export function changeSchemeType(scheme: SecurityDraft, type: SecurityDraft['typ
 export function toggleFlow(flows: FlowDraft[], name: FlowDraft['name'], checked: boolean): FlowDraft[] {
   const rest = flows.filter((flow) => flow.name !== name)
   if (!checked) return rest
-  return flows.length === rest.length ? [...flows, { name, authorizationUrl: '', tokenUrl: '', refreshUrl: '', scopes: [] }] : flows
+  return flows.length === rest.length ? [...flows, emptyFlow(name)] : flows
 }
 
 /** The draft with `others` as the responses beside `accepted` and `rejected`, and without the key for an empty list. */
@@ -149,14 +169,12 @@ export function withOthers(draft: SpecDraft, others: NamedResponseDraft[]): Spec
 
 /** The response with `text` as its content type, and without the key for an empty text. */
 export function withContentType<T extends ResponseDraft>(response: T, text: string): T {
-  const { contentType: _earlier, ...rest } = response
-  return (text === '' ? rest : { ...rest, contentType: text }) as T
+  return withText(response, 'contentType', text)
 }
 
 /** The response with `headers`, and without the key for an empty list. */
 export function withHeaders<T extends ResponseDraft>(response: T, headers: HeaderDraft[]): T {
-  const { headers: _earlier, ...rest } = response
-  return (headers.length === 0 ? rest : { ...rest, headers }) as T
+  return withList(response, 'headers', headers)
 }
 
 /** A new rule: one empty row under `when`, which a rule needs at least one of. */

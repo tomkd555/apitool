@@ -74,11 +74,12 @@ function duplicates(draft: SpecDraft): CheckError[] {
   for (const name of repeated(['accepted', 'rejected', ...others.map((other) => other.name)])) {
     out.push({ location: `output.${name}`, message: `The response name "${name}" appears more than once.` })
   }
-  const responses: Array<[string, ResponseDraft]> = [
+  const outputs: Array<[string, ResponseDraft]> = [
     ['output.accepted', draft.output.accepted],
     ['output.rejected', draft.output.rejected],
     ...others.map((other): [string, ResponseDraft] => [`output.${other.name}`, other])
   ]
+  const responses = [...outputs]
   draft.rules.forEach((rule, index) => {
     if (rule.response) responses.push([`rules[${index}].response`, rule.response])
   })
@@ -87,7 +88,7 @@ function duplicates(draft: SpecDraft): CheckError[] {
       out.push({ location: `${location}.headers.${name}`, message: `The header name "${name}" appears more than once.` })
     }
   }
-  for (const [location, response] of responses.filter(([location]) => location.startsWith('output.'))) {
+  for (const [location, response] of outputs) {
     propertyDuplicates(response.schema, `${location}.schema`, out)
   }
   return out

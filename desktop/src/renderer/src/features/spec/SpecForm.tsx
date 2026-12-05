@@ -45,7 +45,7 @@ export function SpecForm() {
   const category = useCategory()
   const errors = useCategoryErrors()
   const root = useRef<HTMLFormElement>(null)
-  const names = useMemo(() => definitionNames(draft), [draft])
+  const names = useMemo(() => definitionNames(draft), [draft.definitions])
   const side = useAtLeast(root, SIDE_LIST_MIN_WIDTH)
   useEffect(() => categoryStore.set(START_CATEGORY), [opened])
   const onChange = (next: typeof draft, key?: string) => specStore.update(next, key)

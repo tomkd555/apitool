@@ -9,7 +9,6 @@ import {
   addMember,
   addProperty,
   changeKind,
-  definitionNames,
   digitsOf,
   examplesFor,
   kindOf,
@@ -23,6 +22,7 @@ import {
   setPropertyName,
   setPropertyRequired,
   setWholeDigits,
+  withHeldName,
   type Kind
 } from './edits'
 import {
@@ -33,6 +33,7 @@ import {
   DerivedField,
   EmptyText,
   LABEL_HIDDEN,
+  optionsOf,
   RemoveButton,
   SelectField,
   TextAreaField,
@@ -52,9 +53,9 @@ type NumericKey =
   | 'minItems'
   | 'maxItems'
 
-const KIND_OPTIONS = KINDS.map((kind) => ({ value: kind, label: kind }))
-const ADDITIONAL_OPTIONS = ['true', 'false', 'schema'].map((choice) => ({ value: choice, label: choice }))
-const STYLE_OPTIONS = STYLES.map((style) => ({ value: style, label: style }))
+const KIND_OPTIONS = optionsOf(KINDS)
+const ADDITIONAL_OPTIONS = optionsOf(['true', 'false', 'schema'])
+const STYLE_OPTIONS = optionsOf(STYLES)
 type Mark = 'nullable' | 'deprecated' | 'readOnly' | 'writeOnly' | 'uniqueItems'
 
 /**
@@ -123,8 +124,12 @@ function ExamplesFields({
 
 /** The names a select of definitions offers: the names of the open draft, and the held name where no definition has it. */
 function useDefinitionOptions(current: string) {
-  const names = useContext(DefinitionNames)
-  return (current !== '' && !names.includes(current) ? [...names, current] : names).map((name) => ({ value: name, label: name }))
+  return optionsOf(withHeldName(useContext(DefinitionNames), current))
+}
+
+/** The `$ref` select of a row of the kind `$ref`; only such a row builds the options of the definitions. */
+function RefSelect({ value, location, onChange }: { value: string; location: string; onChange: (ref: string) => void }) {
+  return <SelectField label="$ref" value={value} options={useDefinitionOptions(value)} location={location} onChange={onChange} className="w-56" />
 }
 
 /** One row of the `mapping` of a `discriminator`: the key text and the definition it leads to. */
@@ -343,7 +348,6 @@ export function SchemaRow({
   const rangeId = useId()
   const propertyRow = useNewRow()
   const memberRow = useNewRow()
-  const refOptions = useDefinitionOptions(schema.ref)
   const [toggled, setToggled] = useState<boolean | null>(null)
   const kind = kindOf(schema)
   const isText = schema.type === 'string'
@@ -502,14 +506,7 @@ export function SchemaRow({
         )}
         {kind === '$ref' && (
           <div className={cn('@2xl/form:col-span-full @2xl/form:row-start-2', indent(depth))}>
-            <SelectField
-              label="$ref"
-              value={schema.ref}
-              options={refOptions}
-              location={`${location}.$ref`}
-              onChange={(ref) => set({ ref })}
-              className="w-56"
-            />
+            <RefSelect value={schema.ref} location={`${location}.$ref`} onChange={(ref) => set({ ref })} />
           </div>
         )}
         <div className="flex justify-end gap-1 @2xl/form:col-start-5 @2xl/form:row-start-1 @5xl/form:col-start-7">

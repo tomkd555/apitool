@@ -266,6 +266,10 @@ export function emptyScheme(): SecurityDraft {
   return { id: '', type: '', in: '', name: '', scheme: '', bearerFormat: '', flows: [], openIdConnectUrl: '', scopes: [] }
 }
 
+export function emptyFlow(name: FlowDraft['name']): FlowDraft {
+  return { name, authorizationUrl: '', tokenUrl: '', refreshUrl: '', scopes: [] }
+}
+
 export function emptyResponse(): ResponseDraft {
   return { status: '', schema: emptySchema() }
 }

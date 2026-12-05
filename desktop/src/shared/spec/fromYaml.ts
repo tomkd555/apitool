@@ -1,6 +1,7 @@
 import { CST, type Document, isAlias, isMap, isNode, isScalar, isSeq, Lexer, LineCounter, parseDocument, type Scalar } from 'yaml'
 import {
   API_KEY_PLACES,
+  emptyFlow,
   emptyResponse,
   emptySchema,
   emptyScheme,
@@ -505,7 +506,7 @@ class Reader {
   }
 
   private flow(name: FlowDraft['name'], node: unknown, location: string): FlowDraft {
-    const out: FlowDraft = { name, authorizationUrl: '', tokenUrl: '', refreshUrl: '', scopes: [] }
+    const out = emptyFlow(name)
     const map = this.formatMap(node, location, ['authorizationUrl', 'tokenUrl', 'refreshUrl', 'scopes'])
     for (const key of ['authorizationUrl', 'tokenUrl', 'refreshUrl'] as const) {
       if (map.has(key)) out[key] = this.filled(map.get(key), join(location, key))

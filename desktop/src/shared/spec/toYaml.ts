@@ -85,6 +85,14 @@ function reference(name: string): string {
   return text(name === '' ? '' : `#/definitions/${name}`)
 }
 
+/** The marks `deprecated`, `readOnly` and `writeOnly` that close the keys of a schema. */
+function pushMarks(schema: SchemaDraft, map: Entry[]): void {
+  for (const key of ['deprecated', 'readOnly', 'writeOnly'] as const) {
+    const held = schema[key]
+    if (held !== null) map.push([key, flag(held)])
+  }
+}
+
 /** A schema written as `$ref`, `allOf`, `anyOf` or `oneOf`: that key first, then the keys beside it. */
 function formNode(schema: SchemaDraft, form: FormName): MapNode {
   const map: Entry[] = []
@@ -102,10 +110,7 @@ function formNode(schema: SchemaDraft, form: FormName): MapNode {
   if (schema.description !== '') map.push(['description', text(schema.description)])
   if (schema.default !== null) map.push(['default', json(schema.default)])
   if (schema.example !== null) map.push(['example', json(schema.example)])
-  for (const key of ['deprecated', 'readOnly', 'writeOnly'] as const) {
-    const held = schema[key]
-    if (held !== null) map.push([key, flag(held)])
-  }
+  pushMarks(schema, map)
   return { map }
 }
 
@@ -161,10 +166,7 @@ function schemaNode(schema: SchemaDraft, nested: boolean): MapNode {
   if (schema.nullable !== null) map.push(['nullable', flag(schema.nullable)])
   if (schema.default !== null) map.push(['default', value(schema.default)])
   if (schema.example !== null) map.push(['example', value(schema.example)])
-  for (const key of ['deprecated', 'readOnly', 'writeOnly'] as const) {
-    const held = schema[key]
-    if (held !== null) map.push([key, flag(held)])
-  }
+  pushMarks(schema, map)
   return { map }
 }
 

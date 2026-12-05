@@ -3,10 +3,10 @@ import { METHODS, PLATFORMS, REQUEST_TYPES, type SpecDraft } from '../../../../s
 import { useStrings } from '@/i18n'
 import { LANG_LABELS } from '@/lib/lang-labels'
 import { withEndpointDeprecated, withRequestType, withTags, withText } from './edits'
-import { CheckField, Section, SelectField, TextAreaField, TextField, type Change } from './fields'
+import { CheckField, optionsOf, Section, SelectField, TextAreaField, TextField, type Change } from './fields'
 import { SecurityFields, TextListField } from './SecurityFields'
 
-const METHOD_OPTIONS = METHODS.map((method) => ({ value: method, label: method }))
+const METHOD_OPTIONS = optionsOf(METHODS)
 const PLATFORM_LABELS: Record<(typeof PLATFORMS)[number], string> = { 'aws-lambda': 'AWS Lambda', 'azure-functions': 'Azure Functions' }
 const COMBINATION_OPTIONS = [
   { value: '2', label: '2' },
@@ -14,7 +14,7 @@ const COMBINATION_OPTIONS = [
 ]
 const LANGUAGE_OPTIONS = LANGS.map((lang) => ({ value: lang, label: LANG_LABELS[lang] }))
 const PLATFORM_OPTIONS = PLATFORMS.map((platform) => ({ value: platform, label: PLATFORM_LABELS[platform] }))
-const REQUEST_TYPE_OPTIONS = REQUEST_TYPES.map((type) => ({ value: type, label: type }))
+const REQUEST_TYPE_OPTIONS = optionsOf(REQUEST_TYPES)
 
 /** The draft with `language` set, or without the key when the select is back at "not selected". */
 function withLanguage(draft: SpecDraft, language: SpecDraft['language'] | ''): SpecDraft {

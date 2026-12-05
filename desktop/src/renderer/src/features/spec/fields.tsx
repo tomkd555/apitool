@@ -17,6 +17,11 @@ export interface Option {
   label: string
 }
 
+/** The options of a select whose labels are its values. */
+export function optionsOf(values: readonly string[]): Option[] {
+  return values.map((value) => ({ value, label: value }))
+}
+
 /** The names of the definitions of the open draft, which a `$ref` row chooses from. */
 export const DefinitionNames = createContext<string[]>([])
 
