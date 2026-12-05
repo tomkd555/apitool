@@ -208,15 +208,38 @@ export interface Definition {
   output?: Schema;
 }
 
+/** The schema that the code and the documents of a definition are written from: the one of `input`, which holds the `examples`, where the definition has both. */
+export const definitionSchema = (definition: Definition): Schema => (definition.input ?? definition.output) as Schema;
+
 /** Whether the handlers of the spec read a query item by a style. */
 export const hasStyles = (spec: Spec): boolean => spec.items.some((item) => item.style !== undefined);
+
+/** The schema of one text of a query item with a style: the elements of an array, else the schema of the item. */
+export const styleElement = (item: Item): Schema => (item.schema.type === "array" ? item.schema.items : item.schema);
+
+/** Whether the body of a request is form text. */
+export const hasFormBody = (spec: Spec): boolean => spec.locations.includes("body") && spec.requestContentType !== undefined;
+
+/** The items whose value the decoding rule builds from pairs of a name and a text: the items of the style deepObject and the fields of a form body. */
+export function decodedItems(spec: Spec): Item[] {
+  const form = hasFormBody(spec);
+  return spec.items.filter((item) => item.style === "deepObject" || (form && item.location === "body"));
+}
+
+/** Whether the type of `schema` is string, integer, number or boolean. */
+export function isScalarSchema(schema: Schema): schema is StringSchema | NumericSchema | BooleanSchema {
+  return schema.type === "string" || schema.type === "integer" || schema.type === "number" || schema.type === "boolean";
+}
+
+/** The characters that an item name is written without, and that a property name is quoted for. */
+export const NAME_FORBIDDEN = /[.[\]:]/;
 
 /**
  * How a property name follows the name of its holder in a node name and a reason: `.city`,
  * or `["a.b"]` for a name that holds ".", "[", "]" or ":".
  */
 export function propertySuffix(name: string): string {
-  return /[.[\]:]/.test(name) ? `[${JSON.stringify(name)}]` : `.${name}`;
+  return NAME_FORBIDDEN.test(name) ? `[${JSON.stringify(name)}]` : `.${name}`;
 }
 
 export const API_KEY_PLACES = ["header", "query", "cookie"] as const;
@@ -249,6 +272,18 @@ export function responsesOf(spec: Spec): Array<{ target: string; def: ResponseDe
     ...others.map((other) => ({ target: other.name, def: other, status: other.status })),
   ];
 }
+
+/** What a name of `responsesOf` stands for: the kind of the response, with the id of the rule or the name of the response for `rule` and `other`. */
+export function targetParts(target: string): { kind: "accepted" | "rejected" | "rule" | "other"; name: string } {
+  if (target === "accepted" || target === "rejected") return { kind: target, name: target };
+  return target.startsWith("rule:") ? { kind: "rule", name: target.slice("rule:".length) } : { kind: "other", name: target };
+}
+
+/** The content type that a response with a body is written with. */
+export const contentTypeOf = (def: ResponseDef): string => def.contentType ?? JSON_TYPE;
+
+/** The response of the status `default`, where the spec has one. */
+export const defaultResponse = (spec: Spec): NamedOutput | undefined => spec.output.others.find((other) => other.status === "default");
 
 /**
  * Whether the callbacks of a handler return a reply in place of a response body. A reply names a response, or carries

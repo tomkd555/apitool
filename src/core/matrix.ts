@@ -2,7 +2,7 @@ import { edgeChoices } from "./edges.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, ruleHolds, ruleSatisfied, type State, stateToInput } from "./judge.js";
 import { type Item, type Json, propertySuffix, responsesOf, type Rule, type Schema, type Spec } from "./schema.js";
-import { baseValue, choices, hasValidBase, keyOf, levelValue, validValues, withHead } from "./values.js";
+import { baseValue, choices, hasValidBase, levelValue, selected, selects, validValues, withHead } from "./values.js";
 import { enter, fits, holds, LEVEL_LIMIT, NO_WAY, refersToItself, type Way } from "./depth.js";
 
 export interface Row {
@@ -37,7 +37,7 @@ function childNodes(schema: Schema, name: string, path: PathSegment[], way: Way 
   const here = enter(way, schema);
   if (schema.type === "anyOf" || schema.type === "oneOf") {
     // A value that breaks one member may meet another, so the members have nodes where the value selects its member.
-    if (schema.discriminator === undefined) return [];
+    if (!selects(schema)) return [];
     const selecting = `${name}${propertySuffix(schema.discriminator.propertyName)}`;
     return schema.members.flatMap((member, index) => childNodes(member, name, [...path, { member: index }], here).filter((node) => node.name !== selecting));
   }
@@ -98,9 +98,8 @@ function nestedValue(schema: Schema, path: PathSegment[], leaf: Slot): Slot {
   if ("element" in head && schema.type === "array") {
     return withHead(schema, nestedValue(schema.items, rest, leaf) as Json);
   }
-  if ("member" in head && schema.type === "oneOf" && schema.discriminator !== undefined) {
-    const inner = nestedValue(schema.members[head.member] as Schema, rest, leaf) as { [key: string]: Json };
-    return { ...inner, [schema.discriminator.propertyName]: keyOf(schema, head.member) };
+  if ("member" in head && selects(schema)) {
+    return selected(schema, head.member, nestedValue(schema.members[head.member] as Schema, rest, leaf) as { [key: string]: Json });
   }
   throw new Error("path does not match schema");
 }
@@ -593,11 +592,11 @@ function placed(schema: Schema, value: Json, path: PathSegment[], leaf: Slot): S
     own[0] = inner as Json;
     return own;
   }
-  if ("member" in head && schema.type === "oneOf" && schema.discriminator !== undefined) {
+  if ("member" in head && selects(schema)) {
     const member = schema.members[head.member] as Schema;
     const base = validBase(member);
     if (base === undefined) return undefined;
-    return placed(member, { ...(base as { [key: string]: Json }), [schema.discriminator.propertyName]: keyOf(schema, head.member) }, rest, leaf);
+    return placed(member, selected(schema, head.member, base as { [key: string]: Json }), rest, leaf);
   }
   throw new Error("path does not match schema");
 }

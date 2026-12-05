@@ -1,9 +1,9 @@
 import type { ErrorItem } from "./errors.js";
-import { formPairs, formSteps, formText, INDEX, type Pair, readFields, writePairs } from "./forms.js";
+import { fieldText, formPairs, formSteps, formText, INDEX, type Pair, readFields, readText, writePairs } from "./forms.js";
 import { findViolation, isWellFormed, judgeInput } from "./judge.js";
 import { outputRows, validBase } from "./matrix.js";
 import type { Pattern } from "./patterns.js";
-import { hasReplies, type Item, type Json, type Platform, responsesOf, type Schema, type Spec } from "./schema.js";
+import { hasReplies, type Item, type Json, type Platform, responsesOf, type Schema, type Spec, styleElement } from "./schema.js";
 import { baseValue, undeclaredName } from "./values.js";
 import { enter, holds, NO_WAY, type Way } from "./depth.js";
 
@@ -34,10 +34,10 @@ export interface RequestCase {
 }
 
 const PATH_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+export const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const HEADER_TEXT = /^[!-~](?:[!-~ ]*[!-~])?$/;
 
-const asciiLower = (text: string): string => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+export const asciiLower = (text: string): string => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 const asciiUpper = (text: string): string => text.replace(/[a-z]/g, (letter) => letter.toUpperCase());
 
 function isObject(value: unknown): value is { [key: string]: Json } {
@@ -82,20 +82,25 @@ function parseJson(text: string): { ok: true; value: Json } | { ok: false } {
   }
 }
 
-/** The text read by `schema`: as it is for a string, else as JSON, and text that fails to parse as JSON stays text. */
-function readText(text: string, schema: Schema): Json {
-  const parsed = schema.type === "string" ? { ok: false as const } : parseJson(text);
-  return parsed.ok ? parsed.value : text;
-}
-
 /** The pairs of the query of `request`, in order. */
 function queryPairs(request: WireRequest): Pair[] {
   return Object.entries(request.query).flatMap(([name, texts]) => (typeof texts === "string" ? [texts] : texts).map((text): Pair => [name, text]));
 }
 
+/** Adds `text` under `name` in `query`. A name that the query repeats has its texts as a list, and with `listed` a first text is a list too. */
+function addQuery(query: WireRequest["query"], name: string, text: string, listed = false): void {
+  const earlier = query[name];
+  query[name] = earlier === undefined ? (listed ? [text] : text) : [...(typeof earlier === "string" ? [earlier] : earlier), text];
+}
+
+/** Removes the pairs of the item `item` from `query`. */
+function dropItem(query: WireRequest["query"], item: string): void {
+  for (const name of Object.keys(query)) if (formSteps(name)[0] === item) delete query[name];
+}
+
 /** The value of a query item with a style, or `undefined` when the query has no text for the item. */
 function styledValue(item: Item, pairs: Pair[]): Json | undefined {
-  const elements = item.schema.type === "array" ? item.schema.items : item.schema;
+  const elements = styleElement(item);
   if (item.style === "deepObject") {
     const own = pairs.filter(([name]) => formSteps(name)[0] === item.name);
     if (own.length === 0) return undefined;
@@ -117,6 +122,7 @@ function styledValue(item: Item, pairs: Pair[]): Json | undefined {
  */
 export function decodeRequest(spec: Spec, request: WireRequest): Json {
   const input: { [location: string]: Json } = {};
+  const queried = queryPairs(request);
   for (const location of spec.locations) {
     if (location === "body") {
       if (request.body === null || request.body === "") {
@@ -135,7 +141,7 @@ export function decodeRequest(spec: Spec, request: WireRequest): Json {
     for (const item of spec.items) {
       if (item.location !== location) continue;
       if (item.style !== undefined) {
-        const value = styledValue(item, queryPairs(request));
+        const value = styledValue(item, queried);
         if (value !== undefined) container[item.name] = value;
         continue;
       }
@@ -175,10 +181,7 @@ function buildRequest(spec: Spec, input: Json): WireRequest | undefined {
       if (item?.style !== undefined) {
         const pairs = styledPairs(item, value);
         if (!pairs || pairs.some((pair) => !pair.every(isWellFormed))) return undefined;
-        for (const [pairName, text] of pairs) {
-          const earlier = request.query[pairName];
-          request.query[pairName] = earlier === undefined ? (item.style === "form" ? [text] : text) : [...(typeof earlier === "string" ? [earlier] : earlier), text];
-        }
+        for (const [pairName, text] of pairs) addQuery(request.query, pairName, text, item.style === "form");
         continue;
       }
       const text = item?.schema.type === "string" && typeof value === "string" ? value : JSON.stringify(value);
@@ -199,14 +202,11 @@ function buildRequest(spec: Spec, input: Json): WireRequest | undefined {
   return request;
 }
 
-/** The text of an element or a field: a string as it is, another value as JSON text. */
-const written = (value: Json): string => (typeof value === "string" ? value : JSON.stringify(value));
-
 /** The query pairs that write `value` in the style of `item`, or `undefined` for a value without a text in that style. */
 function styledPairs(item: Item, value: Json): Pair[] | undefined {
   if (item.style === "deepObject") return writePairs(item.name, value);
-  if (!Array.isArray(value)) return [[item.name, written(value)]];
-  const texts = value.map(written);
+  if (!Array.isArray(value)) return [[item.name, fieldText(value)]];
+  const texts = value.map(fieldText);
   if (item.style === "form") return texts.length === 0 ? undefined : texts.map((text): Pair => [item.name, text]);
   return texts.some((text) => text.includes(",") || text === "") && texts.length > 0 ? undefined : [[item.name, texts.join(",")]];
 }
@@ -229,7 +229,7 @@ function fullValue(schema: Schema, way: Way = NO_WAY): Json {
   const here = enter(way, schema);
   // A part that would hold a definition above the bound is left out, and so is an array of such parts.
   const stands = (part: Schema): boolean => holds(part, here) && (part.type !== "array" || holds(part.items, enter(here, part)));
-  let value: Json = baseValue(schema, way);
+  let value: Json | undefined;
   if (schema.type === "object") {
     const judged = schema.additionalProperties;
     const held = schema.properties.filter((property) => schema.required.includes(property.name) || stands(property.schema));
@@ -241,7 +241,7 @@ function fullValue(schema: Schema, way: Way = NO_WAY): Json {
     const size = Math.min(Math.max(2, schema.minItems ?? 0), schema.maxItems ?? 2);
     value = Array.from({ length: size }, () => fullValue(schema.items, here));
   }
-  return findViolation(schema, value) === null ? value : baseValue(schema, way);
+  return value !== undefined && findViolation(schema, value) === null ? value : baseValue(schema, way);
 }
 
 /**
@@ -430,7 +430,7 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
       if (item.style === "deepObject" && item.schema.nullable === true) {
         add(
           derive(base, (request) => {
-            for (const name of Object.keys(request.query)) if (formSteps(name)[0] === item.name) delete request.query[name];
+            dropItem(request.query, item.name);
             request.query[item.name] = "null";
           }),
         );
@@ -441,11 +441,8 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
       if (item.style !== "deepObject") continue;
       const put = (pairs: Pair[]): WireRequest =>
         derive(base, (request) => {
-          for (const name of Object.keys(request.query)) if (formSteps(name)[0] === item.name) delete request.query[name];
-          for (const [name, text] of pairs) {
-            const known = request.query[name];
-            request.query[name] = known === undefined ? text : [...(typeof known === "string" ? [known] : known), text];
-          }
+          dropItem(request.query, item.name);
+          for (const [name, text] of pairs) addQuery(request.query, name, text);
         });
       // The rows of the decoding rule, on a value that holds each place of the item where the request stays accepted with it.
       const value = [fullValue(item.schema), baseValue(item.schema)].find((candidate) => {

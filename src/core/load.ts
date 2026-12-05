@@ -2,7 +2,7 @@ import { type Document, isAlias, isMap, isScalar, isSeq, LineCounter, parseDocum
 import { decCmp, decIsMultiple, decOf, decParse, decSignificantDigits, MAX_SAFE } from "./decimal.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, isWellFormed } from "./judge.js";
-import { handlerProblems } from "./requests.js";
+import { asciiLower, handlerProblems, HEADER_NAME } from "./requests.js";
 import { compilePattern, parsePattern, PatternSyntaxError } from "./regex.js";
 import {
   ANNOTATION_KEYS,
@@ -21,6 +21,7 @@ import {
   type Location,
   LOCATIONS,
   METHODS,
+  NAME_FORBIDDEN,
   type NumericSchema,
   OAUTH_FLOWS,
   type OAuthFlow,
@@ -34,6 +35,7 @@ import {
   PLATFORMS,
   type Rule,
   type Scalar,
+  isScalarSchema,
   type Schema,
   type SecurityScheme,
   type Spec,
@@ -42,6 +44,7 @@ import {
   STYLES,
   type Discriminator,
   type UnionSchema,
+  decodedItems,
 } from "./schema.js";
 import { fits, NO_WAY, schemasOf } from "./depth.js";
 import { baseValue, hasValidBase, validValues } from "./values.js";
@@ -52,7 +55,6 @@ type Path = Segment[];
 type YamlMap = Map<unknown, unknown>;
 
 const TYPES = ["string", "integer", "number", "boolean", "array", "object", "any"] as const;
-const NAME_FORBIDDEN = /[.[\]:]/;
 // A JavaScript object answers these names for a key it does not hold, so a validator cannot tell a missing item.
 const INHERITED_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype));
 const RESPONSE_NAME = /^[a-z][a-z0-9_]*$/;
@@ -72,7 +74,6 @@ const FLOW_URLS = {
   clientCredentials: ["tokenUrl"],
   authorizationCode: ["authorizationUrl", "tokenUrl"],
 } as const;
-const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const JSON_SUFFIX_TYPE = /^[a-z0-9][a-z0-9!#$&^_.-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*\+json$/;
 const REFERENCE = /^#\/definitions\/([A-Z][A-Za-z0-9]*)$/;
 const DEFINITION_NAME = /^[A-Z][A-Za-z0-9]*$/;
@@ -138,8 +139,8 @@ class Loader {
   private readonly sources = new Map<string, unknown>();
   /** The schema of each definition read so far, by side; `null` for a definition with an error. */
   private readonly resolved = { input: new Map<string, Schema | null>(), output: new Map<string, Schema | null>() };
-  /** The definitions whose schema is under way: a reference to one of them gets an object without keys so far. */
-  private readonly underWay = new Set<string>();
+  /** The number of definitions whose schema is under way: a reference to one of them gets an object without keys so far. */
+  private underWay = 0;
   private readonly pending: Array<() => void> = [];
   /** The step that gives a schema the keys it takes from other schemas, for each schema that waits for them. */
   private readonly fills = new Map<Schema, () => void>();
@@ -469,7 +470,7 @@ class Loader {
     const unique = lookup(map, "uniqueItems");
     if (unique !== undefined && typeof unique !== "boolean") {
       this.error([...path, "uniqueItems"], FLAG_MESSAGE("uniqueItems"));
-    } else if (unique === true && !["string", "integer", "number", "boolean"].includes(items.type)) {
+    } else if (unique === true && !isScalarSchema(items)) {
       this.error([...path, "uniqueItems"], 'Write "uniqueItems" for an array of strings, integers, numbers or booleans.');
     } else if (unique === true) {
       schema.uniqueItems = true;
@@ -521,10 +522,9 @@ class Loader {
     return complete ? schema : undefined;
   }
 
-  /** Reads one schema. Returns `undefined` when the schema has an error. */
   /** Runs `step`, which judges a value by a schema, once no definition is under way and every schema has its keys. */
   private later(step: () => void): void {
-    if (this.underWay.size === 0) step();
+    if (this.underWay === 0) step();
     else this.pending.push(step);
   }
 
@@ -534,7 +534,7 @@ class Loader {
    */
   private join(schema: Schema, step: () => void): void {
     this.fills.set(schema, step);
-    if (this.underWay.size === 0) this.fill(schema);
+    if (this.underWay === 0) this.fill(schema);
   }
 
   /** Runs the step that `schema` waits for, where it has one. */
@@ -553,9 +553,9 @@ class Loader {
     // The object stands for the definition while its schema is read, so that a reference back has a target.
     const holder = { definition: name } as Schema;
     side.set(name, holder);
-    this.underWay.add(`${name}:${input}`);
+    this.underWay += 1;
     const schema = this.schema(this.sources.get(name), ["definitions", name], { input, inDefinition: true });
-    this.underWay.delete(`${name}:${input}`);
+    this.underWay -= 1;
     if (schema) {
       this.fills.set(holder, () => {
         this.fill(schema);
@@ -565,7 +565,7 @@ class Loader {
       side.set(name, null);
     }
     this.batch.push(name);
-    if (this.underWay.size === 0) {
+    if (this.underWay === 0) {
       for (const waiting of [...this.fills.keys()]) this.fill(waiting);
       // Before a step walks a schema: a definition that every one of its values holds once more has no end.
       const batch = this.batch.splice(0);
@@ -724,10 +724,8 @@ class Loader {
   private annotations(raw: YamlMap, path: Path, schema: Schema): Partial<Common> {
     const own: Partial<Common> = {};
     for (const key of ["title", "description"] as const) {
-      const text = lookup(raw, key);
-      if (text === undefined) continue;
-      if (typeof text !== "string" || text === "") this.error([...path, key], TEXT_MESSAGE(key));
-      else own[key] = text;
+      const text = this.text(raw, key, path);
+      if (text !== undefined) own[key] = text;
     }
     for (const key of ["deprecated", "readOnly", "writeOnly"] as const) {
       const flag = lookup(raw, key);
@@ -755,6 +753,7 @@ class Loader {
     }
   }
 
+  /** Reads one schema. Returns `undefined` when the schema has an error. */
   schema(raw: unknown, path: Path, ctx: SchemaContext): Schema | undefined {
     const before = this.errors.length;
     if (!isMapValue(raw)) {
@@ -803,7 +802,7 @@ class Loader {
     const names = new Set<string>();
     for (const [name, rawHeader] of entries(this.map(raw, path) ?? new Map())) {
       const at = [...path, name];
-      const lowered = name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+      const lowered = asciiLower(name);
       if (!HEADER_NAME.test(name)) {
         this.error(at, `Name a response header with the characters of an HTTP header name: ${name}`);
       } else if (lowered === "content-type") {
@@ -822,7 +821,7 @@ class Loader {
       }
       const schema = this.schema(lookup(map, "schema"), [...at, "schema"], { input: false });
       if (!schema) continue;
-      if (schema.type !== "string" && schema.type !== "integer" && schema.type !== "number" && schema.type !== "boolean") {
+      if (!isScalarSchema(schema)) {
         this.error([...at, "schema", "type"], "Write string, integer, number or boolean for the type of a response header.");
       } else if (typeof required === "boolean") {
         headers.push({ name, required, schema });
@@ -1033,7 +1032,7 @@ class Loader {
           if (typeof description === "string") item.description = description;
           if (typeof deprecated === "boolean") item.deprecated = deprecated;
           if (style !== undefined && style !== "json") {
-            const scalars = schema.type === "array" && ["string", "integer", "number", "boolean"].includes(schema.items.type);
+            const scalars = schema.type === "array" && isScalarSchema(schema.items);
             if (style === "deepObject" ? schema.type !== "object" && schema.type !== "array" : !scalars) {
               this.error(
                 [...path, "style"],
@@ -1099,7 +1098,7 @@ class Loader {
         const item = items.find((candidate) => candidate.name === name);
         if (!item) {
           this.error(at, `"${name}" in "when" matches no item directly under a location.`);
-        } else if (!["string", "integer", "number", "boolean"].includes(item.schema.type)) {
+        } else if (!isScalarSchema(item.schema)) {
           this.error(at, 'Write an item of type string, integer, number or boolean in "when".');
         } else if (
           (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") ||
@@ -1309,15 +1308,12 @@ class Loader {
       else this.error(["requestContentType"], 'Write "requestContentType" for a spec with "body" under "input".');
     }
     // The decoding rule reads the text of a place by the one type of its schema.
-    for (const item of items) {
-      const decoded = item.style === "deepObject" || (requestContentType === FORM_TYPE && item.location === "body");
-      if (decoded && schemasOf(item.schema).some((part) => part.type === "anyOf" || part.type === "oneOf")) {
+    for (const item of decodedItems(spec)) {
+      if (schemasOf(item.schema).some((part) => part.type === "anyOf" || part.type === "oneOf")) {
         this.error(["input", item.location, item.name, "schema"], 'Write the schema of a form field and of an item of the style deepObject without "anyOf" and "oneOf".');
       }
     }
-    if (requestContentType === FORM_TYPE) {
-      if (this.errors.length > 0) return undefined;
-    }
+    if (this.errors.length > 0) return undefined;
     if (language !== undefined) spec.language = language as Lang;
     if (platform !== undefined) {
       spec.platform = platform as Platform;

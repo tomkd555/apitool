@@ -52,7 +52,8 @@ function place(holder: Map<string, Node>, inArray: boolean, steps: string[], tex
   return place(next.children, kind === "array", steps.slice(1), text);
 }
 
-function readText(text: string, schema: Schema | undefined): Json {
+/** The text read by `schema`: as it is for a string and without a schema, else as JSON, and text that fails to parse as JSON stays text. */
+export function readText(text: string, schema: Schema | undefined): Json {
   if (schema === undefined || schema.type === "string") return text;
   try {
     return JSON.parse(text) as Json;
@@ -110,6 +111,9 @@ export function readFields(pairs: Pair[], schemaOf: (field: string) => Schema | 
   return { ok: true, value: Object.fromEntries(entries) };
 }
 
+/** The text of an element or a field: a string as it is, another value as JSON text. */
+export const fieldText = (value: Json): string => (typeof value === "string" ? value : JSON.stringify(value));
+
 /**
  * The pairs that write `value` under the name `name`, or `undefined` for a value without a form text: null, an
  * empty array, an empty object, and a property name that is empty, an index or holds "[" or "]". A string is
@@ -118,7 +122,7 @@ export function readFields(pairs: Pair[], schemaOf: (field: string) => Schema | 
  */
 export function writePairs(name: string, value: Json, indexed = false): Pair[] | undefined {
   if (value === null) return undefined;
-  if (typeof value !== "object") return [[name, typeof value === "string" ? value : JSON.stringify(value)]];
+  if (typeof value !== "object") return [[name, fieldText(value)]];
   const steps: Array<[string, Json]> = Array.isArray(value)
     ? value.map((element, index): [string, Json] => [indexed || (typeof element === "object" && element !== null) ? String(index) : "", element])
     : Object.entries(value);

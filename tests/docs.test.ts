@@ -4,7 +4,7 @@ import { parse } from "yaml";
 import { parseSpec } from "../src/core/load.js";
 import { buildMatrix } from "../src/core/matrix.js";
 import * as docs from "../src/emit/docs.js";
-import { fixtureSpec } from "./helpers.js";
+import { fixtureSpec, fixtureText } from "./helpers.js";
 
 const endpoints = ["conformance.cases", "edge.cases", "orders.update", "users.create"].map((name) => {
   const spec = fixtureSpec(name);
@@ -432,6 +432,20 @@ describe("documents of the other responses", () => {
     { name: "the section of another response with a text body", expected: "Response `conflict` (status code 409)" },
   ])("returns $name in the Markdown document", ({ expected }) => {
     expect(docs.markdownDocument(selected)).toContain(expected);
+  });
+});
+
+describe("markdownDocument title of a response", () => {
+  const renamed = (from: string, to: string): string => {
+    const spec = parseSpec(fixtureText("responses.full").replaceAll(from, to));
+    return docs.markdownDocument([{ spec, rows: buildMatrix(spec) }]);
+  };
+
+  it.each([
+    { name: "the name of a response that the words before it hold", from: "gone", to: "on", expected: "Response `on` (status code 410)" },
+    { name: "the id of a rule that the words before it hold", from: "since-for-full", to: "an", expected: "Response for an input that breaks the rule `an` (status code 422)" },
+  ])("returns $name as code", ({ from, to, expected }) => {
+    expect(renamed(from, to)).toContain(expected);
   });
 });
 

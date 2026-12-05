@@ -1,7 +1,7 @@
 import { decOf, decQuotient, MAX_SAFE, nextDouble } from "./decimal.js";
 import { type ItemNode, itemNode } from "./matrix.js";
 import { type Item, type Json, type NumericSchema, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
-import { ANY_VALUES, baseValue, choices, duplicated, keyOf, nonMember, undeclaredName, validValues } from "./values.js";
+import { ANY_VALUES, baseValue, choices, duplicated, keyOf, nonMember, selects, undeclaredName, validValues } from "./values.js";
 import { enter, fits, holds, NO_WAY, type Way } from "./depth.js";
 
 /**
@@ -181,11 +181,9 @@ export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
       if (judged !== undefined && judged !== false && fits(judged, here)) fields.push({ name: undeclaredName(schema), gen: validGen(judged, here), required: false });
       return { g: "object", fields };
     }
-    case "anyOf": {
-      if (schema.discriminator !== undefined) return { g: "oneOf", values: validValues(schema) };
+    case "anyOf":
       // A value of the first member with a value under the way is a value of the union.
       return validGen(schema.members.find((member) => fits(member, here)) as Schema, here);
-    }
     case "oneOf":
       // The generator of a member may give a value that a second member accepts, so the values come from the test values.
       return { g: "oneOf", values: validValues(schema) };
@@ -328,7 +326,7 @@ function genWith(schema: Schema, path: ItemNode["path"], leaf: Gen | null, way: 
     if (schema.maxItems !== undefined) gen.maxLength = schema.maxItems - 1;
     return gen;
   }
-  if ("member" in head && schema.type === "oneOf" && schema.discriminator !== undefined) {
+  if ("member" in head && selects(schema)) {
     const { propertyName } = schema.discriminator;
     const inner = genWith(schema.members[head.member] as Schema, rest, leaf, here) as Extract<Gen, { g: "object" }>;
     const selecting = { name: propertyName, gen: { g: "const" as const, value: keyOf(schema, head.member) }, required: true };

@@ -11,7 +11,7 @@ import {
   nextDouble,
 } from "./decimal.js";
 import { findViolation } from "./judge.js";
-import type { ArraySchema, Json, NumericSchema, ObjectSchema, Schema, StringSchema, UnionSchema } from "./schema.js";
+import type { ArraySchema, Discriminator, Json, NumericSchema, ObjectSchema, Schema, StringSchema, UnionSchema } from "./schema.js";
 import { enter, fits, holds, levelsOf, NO_WAY, type Way } from "./depth.js";
 
 /** One value a pattern-table row tries for an item. */
@@ -247,8 +247,10 @@ export function baseValue(schema: Schema, way: Way = NO_WAY): Json {
           const own = holds(member, here, 1) ? baseValue(member, here) : undefined;
           if (own !== undefined && findViolation(schema, own) === null) return own;
         }
+        return memberValues(schema, way, 1).standing[0]?.[1] ?? null;
       }
-      return memberValues(schema, way, 1).standing[0]?.[1] ?? null;
+      const first = schema.discriminator.mapping[0];
+      return first === undefined ? null : { ...(baseValue(schema.members[first.member] as Schema, here) as object), [schema.discriminator.propertyName]: first.key };
     }
   }
 }
@@ -284,6 +286,16 @@ function memberValues(schema: UnionSchema, way: Way, bound?: number): { standing
 /** The first key of `mapping` that selects the member at `member` of a union with `discriminator`. */
 export function keyOf(schema: UnionSchema, member: number): string {
   return (schema.discriminator?.mapping.find((entry) => entry.member === member) as { key: string }).key;
+}
+
+/** Whether a property of the value selects the member of `schema` that judges it. */
+export function selects(schema: Schema): schema is UnionSchema & { discriminator: Discriminator } {
+  return (schema.type === "anyOf" || schema.type === "oneOf") && schema.discriminator !== undefined;
+}
+
+/** `value` of the member at `member`, with the property that selects the member under its first key. */
+export function selected(schema: UnionSchema & { discriminator: Discriminator }, member: number, value: { [key: string]: Json }): { [key: string]: Json } {
+  return { ...value, [schema.discriminator.propertyName]: keyOf(schema, member) };
 }
 
 /**
@@ -427,10 +439,17 @@ export function choices(schema: Schema, way: Way = NO_WAY): Choice[] {
   return out;
 }
 
+const validKnown = new WeakMap<Schema, Json[]>();
+
 export function validValues(schema: Schema): Json[] {
-  return choices(schema)
-    .filter((choice) => choice.valid)
-    .map((choice) => choice.value);
+  let values = validKnown.get(schema);
+  if (values === undefined) {
+    values = choices(schema)
+      .filter((choice) => choice.valid)
+      .map((choice) => choice.value);
+    validKnown.set(schema, values);
+  }
+  return [...values];
 }
 
 /**
@@ -442,11 +461,11 @@ export function levelValue(schema: Schema, levels: number): Json | undefined {
   const fitting = (part: Schema, left: number, candidates: Array<Json | undefined>): Json | undefined =>
     candidates.find((value) => value !== undefined && levelsOf(value) === left && findViolation(part, value) === null);
   const search = (part: Schema, left: number): Json | undefined => {
-    const base = baseValue(part);
     if (part.type === "array" && left > 0) {
-      const element = search(part.items, left - 1);
+      const element = at(part.items, left - 1);
       return fitting(part, left, [[], element === undefined ? undefined : Array.from({ length: Math.max(1, part.minItems ?? 0) }, () => element)]);
     }
+    const base = baseValue(part);
     if (part.type === "object" && left > 0) {
       const judged = part.additionalProperties;
       const holders = [...part.properties, ...(typeof judged === "object" ? [{ name: undeclaredName(part), schema: judged }] : [])];
@@ -454,7 +473,13 @@ export function levelValue(schema: Schema, levels: number): Json | undefined {
         const inner = at(holder.schema, left - 1);
         return inner === undefined ? undefined : { ...(base as { [key: string]: Json }), [holder.name]: inner };
       };
-      return fitting(part, left, [base]) ?? holders.map(deeper).find((value) => fitting(part, left, [value]) !== undefined);
+      const own = fitting(part, left, [base]);
+      if (own !== undefined) return own;
+      for (const holder of holders) {
+        const value = deeper(holder);
+        if (fitting(part, left, [value]) !== undefined) return value;
+      }
+      return undefined;
     }
     return fitting(part, left, [base]);
   };

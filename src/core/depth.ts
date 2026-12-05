@@ -1,4 +1,4 @@
-import type { Json, Schema } from "./schema.js";
+import { decodedItems, type Json, type Schema, type Spec } from "./schema.js";
 
 /** The definitions on the way from an item down to a schema, each with the times the way holds it. */
 export type Way = ReadonlyMap<string, number>;
@@ -16,7 +16,10 @@ export function enter(way: Way, schema: Schema): Way {
 
 /** The schemas whose values every value of `schema` holds: the required properties, and the elements under `minItems` of 1 or more. */
 function neededParts(schema: Schema): Schema[] {
-  if (schema.type === "object") return schema.properties.filter((property) => schema.required.includes(property.name)).map((property) => property.schema);
+  if (schema.type === "object") {
+    const required = new Set(schema.required);
+    return schema.properties.filter((property) => required.has(property.name)).map((property) => property.schema);
+  }
   if (schema.type === "array") return (schema.minItems ?? 0) > 0 ? [schema.items] : [];
   return [];
 }
@@ -71,13 +74,33 @@ export function schemasOf(schema: Schema): Schema[] {
   return [...found];
 }
 
+/** The schema of each definition, other than a string, that a place read by the decoding rule refers to, in the order of the definitions. */
+export function shapedDefinitions(spec: Spec): Schema[] {
+  const first = new Map<string, Schema>();
+  for (const schema of new Set(decodedItems(spec).flatMap((item) => schemasOf(item.schema)))) {
+    if (schema.definition !== undefined && schema.type !== "string" && !first.has(schema.definition)) first.set(schema.definition, schema);
+  }
+  return (spec.definitions ?? []).flatMap(({ name }) => first.get(name) ?? []);
+}
+
 const known = new WeakMap<Schema, boolean>();
 
 /** Whether a schema at or under `schema` stands under itself, as the schema of a definition that refers to itself does. */
 export function refersToItself(schema: Schema): boolean {
   let found = known.get(schema);
   if (found === undefined) {
-    found = schemasOf(schema).some((start) => partsOf(start).some((part) => schemasOf(part).includes(start)));
+    const open = new Set<Schema>();
+    const closed = new Set<Schema>();
+    const visit = (at: Schema): boolean => {
+      if (open.has(at)) return true;
+      if (closed.has(at)) return false;
+      open.add(at);
+      const back = partsOf(at).some(visit);
+      open.delete(at);
+      closed.add(at);
+      return back;
+    };
+    found = visit(schema);
     known.set(schema, found);
   }
   return found;

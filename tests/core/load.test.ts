@@ -921,6 +921,11 @@ describe("parseSpec style of a query item", () => {
     { name: "csv for an array of arrays", text: styled(array(array("{ type: string }")), "csv"), error: formatError("input.query.a.style") },
     { name: "csv for an object", text: styled("{ type: object }", "csv"), error: formatError("input.query.a.style") },
     { name: "deepObject for an integer", text: styled("{ type: integer }", "deepObject"), error: formatError("input.query.a.style") },
+    {
+      name: "deepObject for an object with anyOf under a property",
+      text: styled("{ type: object, properties: { b: { anyOf: [{ type: integer }, { type: boolean }] } } }", "deepObject"),
+      error: formatError("input.query.a.schema"),
+    },
   ])("raises $name", ({ text, error }) => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });

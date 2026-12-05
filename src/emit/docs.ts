@@ -2,7 +2,7 @@ import { stringify } from "yaml";
 import { fail } from "../core/errors.js";
 import { type ItemNode, itemNode, type Row } from "../core/matrix.js";
 import { translatePattern } from "../core/regex.js";
-import { type Definition, JSON_TYPE, type Json, type ResponseDef, responsesOf, type Schema, type SecurityScheme, type Spec } from "../core/schema.js";
+import { contentTypeOf, type Definition, definitionSchema, JSON_TYPE, type Json, type ResponseDef, responsesOf, type Schema, type SecurityScheme, type Spec, targetParts } from "../core/schema.js";
 import type { GeneratedFile } from "./code.js";
 
 export interface Endpoint {
@@ -23,8 +23,14 @@ function withExamples(out: JsonObject, samples: Array<Json | undefined>): JsonOb
 /** The JSON Schema of `schema`. A schema taken from one of `definitions` is a reference to that definition. */
 export function jsonSchema(schema: Schema, definitions: Definition[] = []): JsonObject {
   const found = schema.definition === undefined ? undefined : definitions.find((definition) => definition.name === schema.definition);
-  const target = found?.input ?? found?.output;
-  return target === undefined ? writtenSchema(schema, definitions) : reference(schema, target);
+  return found === undefined ? writtenSchema(schema, definitions) : reference(schema, definitionSchema(found));
+}
+
+/** Writes the keys for the documents that `schema` holds into `out`. */
+function writeDocumentKeys(schema: Schema, out: JsonObject): void {
+  for (const key of DOCUMENT_KEYS) {
+    if (schema[key] !== undefined) out[key] = schema[key] as Json;
+  }
 }
 
 /** A reference to the definition of `schema`, with the keys that `schema` holds beside the ones of `target`, its definition. */
@@ -71,9 +77,7 @@ function typedSchema(schema: Schema, definitions: Definition[]): JsonObject {
     case "any": {
       // A schema without a type accepts a value of any type.
       const out: JsonObject = {};
-      for (const key of DOCUMENT_KEYS) {
-        if (schema[key] !== undefined) out[key] = schema[key] as Json;
-      }
+      writeDocumentKeys(schema, out);
       return withExamples(out, [schema.example]);
     }
     case "string": {
@@ -95,9 +99,7 @@ function typedSchema(schema: Schema, definitions: Definition[]): JsonObject {
     }
     case "object": {
       const out: JsonObject = schema.allOf === undefined ? { type: "object" } : { allOf: schema.allOf.map((member) => jsonSchema(member, definitions)) };
-      for (const key of DOCUMENT_KEYS) {
-        if (schema[key] !== undefined) out[key] = schema[key] as Json;
-      }
+      writeDocumentKeys(schema, out);
       withExamples(out, [schema.example]);
       // The members hold the properties of a schema written as `allOf`.
       if (schema.allOf !== undefined) return out;
@@ -117,9 +119,7 @@ function typedSchema(schema: Schema, definitions: Definition[]): JsonObject {
         const target = (member: number): string => `#/components/schemas/${(schema.members[member] as Schema).definition}`;
         out.discriminator = { propertyName, mapping: Object.fromEntries(mapping.map(({ key, member }) => [key, target(member)])) };
       }
-      for (const key of DOCUMENT_KEYS) {
-        if (schema[key] !== undefined) out[key] = schema[key] as Json;
-      }
+      writeDocumentKeys(schema, out);
       return withExamples(out, [schema.example]);
     }
   }
@@ -159,17 +159,18 @@ interface ResponseEntry {
   headers: JsonObject;
 }
 
-/** The words that describe a response of the spec in the documents. */
 /** The JSON Schema of each definition of `spec` by name. A definition of both sides is written as `input` holds it, with its `examples`. */
 function definitionSchemas(spec: Spec): Array<[string, JsonObject]> {
   const definitions = spec.definitions ?? [];
-  return definitions.map((definition) => [definition.name, writtenSchema((definition.input ?? definition.output) as Schema, definitions)]);
+  return definitions.map((definition) => [definition.name, writtenSchema(definitionSchema(definition), definitions)]);
 }
 
-function responseTitle(target: string): string {
-  if (target === "accepted") return "Response for an accepted input";
-  if (target === "rejected") return "Response for a rejected input";
-  return target.startsWith("rule:") ? `Response for an input that breaks the rule ${target.slice("rule:".length)}` : `Response ${target}`;
+/** The words that describe a response of the spec in the documents, with the id of its rule or its name as `named` writes it. */
+function responseTitle(target: string, named: (name: string) => string = (name) => name): string {
+  const { kind, name } = targetParts(target);
+  if (kind === "accepted") return "Response for an accepted input";
+  if (kind === "rejected") return "Response for a rejected input";
+  return kind === "rule" ? `Response for an input that breaks the rule ${named(name)}` : `Response ${named(name)}`;
 }
 
 function responses(spec: Spec): JsonObject {
@@ -178,7 +179,7 @@ function responses(spec: Spec): JsonObject {
     const entry = byStatus.get(status) ?? { descriptions: [], schemas: new Map<string, JsonObject[]>(), headers: {} };
     entry.descriptions.push(def.description ?? responseTitle(target));
     if (def.schema) {
-      const type = def.contentType ?? JSON_TYPE;
+      const type = contentTypeOf(def);
       const schema = jsonSchema(def.schema, spec.definitions);
       const known = entry.schemas.get(type) ?? [];
       if (!known.some((other) => JSON.stringify(other) === JSON.stringify(schema))) known.push(schema);
@@ -278,35 +279,33 @@ function schemeObject(scheme: SecurityScheme): JsonObject {
   }
 }
 
+/** The objects that the endpoints of a document share, by name, each with the endpoint that wrote it first. */
+type Shared = Map<string, { owner: string; object: JsonObject; text: string }>;
+
+/** Keeps `object` under `name` for the first endpoint that writes it. Returns the endpoint that wrote another object under the name, where one did. */
+function claim(shared: Shared, name: string, owner: string, object: JsonObject): string | undefined {
+  const text = JSON.stringify(object);
+  const first = shared.get(name);
+  if (first === undefined) shared.set(name, { owner, object, text });
+  return first !== undefined && first.text !== text ? first.owner : undefined;
+}
+
 export function openapiDocument(endpoints: Endpoint[]): string {
   const paths: { [path: string]: JsonObject } = {};
-  const schemes = new Map<string, { owner: string; object: JsonObject }>();
-  const schemas = new Map<string, { owner: string; object: JsonObject }>();
+  const schemes: Shared = new Map();
+  const schemas: Shared = new Map();
   for (const endpoint of endpoints) {
     const { spec } = endpoint;
     for (const [name, object] of definitionSchemas(spec)) {
-      const known = schemas.get(name);
-      if (known === undefined) {
-        schemas.set(name, { owner: spec.endpoint, object });
-      } else if (JSON.stringify(known.object) !== JSON.stringify(object)) {
-        fail(
-          "spec_format",
-          `${spec.endpoint} and ${known.owner} write the definition "${name}" in different ways. An OpenAPI document can hold one schema under a name.`,
-          "definitions",
-        );
+      const other = claim(schemas, name, spec.endpoint, object);
+      if (other !== undefined) {
+        fail("spec_format", `${spec.endpoint} and ${other} write the definition "${name}" in different ways. An OpenAPI document can hold one schema under a name.`, "definitions");
       }
     }
     for (const scheme of spec.security ?? []) {
-      const object = schemeObject(scheme);
-      const known = schemes.get(scheme.id);
-      if (known === undefined) {
-        schemes.set(scheme.id, { owner: spec.endpoint, object });
-      } else if (JSON.stringify(known.object) !== JSON.stringify(object)) {
-        fail(
-          "spec_format",
-          `${spec.endpoint} and ${known.owner} define the security scheme "${scheme.id}" in different ways. An OpenAPI document can hold one definition of a scheme.`,
-          "security",
-        );
+      const other = claim(schemes, scheme.id, spec.endpoint, schemeObject(scheme));
+      if (other !== undefined) {
+        fail("spec_format", `${spec.endpoint} and ${other} define the security scheme "${scheme.id}" in different ways. An OpenAPI document can hold one definition of a scheme.`, "security");
       }
     }
     const method = spec.method.toLowerCase();
@@ -448,11 +447,7 @@ export function markdownDocument(endpoints: Endpoint[]): string {
     lines.push("### Rules", "");
     lines.push(...table(["id", "When", "Required items", "Forbidden items", "Status code on violation"], ruleRows(spec)), "");
     lines.push("### Output", "");
-    for (const { target, def, status } of responsesOf(spec)) {
-      const name = target.startsWith("rule:") ? target.slice("rule:".length) : target;
-      const title = responseTitle(target);
-      lines.push(...outputSection(target === "accepted" || target === "rejected" ? title : title.replace(name, code(name)), def, status, spec.definitions));
-    }
+    for (const { target, def, status } of responsesOf(spec)) lines.push(...outputSection(responseTitle(target, code), def, status, spec.definitions));
     if (spec.definitions !== undefined) {
       lines.push("### Definitions", "");
       for (const [name, schema] of definitionSchemas(spec)) lines.push(code(name), "", "```json", JSON.stringify(schema, null, 2), "```", "");
