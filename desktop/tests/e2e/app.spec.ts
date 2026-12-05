@@ -380,6 +380,44 @@ test.describe('output', () => {
     await expect(yamlPane()).toContainText('status: 201')
     await expect(yamlPane()).toContainText('type: object')
   })
+
+  test('writes a response added beside the accepted and the rejected one under its name', async () => {
+    await category('レスポンス').click()
+    const output = page.locator('[data-category="output"]')
+    await output.getByRole('button', { name: 'レスポンスを追加' }).click()
+    await output.getByRole('textbox', { name: '物理名' }).fill('not_found')
+    await output.getByRole('textbox', { name: 'ステータスコード' }).nth(2).fill('404')
+    await output.getByRole('combobox', { name: 'データ型' }).nth(2).click()
+    await page.getByRole('option', { name: 'boolean', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('not_found:')
+    await expect(yamlPane()).toContainText('status: 404')
+    await expect(yamlPane()).toContainText('type: boolean')
+  })
+
+  test('writes a header and the content type of the accepted response', async () => {
+    await category('レスポンス').click()
+    const output = page.locator('[data-category="output"]')
+    await output.getByRole('textbox', { name: 'contentType' }).first().fill('application/problem+json')
+    await output.getByRole('button', { name: '行を追加' }).first().click()
+    await output.getByRole('textbox', { name: '物理名' }).fill('X-Count')
+    await output.getByRole('combobox', { name: 'データ型' }).first().click()
+    await page.getByRole('option', { name: 'integer', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('contentType: application/problem+json')
+    await expect(yamlPane()).toContainText('headers:')
+    await expect(yamlPane()).toContainText('X-Count:')
+    await expect(yamlPane()).toContainText('type: integer')
+  })
+
+  test('writes no schema for a response whose data type stays unselected', async () => {
+    await category('レスポンス').click()
+    const output = page.locator('[data-category="output"]')
+    await output.getByRole('textbox', { name: 'ステータスコード' }).first().fill('204')
+
+    await expect(yamlPane()).toContainText('status: 204')
+    await expect(yamlPane()).not.toContainText('schema:')
+  })
 })
 
 test.describe('generate', () => {

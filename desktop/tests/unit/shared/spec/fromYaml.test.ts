@@ -661,3 +661,98 @@ describe('fromYaml of the keys for documents, values and other properties', () =
     })
   })
 })
+
+describe('fromYaml of the responses beside accepted and rejected', () => {
+  const output = (...rows: string[]): string =>
+    lines(...HEAD, 'output:', '  accepted: { status: 200, schema: { type: string } }', '  rejected: { status: 400, schema: { type: string } }', ...rows)
+
+  it.each([
+    {
+      name: 'the_other_responses_in_file_order',
+      text: output('  not_found: { status: 404, schema: { type: boolean } }', '  Gone 2: { status: 410, schema: { type: integer } }'),
+      expected: [
+        { name: 'not_found', ...response('404', { type: 'boolean' }) },
+        { name: 'Gone 2', ...response('410', { type: 'integer' }) }
+      ]
+    },
+    {
+      name: 'two_responses_under_one_name',
+      text: output('  abc: { status: 404, schema: { type: boolean } }', '  abc: { status: 410, schema: { type: integer } }'),
+      expected: [
+        { name: 'abc', ...response('404', { type: 'boolean' }) },
+        { name: 'abc', ...response('410', { type: 'integer' }) }
+      ]
+    }
+  ])('returns $name', ({ text, expected }) => {
+    expect(fromYaml(text)).toEqual({ ok: true, draft: validDraft({ output: { accepted: response('200'), rejected: response('400'), others: expected } }), comments: false })
+  })
+
+  it('returns no list of other responses for accepted and rejected alone', () => {
+    const result = fromYaml(output())
+
+    expect(result.ok && 'others' in result.draft.output).toBe(false)
+  })
+
+  it.each([
+    { name: 'accepted', row: '  accepted: { status: 201, schema: { type: string } }' },
+    { name: 'rejected', row: '  rejected: { status: 422, schema: { type: string } }' }
+  ])('returns a problem for $name written twice', ({ name, row }) => {
+    expect(fromYaml(output(row))).toEqual({
+      ok: false,
+      problems: [{ location: `output.${name}`, line: 7, message: duplicate(name) }]
+    })
+  })
+})
+
+describe('fromYaml of the keys of a response', () => {
+  const accepted = (...rows: string[]): string =>
+    lines(...HEAD, 'output:', '  accepted:', ...rows.map((row) => `    ${row}`), '  rejected:', '    status: 400', '    schema: { type: string }')
+  const draft = (fields: object) => validDraft({ output: { accepted: { ...response('200'), ...fields }, rejected: response('400') } })
+
+  it.each([
+    {
+      name: 'a_content_type_and_headers',
+      text: accepted(
+        'status: 200',
+        'contentType: application/problem+json',
+        'headers:',
+        '  X-Count: { required: true, schema: { type: integer, minimum: 0 } }',
+        '  X-Trace: { schema: { type: string } }',
+        'schema: { type: string }'
+      ),
+      expected: draft({
+        contentType: 'application/problem+json',
+        headers: [
+          { name: 'X-Count', required: true, schema: schema({ type: 'integer', minimum: '0' }) },
+          { name: 'X-Trace', required: null, schema: schema({ type: 'string' }) }
+        ]
+      })
+    },
+    { name: 'the_status_default', text: accepted('status: default', 'schema: { type: string }'), expected: draft({ status: 'default' }) },
+    { name: 'no_schema', text: accepted('status: 200'), expected: draft({ schema: emptySchema() }) }
+  ])('returns the draft for $name', ({ text, expected }) => {
+    expect(fromYaml(text)).toEqual({ ok: true, draft: expected, comments: false })
+  })
+
+  it.each([
+    { name: 'a_schema_without_a_type', rows: ['status: 200', 'schema: {}'], location: 'output.accepted.schema', line: 7, message: BAD },
+    { name: 'an_empty_content_type', rows: ['status: 200', 'contentType: ""', 'schema: { type: string }'], location: 'output.accepted.contentType', line: 7, message: BAD },
+    { name: 'an_empty_map_of_headers', rows: ['status: 200', 'headers: {}'], location: 'output.accepted.headers', line: 7, message: BAD },
+    {
+      name: 'a_key_outside_the_format_in_a_header',
+      rows: ['status: 200', 'headers:', '  X-Count: { required: true, other: 1 }'],
+      location: 'output.accepted.headers.X-Count.other',
+      line: 8,
+      message: unknown('other')
+    },
+    {
+      name: 'a_mark_outside_true_and_false_in_a_header',
+      rows: ['status: 200', 'headers:', '  X-Count: { required: 1, schema: { type: integer } }'],
+      location: 'output.accepted.headers.X-Count.required',
+      line: 8,
+      message: BAD
+    }
+  ])('returns a problem for $name', ({ rows, location, line, message }) => {
+    expect(fromYaml(accepted(...rows))).toEqual({ ok: false, problems: [{ location, line, message }] })
+  })
+})

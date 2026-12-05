@@ -87,7 +87,7 @@ output:
 | `platform` | 任意 | `aws-lambda` または `azure-functions`。生成するハンドラーのプラットフォームです。 |
 | `input` | 任意 | 場所ごとの入力の項目 |
 | `rules` | 任意 | 項目の間の条件 |
-| `output` | 必須 | 受理した場合と拒否した場合のレスポンス |
+| `output` | 必須 | エンドポイントのレスポンス |
 
 ### `endpoint`
 
@@ -496,7 +496,7 @@ rules:
 | `when` | 必須 | 項目名と値の組。1つ以上記述します。 |
 | `require` | どちらか一方が必須 | 指定が必須になる任意項目の配列 |
 | `forbid` | どちらか一方が必須 | 指定できない任意項目の配列 |
-| `response` | 任意 | この条件に違反した入力へのレスポンス。[`output`](#output) と同じ `status` と `schema` を記述します。既定値は `output.rejected` です。 |
+| `response` | 任意 | この条件に違反した入力へのレスポンス。[`output`](#output) のレスポンスと同じキーを記述します。`status` には整数を記述します。既定値は `output.rejected` です。 |
 
 - 条件は、`when` のすべての項目が指定され、それぞれの値が記述した値と等しい入力に適用されます。そのため、指定されていない項目や、値の異なる項目が1つでもある入力は、その条件を満たします。
 - `when` に記述できる項目のデータ型は `string`、`integer`、`number`、`boolean` で、値には、その項目のスキーマで有効な値を記述します。
@@ -509,19 +509,52 @@ rules:
 
 ## `output`
 
-`output` には、エンドポイントの2つのレスポンスを記述し、どちらも必須です。
+`output` には、エンドポイントのレスポンスを記述します。`accepted` と `rejected` は必須です。それ以外のキーを記述すると、そのキーの名前でレスポンスが1つ追加されます。
 
 | キー | 値 |
 | --- | --- |
 | `accepted` | 入力を受理した場合のレスポンス |
 | `rejected` | 入力を拒否した場合のレスポンス |
+| 任意の名前 | 受理した入力に対して、開発者のコードが選択するレスポンス。サーバーにないレコードへの 404 などです。 |
 
-各レスポンスには、次の2つのキーが必要です。
+任意の名前は、英小文字で始め、英小文字、数字、`_` を続けます。生成されるコードは、レスポンスごとに、その名前を付けたデータ型を持ちます。そのため、1つの仕様の中の名前は、`_` を除いても互いに異なる必要があり、`not_found` と `notfound` を両方記述するとエラーになります。
 
-| キー | 値 |
-| --- | --- |
-| `status` | HTTP のステータスコード。100 以上 599 以下の整数です。 |
-| `schema` | レスポンスボディの[スキーマ](#スキーマ) |
+レスポンスには、次のキーを記述します。
+
+| キー | 必須 | 値 |
+| --- | --- | --- |
+| `status` | 必須 | HTTP のステータスコード。100 以上 599 以下の整数です。任意の名前のレスポンスの1つには、整数の代わりに `default` と記述できます。その場合、ステータスコードは開発者のコードが指定します。 |
+| `schema` | 任意 | レスポンスボディの[スキーマ](#スキーマ)。`schema` のないレスポンスには、ボディがありません。 |
+| `headers` | 任意 | レスポンスのヘッダー。ヘッダー名ごとに、`true` または `false` の `required` と `schema` を記述します。この `schema` のデータ型は、`string`、`integer`、`number`、`boolean` のいずれかです。 |
+| `contentType` | 任意 | ボディのコンテンツタイプ。既定値の `application/json` か、`application/problem+json` のように `+json` で終わるタイプを記述します。`contentType` を記述するレスポンスには、`schema` が必要です。 |
+
+```yaml
+output:
+  accepted:
+    status: 201
+    headers:
+      Location: { required: true, schema: { type: string } }
+    schema:
+      type: object
+      required: [id]
+      properties: { id: { type: string, format: uuid } }
+  rejected:
+    status: 400
+    contentType: application/problem+json
+    schema: { type: object }
+  not_found:
+    status: 404
+    schema: { type: object }
+  gone:
+    status: 410
+```
+
+1つの仕様のレスポンスには、次の規則があります。
+
+- 任意の名前のレスポンスの `status` は、`output` のほかのどの `status` とも異なる値にします。`accepted` と `rejected` には、同じステータスを記述できます。
+- `4XX` のようなステータスの範囲を記述すると、エラーになります。
+- ヘッダー名には、HTTP のヘッダー名に使用できる文字を使います。1つのレスポンスのヘッダー名は、大文字と小文字の違いを除いても互いに異なる必要があります。
+- ヘッダー名に `content-type` を記述すると、エラーになります。このヘッダーは、ハンドラーが `contentType` から出力します。
 
 このスキーマは、OpenAPI と Markdown の仕様書のレスポンスの節と、生成されるコードの Output のデータ型になります。生成されるテストは、Output の各データ型に、有効な値と制約に違反する値を入力します。このテストは、有効な値が1つ以上あるデータ型について生成されます。また、生成される各テストパターンには、期待するレスポンスの `status` が記録されます。
 
@@ -606,7 +639,7 @@ AWS Lambda のハンドラーは、次のイベントに共通する5つのフ�
 
 ### レスポンス
 
-ハンドラーは、判定の結果に応じて、ステータスと、ボディを返すコールバックを次のように選択します。
+ハンドラーは、判定の結果に応じて、ステータスと、応答するコールバックを次のように選択します。
 
 | 判定の結果 | ステータス | コールバック |
 | --- | --- | --- |
@@ -614,7 +647,30 @@ AWS Lambda のハンドラーは、次のイベントに共通する5つのフ�
 | すべての項目がスキーマを満たし、`rules` の順で最初に違反した条件に `response` がある場合 | その `response` の `status` | その条件のコールバック |
 | それ以外の拒否。最初に違反した条件に `response` がない場合も含みます。 | `output.rejected.status` | `rejected` |
 
-各コールバックは、それぞれの引数の後に、プラットフォームのリクエストオブジェクトとコンテキストも受け取ります。レスポンスには、このステータスとヘッダー `content-type: application/json` が付き、ボディは、コールバックの戻り値を JSON で表した文字列です。Python と Java では、値が `None` または `null` のプロパティは JSON に出力されません。ただし、`nullable: true` のある必須のプロパティと、データ型が `any` の必須のプロパティは、`null` として出力されます。
+各コールバックは、それぞれの引数の後に、プラットフォームのリクエストオブジェクトとコンテキストも受け取ります。コールバックの戻り値は、仕様のレスポンスに応じて、ボディまたはリプライのどちらかになります。
+
+**ボディ。** 次の条件をすべて満たす仕様では、コールバックは自分のレスポンスのボディを返します。
+
+- `output` のレスポンスは、`accepted` と `rejected` だけです。
+- 条件の `response` を含め、仕様のすべてのレスポンスに `schema` があります。
+- `headers` のあるレスポンスは、仕様に1つもありません。
+
+この場合のレスポンスには、表のステータスと `content-type` ヘッダーが付き、ヘッダーの値はそのレスポンスの `contentType` です。また、ボディは戻り値を JSON で表した文字列になります。
+
+**リプライ。** それ以外の仕様では、コールバックはリプライを返します。リプライは、レスポンスの次の内容をまとめた値です。
+
+- `schema` のあるレスポンスでは、ボディ
+- `headers` のあるレスポンスでは、仕様のヘッダー名ごとのヘッダーの値
+- `status` が `default` のレスポンスでは、ステータスコード
+
+`accepted` のリプライでは、レスポンスの名前も指定し、指定できる名前は、`accepted`、`rejected`、任意の名前のレスポンスです。一方、`rejected` と条件のコールバックは、自分のレスポンスで応答します。ハンドラーは、これらのリプライを次の規則で出力します。
+
+- `schema` のあるレスポンスでは、ボディを JSON で出力し、`content-type` ヘッダーにそのレスポンスの `contentType` を設定します。`schema` のないレスポンスにはボディがなく、ハンドラーは `content-type` を出力しません。この場合、AWS Lambda のハンドラーは、`body` に空文字列の `""` を返します。一方、Azure Functions のハンドラーは、ボディのないレスポンスを返します。なお、Python では、`azure-functions` ライブラリーがこのレスポンスにヘッダーを追加します。追加されるヘッダーは、`content-type: text/plain; charset=utf-8` です。
+- データ型が文字列のヘッダーの値は、そのまま出力されます。それ以外のデータ型の値は、`5` や `true` のように JSON の文字列で出力されます。
+- リプライにヘッダーがない場合と、ヘッダーの値が `null` の場合、`required` が `false` のヘッダーはレスポンスに出力されません。`required` が `true` のヘッダーでは、ハンドラーがエラーを発生させます。
+- `status` が `default` のレスポンスでは、ステータスコードが 100 以上 599 以下の整数以外の場合に、ハンドラーがエラーを発生させます。
+
+Python と Java では、ボディのプロパティのうち、値が `None` または `null` のものは JSON に出力されません。ただし、`nullable: true` のある必須のプロパティと、データ型が `any` の必須のプロパティは、`null` として出力されます。
 
 ハンドラーは認証を確認せず、コールバックで発生した例外は、そのままプラットフォームに渡ります。AWS SAM のテンプレートや `host.json` などのデプロイ用のファイルは、開発者が作成してください。
 
@@ -687,6 +743,31 @@ app.http("usersCreate", {
 
 `orders.update` のように、`response` のある条件を持つ仕様では、コールバックに `rules` を追加します。たとえば、`rules: { "address-for-real-run": () => ({ message: "..." }) }` のように記述します。
 
+コールバックがリプライを返す仕様では、どちらのモジュールも、リプライのデータ型をエクスポートします。
+
+| データ型 | 内容 |
+| --- | --- |
+| `Replies` | `output` の各レスポンスのリプライ。キーはレスポンスの名前です。 |
+| `Reply` | `accepted` の戻り値。`Replies` の要素の1つに、レスポンスの名前を表す `response` を加えた値です。 |
+| `RuleReplies` | `response` のある各条件のリプライ。キーは条件の id です。 |
+
+`rejected` は `Replies["rejected"]` を返し、条件のコールバックは `RuleReplies` のその条件の要素を返します。また、リプライは、レスポンスに応じて `body`、`headers`、`status` を持ちます。なお、任意の名前のレスポンスのボディのデータ型は、バリデーションコードの `OtherResponses["<name>"]` です。次の例は、レスポンス `not_found` があり、`accepted` にヘッダー `Location` がある仕様のものです。
+
+```ts
+import * as jobsStart from "./jobs.start.aws-lambda.js";
+
+export const handler = jobsStart.handler({
+  accepted: async (input) => {
+    const job = await find(input.path.id);
+    if (job === undefined) {
+      return { response: "not_found", body: { code: "missing" } };
+    }
+    return { response: "accepted", body: { id: job.id }, headers: { Location: `/jobs/${job.id}` } };
+  },
+  rejected: () => ({ body: { errors: [] } }),
+});
+```
+
 ### Python
 
 コールバックは、次のキーワード引数で指定します。
@@ -731,6 +812,31 @@ import users_create_azure_functions
 
 app = func.FunctionApp()
 app.register_functions(users_create_azure_functions.blueprint(accepted=on_accepted, rejected=on_rejected))
+```
+
+コールバックがリプライを返す仕様では、どちらのモジュールにも、リプライのクラスが宣言されます。これらは、`frozen=True` を指定したデータクラスです。
+
+- `output` のレスポンスごとに、クラスが1つあります。クラスは、`AcceptedReply`、`RejectedReply` と、任意の名前のレスポンスの `<Name>Reply` です。たとえば、`not_found` のクラスは `NotFoundReply` です。
+- `response` のある条件には、条件の名前を付けたクラスがあります。たとえば、`AddressForRealRunReply` です。
+
+リプライのクラスは、レスポンスに応じて、`status`、`body`、`headers` のフィールドをこの順に持ちます。このうち `headers` は、ヘッダー名とヘッダーの値の `dict` です。また、レスポンスのヘッダーがすべて任意の場合、`headers` の既定値は `None` になります。`accepted` は応答するレスポンスのクラスのインスタンスを、`rejected` は `RejectedReply` を、条件のコールバックはその条件のクラスを返します。リプライに必須のヘッダーがない場合と、ステータスコードが 100 以上 599 以下の整数以外の場合、ハンドラーは `ValueError` を発生させます。次の例は、レスポンス `not_found` があり、`accepted` にヘッダー `Location` がある仕様のものです。
+
+```python
+import jobs_start_aws_lambda
+
+
+def on_accepted(input, request, context):
+    job_id = find(input)
+    if job_id is None:
+        return jobs_start_aws_lambda.NotFoundReply(body={"code": "missing"})
+    return jobs_start_aws_lambda.AcceptedReply(body={"id": job_id}, headers={"Location": f"/jobs/{job_id}"})
+
+
+def on_rejected(request, context):
+    return jobs_start_aws_lambda.RejectedReply(body={"errors": []})
+
+
+handler = jobs_start_aws_lambda.handler(accepted=on_accepted, rejected=on_rejected)
 ```
 
 ### Java
@@ -797,6 +903,24 @@ public class Function {
 
 `responses` には、開発者が実装した `OrdersUpdateAzureFunctions.Responses` を渡します。
 
+コールバックがリプライを返す仕様では、各プラットフォームのハンドラーのクラスに、リプライのレコードも宣言されます。
+
+- `Reply` は sealed インターフェースで、`output` のレスポンスごとに1つのレコードを持ちます。レコードは、`AcceptedReply`、`RejectedReply` と、任意の名前のレスポンスの `<Name>Reply` です。たとえば、`not_found` のレコードは `NotFoundReply` です。
+- `response` のある条件には、条件の名前を付けたレコードがあります。たとえば、`AddressForRealRunReply` です。
+
+リプライのレコードは、レスポンスに応じて、`int status`、`body`、`Map<String, Object> headers` をこの順に持ちます。このうち `body` は、バリデーションコードのクラスの出力レコードです。また、`accepted` は `Reply` を、`rejected` は `RejectedReply` を、条件のメソッドはその条件のレコードを返します。なお、任意の名前のレスポンスの出力レコードは、`<Class>Validator.<Name>Response` です。リプライに必須のヘッダーがない場合と、ステータスコードが 100 以上 599 以下の範囲外の場合、ハンドラーは `IllegalArgumentException` を発生させます。次の例は、レスポンス `not_found` があり、`accepted` にヘッダー `Location` がある仕様のものです。
+
+```java
+@Override
+protected Reply accepted(JobsStartValidator.Input input, JsonNode event, Context context) {
+    Optional<String> id = find(input);
+    if (id.isEmpty()) {
+        return new NotFoundReply(new JobsStartValidator.NotFoundResponse("missing"));
+    }
+    return new AcceptedReply(new JobsStartValidator.Accepted(id.get()), Map.of("Location", "/jobs/" + id.get()));
+}
+```
+
 ### ライブラリー
 
 ハンドラーを使用するプロジェクトには、バリデーションコードのライブラリーに加えて、プラットフォームのライブラリーが必要です。生成されるハンドラーとそのテストは、次のバージョンで確認しています。
@@ -826,10 +950,12 @@ public class Function {
 }
 ```
 
-- `responses` には、仕様のレスポンスごとに1つ、ボディの見本が記録されます。キーは `accepted`、`rejected` と、`response` のある条件ごとの `rule:<id>` です。
+- `responses` には、ボディのあるレスポンスごとに1つ、ボディの見本が記録されます。キーは `accepted`、`rejected`、`response` のある条件ごとの `rule:<id>`、任意の名前のレスポンスの名前です。
+- `headers` は、レスポンスのヘッダーがある仕様に記録され、レスポンスの各ヘッダーの値の見本を、`responses` と同じキーで保持します。
 - 各ケースの `request` には、パス、クエリ、ヘッダーの項目の文字列が名前ごとに記録されます。`body` は、ボディの文字列か、ボディがないことを表す `null` です。
 - `base64: true` は、ボディを Base64 の文字列で送信するケースを表します。
-- `status` と `response` はハンドラーが返す必要のある応答で、受理するケースの `input` は、リクエストから作成される必要のある入力です。
+- `status` はハンドラーが返す必要のあるステータスで、`response` は応答する必要のあるコールバックを表します。受理するケースの `input` は、リクエストから作成される必要のある入力です。
+- `select` は、コールバックがリプライを返す仕様に記録され、そのケースで `accepted` が返す `output` のレスポンスの名前を表します。
 - ケースは、HTTP リクエストとして送信できるテストパターンから始まり、その後に、ハンドラー用に作成した次のケースがこの順に続きます。
   - ヘッダーの項目だけを理由に拒否する最初のケースについて、ヘッダー名を大文字にしたケースと小文字にしたケース
   - ボディ以外で、データ型が `string` 以外の最初の項目に、文字列 `abc` と JSON の文字列 `"1"` を指定したケース
@@ -841,6 +967,7 @@ public class Function {
   - `response` のある条件に違反し、必須項目もないリクエスト。このケースの応答は、`rejected` のレスポンスである必要があります。
   - ヘッダーの項目を理由に拒否するケースで、そのヘッダーの名前を、仕様で宣言していない名前へ変えたケース。このケースの応答は、そのヘッダーを除いた同じリクエストへの応答と同じです。
   - `type` と `required` 以外のスキーマのキーワードごとに、`response` のある条件に違反し、別の項目がそのキーワードに違反するリクエスト。このケースの応答は、`rejected` のレスポンスである必要があります。
+  - コールバックがリプライを返す仕様で、最初の受理するケースを、`rejected` と任意の名前のレスポンスごとに繰り返したケース。`select` にそのレスポンスの名前が記録されます。`status` が `default` のレスポンスのケースでは、500 以降で `output` のどのレスポンスにもない最初のステータスが使用されます。
 
 前のケースと同じリクエストを持つケースは、追加されません。
 
@@ -848,8 +975,9 @@ public class Function {
 
 ハンドラーのテストは、各ケースで次の点を確認します。
 
-- ステータスと `content-type` ヘッダー
-- ボディが、コールバックの返した見本と等しいこと。Python のコールバックは、見本を JSON の値として返すほか、スキーマが `object` のレスポンスでは、バリデーションコードのモジュールのモデルとしても返します。
+- ステータス
+- レスポンスのヘッダー。ボディのあるレスポンスの `content-type` と、各ヘッダーの見本の値を文字列にしたものです。
+- ボディが、コールバックの返した見本と等しいこと。ボディのないレスポンスでは、ボディがないこと。Python のコールバックは、見本を JSON の値として返すほか、スキーマが `object` のレスポンスでは、バリデーションコードのモジュールのモデルとしても返します。
 - コールバック: 期待するレスポンスのコールバックだけが呼び出されること、`accepted` が型付きの入力を受け取ること、リクエストオブジェクトとコンテキストがそのまま渡されること
 
 AWS Lambda のテストは、各ケースをペイロードバージョン 1.0 と 2.0 の両方で送信します。Java の Azure Functions のテストは、各ケースを2回送信します。1回目はヘッダー名をケースに記録された形のまま送信し、2回目はヘッダー名を小文字にして、空のマップとボディのない場合を `null` にして送信します。Azure Functions のテストは関数のルートを確認し、TypeScript と Python ではメソッドも確認します。Python の Azure Functions のテストは、関数名 `<snake>` と、`FunctionApp` の `http_auth_level` も確認します。また、`options` または `blueprint` が登録した関数に、TypeScript のテストは最初のケースを送信し、Python のテストはすべてのケースを送信します。
@@ -876,6 +1004,11 @@ Python のテストは、次のリクエストも送信します。
 - AWS Lambda: ヘッダーを持つ受理するケースに、大文字と小文字だけが異なる名前の2つ目のヘッダーを追加したリクエスト。ハンドラーは、2つのうち最初のヘッダーを読み込みます。
 
 リクエストケースファイルに受理するケースがない場合、テストはこれらのリクエストを送信しません。
+
+コールバックがリプライを返す仕様では、テストは、ケースのリプライを変更したリクエストも送信します。
+
+- レスポンスのヘッダーごとに、そのレスポンスのリプライからヘッダーを除きます。必須のヘッダーを除くとエラーになり、任意のヘッダーを除くと、そのヘッダーのないレスポンスになることを確認します。
+- `status` が `default` のレスポンスでは、ステータス 100 と 599 をリプライのとおりに出力し、99 と 600 でエラーになることを確認します。TypeScript と Python のテストは 200.5 も指定し、同じくエラーになることを確認します。
 
 ### OpenAPI の出力
 
@@ -909,6 +1042,11 @@ Python のテストは、次のリクエストも送信します。
 | `example` | `examples` の要素 |
 | `type: any` | `type` のないスキーマ |
 | 項目の `description` と `deprecated` | パラメーターの同じキー。`body` の項目では、プロパティの同じキーです。 |
+| `schema` のないレスポンス | `content` のないレスポンス |
+| レスポンスの `headers` | レスポンスの `headers`。各ヘッダーに `schema` が出力され、必須のヘッダーには `required: true` も出力されます。 |
+| レスポンスの `contentType` | `content` の下のメディアタイプ |
+| `status: default` | `default` のレスポンス |
+| ステータスが同じ複数のレスポンス | 1つのレスポンス。`description` は各レスポンスの説明をつないだもので、コンテンツタイプが同じで内容の異なるボディは `oneOf` の要素になります。 |
 
 ## エラー
 

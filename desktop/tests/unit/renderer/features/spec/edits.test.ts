@@ -21,11 +21,14 @@ import {
   whenItemNames,
   whenKind,
   withDeprecated,
+  withContentType,
   withDescription,
-  withInput
+  withHeaders,
+  withInput,
+  withOthers
 } from '../../../../../src/renderer/src/features/spec/edits'
 import { emptySchema, type LocationDraft, type SchemaDraft } from '../../../../../src/shared/spec/draft'
-import { item, rule, schema, validDraft } from '../../../shared/spec/helpers'
+import { item, response, rule, schema, validDraft } from '../../../shared/spec/helpers'
 
 const text = schema({ type: 'string' })
 const object = (names: string[], required: string[]): SchemaDraft =>
@@ -643,5 +646,41 @@ describe('withDeprecated', () => {
     { name: 'false', from: item('abc', { description: 'あああ', deprecated: false }) }
   ])('returns the item without the key once the mark is taken away from $name', ({ from }) => {
     expect(withDeprecated(from, false)).toStrictEqual(item('abc', { description: 'あああ' }))
+  })
+})
+
+describe('withOthers', () => {
+  const other = { name: 'abc', ...response('404') }
+
+  it('returns the draft with the other responses beside accepted and rejected', () => {
+    expect(withOthers(validDraft(), [other]).output).toEqual({ accepted: response('200'), rejected: response('400'), others: [other] })
+  })
+
+  it('returns the draft without the key for an empty list', () => {
+    const draft = withOthers(validDraft(), [other])
+
+    expect(withOthers(draft, []).output).toStrictEqual({ accepted: response('200'), rejected: response('400') })
+  })
+})
+
+describe('withContentType', () => {
+  it('returns the response with the content type', () => {
+    expect(withContentType(response('200'), 'application/problem+json')).toEqual({ ...response('200'), contentType: 'application/problem+json' })
+  })
+
+  it('returns the response without the key for an empty text', () => {
+    expect(withContentType({ ...response('200'), contentType: 'abc' }, '')).toStrictEqual(response('200'))
+  })
+})
+
+describe('withHeaders', () => {
+  const header = { name: 'abc', required: true, schema: schema({ type: 'string' }) }
+
+  it('returns the response with the headers', () => {
+    expect(withHeaders(response('200'), [header])).toEqual({ ...response('200'), headers: [header] })
+  })
+
+  it('returns the response without the key for an empty list', () => {
+    expect(withHeaders({ ...response('200'), headers: [header] }, [])).toStrictEqual(response('200'))
   })
 })

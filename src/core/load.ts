@@ -18,7 +18,11 @@ import {
   METHODS,
   type NumericSchema,
   type ObjectSchema,
+  JSON_TYPE,
+  type NamedOutput,
   type OutputDef,
+  type ResponseDef,
+  type ResponseHeader,
   type Platform,
   PLATFORMS,
   type Rule,
@@ -38,6 +42,10 @@ const TYPES = ["string", "integer", "number", "boolean", "array", "object", "any
 const NAME_FORBIDDEN = /[.[\]:]/;
 // A JavaScript object answers these names for a key it does not hold, so a validator cannot tell a missing item.
 const INHERITED_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype));
+const RESPONSE_NAME = /^[a-z][a-z0-9_]*$/;
+const RESPONSE_KEYS = ["status", "schema", "headers", "contentType"];
+const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const JSON_SUFFIX_TYPE = /^[a-z0-9][a-z0-9!#$&^_.-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*\+json$/;
 const DECIMAL = /^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
 
 const SCHEMA_KEYS: Record<(typeof TYPES)[number], string[]> = {
@@ -487,15 +495,91 @@ class Loader {
     return this.errors.length === before ? schema : undefined;
   }
 
+  /** The headers of a response: a name maps to `required` and a schema of a scalar type. */
+  private responseHeaders(raw: unknown, path: Path): ResponseHeader[] {
+    const headers: ResponseHeader[] = [];
+    const names = new Set<string>();
+    for (const [name, rawHeader] of entries(this.map(raw, path) ?? new Map())) {
+      const at = [...path, name];
+      const lowered = name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+      if (!HEADER_NAME.test(name)) {
+        this.error(at, `Name a response header with the characters of an HTTP header name: ${name}`);
+      } else if (lowered === "content-type") {
+        this.error(at, 'Write the content type of a response under "contentType". The handler writes the header "content-type" from it.');
+      } else if (names.has(lowered)) {
+        this.error(at, `Give the headers of a response names that differ without regard to case: ${name}`);
+      }
+      names.add(lowered);
+      const map = this.map(rawHeader, at, ["required", "schema"]);
+      if (!map) continue;
+      const required = lookup(map, "required");
+      if (typeof required !== "boolean") this.error([...at, "required"], 'Write true or false for "required".');
+      if (lookup(map, "schema") === undefined) {
+        this.error(at, 'Write "schema".');
+        continue;
+      }
+      const schema = this.schema(lookup(map, "schema"), [...at, "schema"], { input: false });
+      if (!schema) continue;
+      if (schema.type !== "string" && schema.type !== "integer" && schema.type !== "number" && schema.type !== "boolean") {
+        this.error([...at, "schema", "type"], "Write string, integer, number or boolean for the type of a response header.");
+      } else if (typeof required === "boolean") {
+        headers.push({ name, required, schema });
+      }
+    }
+    return headers;
+  }
+
+  /** What a response carries apart from its status, or `undefined` after an error. */
+  private responseDef(map: YamlMap, path: Path): ResponseDef | undefined {
+    const before = this.errors.length;
+    const def: ResponseDef = {};
+    const rawSchema = lookup(map, "schema");
+    if (rawSchema !== undefined) {
+      const schema = this.schema(rawSchema, [...path, "schema"], { input: false });
+      if (schema) def.schema = schema;
+    }
+    const rawHeaders = lookup(map, "headers");
+    const headers = rawHeaders === undefined ? [] : this.responseHeaders(rawHeaders, [...path, "headers"]);
+    if (headers.length > 0) def.headers = headers;
+    const contentType = lookup(map, "contentType");
+    if (contentType !== undefined) {
+      if (typeof contentType !== "string" || !(contentType === JSON_TYPE || JSON_SUFFIX_TYPE.test(contentType))) {
+        this.error([...path, "contentType"], `Write ${JSON_TYPE} or a media type that ends in +json for "contentType".`);
+      } else if (rawSchema === undefined) {
+        this.error([...path, "contentType"], 'Write "contentType" for a response with a "schema".');
+      } else {
+        def.contentType = contentType;
+      }
+    }
+    return this.errors.length === before ? def : undefined;
+  }
+
   private outputDef(raw: unknown, path: Path): OutputDef | undefined {
-    const map = this.map(raw, path, ["status", "schema"]);
+    const map = this.map(raw, path, RESPONSE_KEYS);
     if (!map) return undefined;
     const status = this.integer(map, "status", path, 100, 599);
     if (lookup(map, "status") === undefined) this.error(path, 'Write "status".');
-    let schema: Schema | undefined;
-    if (lookup(map, "schema") === undefined) this.error(path, 'Write "schema".');
-    else schema = this.schema(lookup(map, "schema"), [...path, "schema"], { input: false });
-    return status !== undefined && schema ? { status, schema } : undefined;
+    const def = this.responseDef(map, path);
+    return status !== undefined && def ? { status, ...def } : undefined;
+  }
+
+  /** A response of `output` beside `accepted` and `rejected`: its status is an integer or the word `default`. */
+  private namedOutput(name: string, raw: unknown, path: Path): NamedOutput | undefined {
+    const map = this.map(raw, path, RESPONSE_KEYS);
+    if (!map) return undefined;
+    const rawStatus = lookup(map, "status");
+    let status: number | "default" | undefined;
+    if (rawStatus === undefined) {
+      this.error(path, 'Write "status".');
+    } else if (rawStatus === "default") {
+      status = "default";
+    } else if (typeof rawStatus === "number" && Number.isInteger(rawStatus) && rawStatus >= 100 && rawStatus <= 599) {
+      status = rawStatus;
+    } else {
+      this.error([...path, "status"], 'Write an integer from 100 to 599 or the word default for "status".');
+    }
+    const def = this.responseDef(map, path);
+    return status !== undefined && def ? { name, status, ...def } : undefined;
   }
 
   private items(root: YamlMap, pathTemplate: string | undefined): { locations: Location[]; items: Item[] } {
@@ -700,11 +784,12 @@ class Loader {
 
     let accepted: OutputDef | undefined;
     let rejected: OutputDef | undefined;
+    const others: NamedOutput[] = [];
     const rawOutput = lookup(root, "output");
     if (rawOutput === undefined) {
       this.error([], 'Write "output".');
     } else {
-      const output = this.map(rawOutput, ["output"], ["accepted", "rejected"]);
+      const output = this.map(rawOutput, ["output"]);
       for (const key of output ? (["accepted", "rejected"] as const) : []) {
         const raw = lookup(output as YamlMap, key);
         if (raw === undefined) {
@@ -714,6 +799,34 @@ class Loader {
         } else {
           rejected = this.outputDef(raw, ["output", key]);
         }
+      }
+      // The generated code names a type after each response, so two names that differ by "_" alone would share one.
+      const taken = new Map<string, string>([["accepted", "accepted"], ["rejected", "rejected"]]);
+      const statuses = new Map<number | "default", string>();
+      if (accepted) statuses.set(accepted.status, "accepted");
+      if (rejected) statuses.set(rejected.status, "rejected");
+      for (const [name, raw] of output ? entries(output) : []) {
+        if (name === "accepted" || name === "rejected") continue;
+        const path = ["output", name];
+        const stem = name.replaceAll("_", "");
+        if (!RESPONSE_NAME.test(name)) {
+          this.error(path, `Name a response with a lower-case letter first, then lower-case letters, digits and "_": ${name}`);
+          continue;
+        }
+        if (taken.has(stem)) {
+          this.error(path, `Give responses names that differ apart from "_". "${name}" and "${taken.get(stem)}" differ by "_" alone.`);
+          continue;
+        }
+        taken.set(stem, name);
+        const def = this.namedOutput(name, raw, path);
+        if (!def) continue;
+        const same = statuses.get(def.status);
+        if (same !== undefined) {
+          this.error([...path, "status"], `Give the response "${name}" a status that no other response of "output" has. "${same}" has ${def.status}.`);
+          continue;
+        }
+        statuses.set(def.status, name);
+        others.push(def);
       }
     }
 
@@ -726,7 +839,7 @@ class Loader {
       locations,
       items,
       rules,
-      output: { accepted, rejected },
+      output: { accepted, rejected, others },
     };
     if (language !== undefined) spec.language = language as Lang;
     if (platform !== undefined) {

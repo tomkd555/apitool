@@ -1,7 +1,7 @@
 import { edgeChoices } from "./edges.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, ruleHolds, ruleSatisfied, type State, stateToInput } from "./judge.js";
-import type { Item, Json, Rule, Schema, Spec } from "./schema.js";
+import { type Item, type Json, responsesOf, type Rule, type Schema, type Spec } from "./schema.js";
 import { baseValue, choices, hasValidBase, validValues, withHead } from "./values.js";
 
 export interface Row {
@@ -456,7 +456,7 @@ export function edgeRows(spec: Spec): EdgeRow[] {
 export interface OutputRow {
   /** Such as `users.create/O1`. */
   id: string;
-  /** The Output data type: `accepted`, `rejected` or `rule:<id>` for the response of a rule. */
+  /** The Output data type: `accepted`, `rejected`, `rule:<id>` for the response of a rule, or the name of another response. */
   target: string;
   /** The kind and place of the value, such as `base`, `missing:accepted.id` or `edge:accepted.id:group-1-short`. */
   row: string;
@@ -534,13 +534,7 @@ function placed(schema: Schema, value: Json, path: PathSegment[], leaf: Slot): S
  */
 export function outputRows(spec: Spec): OutputRow[] {
   const out: OutputRow[] = [];
-  const targets: Array<[string, Schema]> = [
-    ["accepted", spec.output.accepted.schema],
-    ["rejected", spec.output.rejected.schema],
-  ];
-  for (const rule of spec.rules) {
-    if (rule.response) targets.push([`rule:${rule.id}`, rule.response.schema]);
-  }
+  const targets = responsesOf(spec).flatMap(({ target, def }): Array<[string, Schema]> => (def.schema ? [[target, def.schema]] : []));
   for (const [target, schema] of targets) {
     const rows: Array<Omit<OutputRow, "id">> = [];
     try {

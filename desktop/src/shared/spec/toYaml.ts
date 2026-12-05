@@ -146,7 +146,20 @@ function itemNode(item: ItemDraft): MapNode {
 }
 
 function responseNode(response: ResponseDraft): MapNode {
-  return { map: [['status', number(response.status)], ['schema', schemaNode(response.schema, false)]] }
+  const map: Entry[] = [['status', number(response.status)]]
+  if (response.contentType !== undefined) map.push(['contentType', text(response.contentType)])
+  if (response.headers !== undefined) {
+    const headers = response.headers.map((header): Entry => {
+      const entry: Entry[] = []
+      if (header.required !== null) entry.push(['required', flag(header.required)])
+      entry.push(['schema', schemaNode(header.schema, false)])
+      return [header.name, { map: entry }]
+    })
+    map.push(['headers', { map: headers }])
+  }
+  // A response whose schema has no type has no body, and the file has no `schema` key for it.
+  if (response.schema.type !== '') map.push(['schema', schemaNode(response.schema, false)])
+  return { map }
 }
 
 function ruleNode(rule: RuleDraft): MapNode {
@@ -209,7 +222,13 @@ export function toYaml(draft: SpecDraft): string {
   if (draft.rules.length > 0) root.push(['rules', { seq: draft.rules.map(ruleNode) }])
   root.push([
     'output',
-    { map: [['accepted', responseNode(draft.output.accepted)], ['rejected', responseNode(draft.output.rejected)]] }
+    {
+      map: [
+        ['accepted', responseNode(draft.output.accepted)],
+        ['rejected', responseNode(draft.output.rejected)],
+        ...(draft.output.others ?? []).map((other): Entry => [other.name, responseNode(other)])
+      ]
+    }
   ])
   const out: string[] = []
   emitMap(root, '', out)

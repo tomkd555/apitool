@@ -2,7 +2,7 @@ import type { ErrorItem } from "./errors.js";
 import { findViolation, isWellFormed, judgeInput } from "./judge.js";
 import { outputRows, validBase } from "./matrix.js";
 import type { Pattern } from "./patterns.js";
-import type { Item, Json, Platform, Schema, Spec } from "./schema.js";
+import { hasReplies, type Item, type Json, type Platform, responsesOf, type Schema, type Spec } from "./schema.js";
 import { undeclaredName } from "./values.js";
 
 /** The text a request carries, by location. `body` is the decoded text, or `null` for a request without a body. */
@@ -20,8 +20,10 @@ export interface RequestCase {
   /** Present (true) when the harness sends the body as Base64 text. */
   base64?: true;
   status: number;
-  /** `accepted`, `rejected` or `rule:<id>`. */
+  /** The callback that answers: `accepted`, `rejected` or `rule:<id>`. */
   response: string;
+  /** The response of `output` that the callback `accepted` returns in this case, where that is another one than `accepted`. */
+  select?: string;
   /** The validator input the reference decoder builds; present for `accepted` only. */
   input?: Json;
 }
@@ -291,7 +293,29 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
     last.push(derive(base, (request) => void (request.body = `﻿${baseBody}`)));
   }
   for (const request of last) add(request);
+  if (base && hasReplies(spec)) {
+    // The callback of an accepted input may answer with the response for a rejected input as well.
+    const selected = [{ name: "rejected", status: spec.output.rejected.status }, ...spec.output.others];
+    for (const { name, status } of selected) {
+      cases.push({
+        id: `${spec.endpoint}/R${cases.length + 1}`,
+        request: structuredClone(base),
+        status: status === "default" ? givenStatus(spec) : status,
+        response: "accepted",
+        select: name,
+        input: decodeRequest(spec, base),
+      });
+    }
+  }
   return cases;
+}
+
+/** The status a case gives for the response with the status `default`: the first from 500 on that no response of `output` has. */
+function givenStatus(spec: Spec): number {
+  const taken = new Set<number | "default">([spec.output.accepted.status, spec.output.rejected.status, ...spec.output.others.map((other) => other.status)]);
+  let status = 500;
+  while (taken.has(status)) status += 1;
+  return status;
 }
 
 function typeSample(schema: Schema): Json {
@@ -348,18 +372,13 @@ function writtenSample(schema: Schema, required = false): Json | undefined {
   return value;
 }
 
-/** One sample body for each response the spec defines. */
+/** One sample body for each response the spec defines with a body. */
 function sampleResponses(spec: Spec): { [name: string]: Json } {
   const rows = outputRows(spec);
-  const targets: Array<[string, Schema]> = [
-    ["accepted", spec.output.accepted.schema],
-    ["rejected", spec.output.rejected.schema],
-  ];
-  for (const rule of spec.rules) {
-    if (rule.response) targets.push([`rule:${rule.id}`, rule.response.schema]);
-  }
   const out: { [name: string]: Json } = {};
-  for (const [target, schema] of targets) {
+  for (const { target, def } of responsesOf(spec)) {
+    const schema = def.schema;
+    if (schema === undefined) continue;
     const written = hasWrittenForm(schema) ? writtenSample(schema) : undefined;
     const first = rows.find((row) => row.target === target && row.expected === "accept")?.value;
     out[target] = written !== undefined && findViolation(schema, written) === null ? written : (first ?? typeSample(schema));
@@ -367,7 +386,19 @@ function sampleResponses(spec: Spec): { [name: string]: Json } {
   return out;
 }
 
-/** The content of a `<endpoint>.requests.json` file. */
+/** One sample value for each header of each response that declares headers, as the callback gives it. */
+function sampleHeaders(spec: Spec): { [name: string]: { [header: string]: Json } } {
+  const out: { [name: string]: { [header: string]: Json } } = {};
+  for (const { target, def } of responsesOf(spec)) {
+    if (def.headers === undefined) continue;
+    out[target] = Object.fromEntries(def.headers.map((header) => [header.name, validBase(header.schema) ?? typeSample(header.schema)]));
+  }
+  return out;
+}
+
+/** The content of a `<endpoint>.requests.json` file. The key `headers` is present for a spec with response headers. */
 export function requestsJson(spec: Spec, patterns: Pattern[]): string {
-  return `${JSON.stringify({ responses: sampleResponses(spec), cases: requestCases(spec, patterns) }, null, 2)}\n`;
+  const headers = sampleHeaders(spec);
+  const file = { responses: sampleResponses(spec), ...(Object.keys(headers).length > 0 ? { headers } : {}), cases: requestCases(spec, patterns) };
+  return `${JSON.stringify(file, null, 2)}\n`;
 }

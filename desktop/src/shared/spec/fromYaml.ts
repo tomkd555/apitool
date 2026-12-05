@@ -7,8 +7,10 @@ import {
   PLATFORMS,
   TYPES,
   type ExamplesDraft,
+  type HeaderDraft,
   type ItemDraft,
   type LocationDraft,
+  type NamedResponseDraft,
   type PropertyDraft,
   type ResponseDraft,
   type RuleDraft,
@@ -357,11 +359,32 @@ class Reader {
     return out
   }
 
+  private header(entry: Named, location: string): HeaderDraft {
+    const out: HeaderDraft = { name: entry.name, required: null, schema: emptySchema() }
+    const map = this.formatMap(entry.value, location, ['required', 'schema'])
+    if (map.has('required')) out.required = this.flag(map.get('required'), join(location, 'required'))
+    if (map.has('schema')) out.schema = this.schema(map.get('schema'), join(location, 'schema'), false, 0)
+    return out
+  }
+
   private response(node: unknown, location: string): ResponseDraft {
     const out = emptyResponse()
-    const map = this.formatMap(node, location, ['status', 'schema'])
+    const map = this.formatMap(node, location, ['status', 'contentType', 'headers', 'schema'])
     if (map.has('status')) out.status = this.number(map.get('status'), join(location, 'status'), true)
-    if (map.has('schema')) out.schema = this.schema(map.get('schema'), join(location, 'schema'), false, 0)
+    // The form writes no key for an empty content type or for a schema without a type, so a file that holds one cannot be shown.
+    if (map.has('contentType')) out.contentType = this.filled(map.get('contentType'), join(location, 'contentType'))
+    if (map.has('headers')) {
+      const at = join(location, 'headers')
+      const headers = this.names(map.get('headers'), at).map((entry) => this.header(entry, join(at, entry.name)))
+      if (headers.length === 0) this.bad(at, map.get('headers'))
+      else out.headers = headers
+    }
+    if (map.has('schema')) {
+      out.schema = this.schema(map.get('schema'), join(location, 'schema'), false, 0)
+      if (out.schema.type === '' && this.problems.every((problem) => !problem.location.startsWith(join(location, 'schema')))) {
+        this.bad(join(location, 'schema'), map.get('schema'))
+      }
+    }
     return out
   }
 
@@ -452,9 +475,20 @@ class Reader {
       out.rules = this.list(root.get('rules'), 'rules').map((rule, index) => this.rule(rule, join('rules', index)))
     }
     if (root.has('output')) {
-      const output = this.formatMap(root.get('output'), 'output', ['accepted', 'rejected'])
-      if (output.has('accepted')) out.output.accepted = this.response(output.get('accepted'), 'output.accepted')
-      if (output.has('rejected')) out.output.rejected = this.response(output.get('rejected'), 'output.rejected')
+      const seen = new Set<string>()
+      const others: NamedResponseDraft[] = []
+      for (const entry of this.names(root.get('output'), 'output')) {
+        const at = join('output', entry.name)
+        if (entry.name !== 'accepted' && entry.name !== 'rejected') {
+          others.push({ name: entry.name, ...this.response(entry.value, at) })
+        } else if (seen.has(entry.name)) {
+          this.problem(at, duplicateKey(entry.name), entry.value)
+        } else {
+          seen.add(entry.name)
+          out.output[entry.name] = this.response(entry.value, at)
+        }
+      }
+      if (others.length > 0) out.output.others = others
     }
     return out
   }

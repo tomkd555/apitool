@@ -1,6 +1,6 @@
 import { outputRows } from "../core/matrix.js";
 import { translatePattern } from "../core/regex.js";
-import { className, type Json, type Rule, type Schema, type Spec } from "../core/schema.js";
+import { camelName, className, type Json, type Schema, type Spec } from "../core/schema.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 import { handlerFiles, handlerTestFiles } from "./java-handler.js";
@@ -887,7 +887,8 @@ function declareTypes(spec: Spec, owner: string) {
   const inputUses = { ...types.uses };
 
   const outputs = new Map<string, { name: string; schema: Schema }>();
-  const output = (target: string, name: string, doc: string, schema: Schema): void => {
+  const output = (target: string, name: string, doc: string, schema: Schema | undefined): void => {
+    if (schema === undefined) return;
     outputs.set(target, { name, schema });
     if (schema.type === "object") {
       const judged = schema.additionalProperties;
@@ -898,14 +899,21 @@ function declareTypes(spec: Spec, owner: string) {
   };
   output("accepted", "Accepted", `The response body of status ${spec.output.accepted.status} for an accepted input.`, spec.output.accepted.schema);
   output("rejected", "Rejected", `The response body of status ${spec.output.rejected.status} for a rejected input.`, spec.output.rejected.schema);
+  const responses: Array<{ target: string; record: string }> = [];
   for (const rule of spec.rules) {
     if (!rule.response) continue;
     const stem = upperCamel(rule.id);
     const name = types.reserve(`${/^[A-Za-z]/.test(stem) ? stem : `Rule${stem}`}Response`);
-    output(`rule:${rule.id}`, name, `The response body of status ${rule.response.status} for a violation of a rule.`, (rule.response as NonNullable<Rule["response"]>).schema);
+    responses.push({ target: `rule:${rule.id}`, record: name });
+    output(`rule:${rule.id}`, name, `The response body of status ${rule.response.status} for a violation of a rule.`, rule.response.schema);
+  }
+  for (const other of spec.output.others) {
+    const name = types.reserve(`${camelName(other.name)}Response`);
+    responses.push({ target: other.name, record: name });
+    output(other.name, name, `The response body of the response ${other.name}, status ${other.status}.`, other.schema);
   }
   const outputRecords = types.records.splice(0);
-  return { types, inputRecords, inputUses, outputRecords, outputs };
+  return { types, inputRecords, inputUses, outputRecords, outputs, responses };
 }
 
 /** Whether the validator of `spec` has the `bool` reader and the `integer` reader. */
@@ -1709,11 +1717,8 @@ export const javaEmitter: Emitter = {
 /** What the handlers of `java-handler.ts` share with the validator file. */
 export { header, lowerCamel, Names, PACKAGE, PACKAGE_PATH, quote, upperCamel };
 
-/** The record of each rule that has a response, in the order of the rules. */
-export function ruleRecords(spec: Spec): Array<{ id: string; record: string }> {
-  const { outputs } = declareTypes(spec, `${className(spec.endpoint)}Validator`);
-  return spec.rules.flatMap((rule) => {
-    const output = outputs.get(`rule:${rule.id}`);
-    return output ? [{ id: rule.id, record: output.name }] : [];
-  });
+/** The record name of each rule with a response and of each other response, in that order. `body` tells whether the validator declares the record. */
+export function responseRecords(spec: Spec): Array<{ target: string; record: string; body: boolean }> {
+  const { outputs, responses } = declareTypes(spec, `${className(spec.endpoint)}Validator`);
+  return responses.map(({ target, record }) => ({ target, record, body: outputs.has(target) }));
 }

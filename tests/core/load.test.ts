@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as load from "../../src/core/load.js";
-import type { ArraySchema, ObjectSchema, Spec } from "../../src/core/schema.js";
+import { type ArraySchema, hasReplies, type ObjectSchema, type Spec } from "../../src/core/schema.js";
 import { fixtureText } from "../helpers.js";
 
 const OUTPUT = `
@@ -576,5 +576,133 @@ describe("parseSpec additionalProperties with a schema", () => {
     },
   ])("raises $name", ({ text, error }) => {
     expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec with other responses of output", () => {
+  const other = (lines: string): string => `${BASIC}${lines}\n`;
+  const text = (name: string, status: number): string => `  ${name}: { status: ${status}, schema: { type: string } }`;
+
+  it.each([
+    {
+      name: "the other responses in file order",
+      given: other(`${text("not_found", 404)}\n  conflict_2: { status: 409, schema: { type: boolean } }`),
+      expected: [
+        { name: "not_found", status: 404, schema: { type: "string" } },
+        { name: "conflict_2", status: 409, schema: { type: "boolean" } },
+      ],
+    },
+    { name: "no other response for accepted and rejected alone", given: BASIC, expected: [] },
+  ])("returns $name", ({ given, expected }) => {
+    expect(load.parseSpec(given).output.others).toEqual(expected);
+  });
+
+  it.each([
+    { name: "a response name with an upper-case letter", lines: text("notFound", 404), error: formatError("output.notFound") },
+    { name: "a response name that starts with a digit", lines: text("4xx", 404), error: formatError("output.4xx") },
+    { name: "a response name that differs from accepted by an underscore", lines: text("accept_ed", 404), error: formatError("output.accept_ed") },
+    { name: "two response names that differ by an underscore", lines: `${text("not_found", 404)}\n${text("notfound", 410)}`, error: formatError("output.notfound") },
+    { name: "the status of accepted on another response", lines: text("again", 200), error: formatError("output.again.status") },
+    { name: "the status of rejected on another response", lines: text("again", 422), error: formatError("output.again.status") },
+    { name: "one status on two other responses", lines: `${text("first", 404)}\n${text("second", 404)}`, error: formatError("output.second.status") },
+    { name: "another response without a status", lines: "  first: { schema: { type: string } }", error: formatError("output.first") },
+  ])("raises $name", ({ lines, error }) => {
+    expect(() => load.parseSpec(other(lines))).toThrow(error);
+  });
+});
+
+describe("parseSpec with the keys of a response", () => {
+  const other = (lines: string): string => `${BASIC}${lines}\n`;
+  const count = "X-Count: { required: true, schema: { type: integer } }";
+
+  it.each([
+    { name: "a response without a body", lines: "  gone: { status: 410 }", expected: [{ name: "gone", status: 410 }] },
+    {
+      name: "the headers of a response in file order",
+      lines: `  made: { status: 201, headers: { ${count}, X-Trace: { required: false, schema: { type: string } } } }`,
+      expected: [
+        {
+          name: "made",
+          status: 201,
+          headers: [
+            { name: "X-Count", required: true, schema: { type: "integer" } },
+            { name: "X-Trace", required: false, schema: { type: "string" } },
+          ],
+        },
+      ],
+    },
+    { name: "no headers for an empty map of headers", lines: "  made: { status: 201, headers: {} }", expected: [{ name: "made", status: 201 }] },
+    {
+      name: "a content type that ends in +json",
+      lines: "  failed: { status: 500, contentType: application/problem+json, schema: { type: string } }",
+      expected: [{ name: "failed", status: 500, contentType: "application/problem+json", schema: { type: "string" } }],
+    },
+    {
+      name: "the content type application/json",
+      lines: "  failed: { status: 500, contentType: application/json, schema: { type: string } }",
+      expected: [{ name: "failed", status: 500, contentType: "application/json", schema: { type: "string" } }],
+    },
+    {
+      name: "the status default",
+      lines: "  failure: { status: default, schema: { type: string } }",
+      expected: [{ name: "failure", status: "default", schema: { type: "string" } }],
+    },
+  ])("returns $name", ({ lines, expected }) => {
+    expect(load.parseSpec(other(lines)).output.others).toStrictEqual(expected);
+  });
+
+  it.each([
+    { name: "accepted without a body", from: "accepted: { status: 200, schema: { type: object } }", to: "accepted: { status: 204 }", read: (spec: Spec) => spec.output.accepted, expected: { status: 204 } },
+    {
+      name: "rejected with a header",
+      from: "rejected: { status: 422, schema: { type: object } }",
+      to: `rejected: { status: 422, headers: { ${count} } }`,
+      read: (spec: Spec) => spec.output.rejected,
+      expected: { status: 422, headers: [{ name: "X-Count", required: true, schema: { type: "integer" } }] },
+    },
+  ])("returns $name", ({ from, to, read, expected }) => {
+    expect(read(load.parseSpec(BASIC.replace(from, to)))).toStrictEqual(expected);
+  });
+
+  it.each([
+    { name: "a header name with a space", lines: '  made: { status: 201, headers: { "X Count": { required: true, schema: { type: integer } } } }', error: formatError("output.made.headers.X Count") },
+    { name: "the header content-type", lines: "  made: { status: 201, headers: { Content-Type: { required: true, schema: { type: string } } } }", error: formatError("output.made.headers.Content-Type") },
+    {
+      name: "two header names that differ by case",
+      lines: `  made: { status: 201, headers: { ${count}, x-count: { required: true, schema: { type: integer } } } }`,
+      error: formatError("output.made.headers.x-count"),
+    },
+    { name: "a header of the type array", lines: "  made: { status: 201, headers: { X-Tags: { required: true, schema: { type: array, items: { type: string } } } } }", error: formatError("output.made.headers.X-Tags.schema.type") },
+    { name: "a header without required", lines: "  made: { status: 201, headers: { X-Count: { schema: { type: integer } } } }", error: formatError("output.made.headers.X-Count.required") },
+    { name: "a header without a schema", lines: "  made: { status: 201, headers: { X-Count: { required: true } } }", error: formatError("output.made.headers.X-Count") },
+    { name: "a content type outside JSON", lines: "  failed: { status: 500, contentType: text/plain, schema: { type: string } }", error: formatError("output.failed.contentType") },
+    { name: "a content type for a response without a body", lines: "  failed: { status: 500, contentType: application/json }", error: formatError("output.failed.contentType") },
+    { name: "the status default on two responses", lines: "  first: { status: default }\n  second: { status: default }", error: formatError("output.second.status") },
+    { name: "a status range", lines: "  first: { status: 4XX }", error: formatError("output.first.status") },
+    { name: "a status below 100 on another response", lines: "  first: { status: 99 }", error: formatError("output.first.status") },
+    { name: "a status above 599 on another response", lines: "  first: { status: 600 }", error: formatError("output.first.status") },
+    { name: "a key outside the format in a response", lines: "  first: { status: 404, extra: 1 }", error: formatError("output.first.extra") },
+  ])("raises $name", ({ lines, error }) => {
+    expect(() => load.parseSpec(other(lines))).toThrow(error);
+  });
+
+  it("raises the status default on accepted", () => {
+    expect(() => load.parseSpec(BASIC.replace("status: 200", "status: default"))).toThrow(formatError("output.accepted.status"));
+  });
+});
+
+describe("hasReplies", () => {
+  const withRule = (response: string): string => ruleWith(`id: r\nwhen: { plan: free }\nforbid: [coupon]\nresponse: ${response}`);
+
+  it.each([
+    { name: "false for accepted and rejected with bodies", text: BASIC, expected: false },
+    { name: "false for a content type alone", text: BASIC.replace("status: 422,", "status: 422, contentType: application/problem+json,"), expected: false },
+    { name: "false for a rule response with a body", text: withRule("{ status: 409, schema: { type: object } }"), expected: false },
+    { name: "true for another response", text: `${BASIC}  gone: { status: 410, schema: { type: string } }\n`, expected: true },
+    { name: "true for accepted without a body", text: BASIC.replace("accepted: { status: 200, schema: { type: object } }", "accepted: { status: 204 }"), expected: true },
+    { name: "true for a header on rejected", text: BASIC.replace("status: 422,", "status: 422, headers: { X-Count: { required: true, schema: { type: integer } } },"), expected: true },
+    { name: "true for a rule response without a body", text: withRule("{ status: 409 }"), expected: true },
+  ])("returns $name", ({ text, expected }) => {
+    expect(hasReplies(load.parseSpec(text))).toBe(expected);
   });
 });

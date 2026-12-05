@@ -1,0 +1,90 @@
+endpoint: responses.full
+method: POST
+path: /jobs/{id}
+input:
+  path:
+    id:
+      required: true
+      schema: { type: integer, minimum: 1 }
+  query:
+    mode:
+      required: false
+      schema: { type: string, enum: [full, short] }
+    since:
+      required: false
+      schema: { type: string, format: date }
+    limit:
+      required: false
+      schema: { type: integer, minimum: 1 }
+  body:
+    note:
+      required: true
+      schema: { type: string, minLength: 1 }
+rules:
+  - id: since-for-full
+    when: { mode: full }
+    require: [since]
+    response:
+      status: 422
+      contentType: application/problem+json
+      headers:
+        X-Rule:
+          required: true
+          schema: { type: string, enum: [since-for-full] }
+      schema:
+        type: object
+        required: [message]
+        properties:
+          message: { type: string }
+  - id: no-since-for-short
+    when: { mode: short }
+    forbid: [since]
+    response:
+      status: 409
+output:
+  accepted:
+    status: 201
+    headers:
+      Location:
+        required: true
+        schema: { type: string, minLength: 1 }
+      X-Count:
+        required: false
+        schema: { type: integer, minimum: 0 }
+      X-Dry-Run:
+        required: false
+        schema: { type: boolean }
+    schema:
+      type: object
+      required: [id]
+      properties:
+        id: { type: integer }
+  rejected:
+    status: 400
+    contentType: application/problem+json
+    schema:
+      type: object
+      required: [errors]
+      properties:
+        errors:
+          type: array
+          items: { type: string }
+  queued:
+    status: 202
+    headers:
+      Retry-After:
+        required: true
+        schema: { type: integer, minimum: 1 }
+  gone:
+    status: 410
+  failure:
+    status: default
+    headers:
+      X-Trace:
+        required: false
+        schema: { type: string, minLength: 1 }
+    schema:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string }

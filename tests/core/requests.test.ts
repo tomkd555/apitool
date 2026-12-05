@@ -369,3 +369,98 @@ describe("requestsJson response samples", () => {
     expect(JSON.parse(requests.requestsJson(responseOf(schema), [])).responses.accepted).toEqual(expected);
   });
 });
+
+describe("requestCases for a spec with other responses", () => {
+  const spec = parseSpec(`endpoint: sample.others
+method: POST
+path: /others
+input:
+  body:
+    a: { required: true, schema: { type: boolean } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 400, schema: { type: object } }
+  not_found: { status: 404, schema: { type: string, enum: [abc] } }
+  gone: { status: 410, schema: { type: integer, minimum: 5, maximum: 5 } }
+`);
+  const accepted: Pattern = { id: "sample.others/P1", row: "base", input: { body: { a: true } }, expected: "accept", response: { status: 200 } };
+  const rejected: Pattern = { id: "sample.others/P2", row: "value:a:wrong-type", input: { body: { a: 1 } }, expected: "reject", reason: "type:a", response: { status: 400 } };
+  const selecting = (patterns: Pattern[]) => requests.requestCases(spec, patterns).filter((entry) => entry.select !== undefined);
+
+  it.each([
+    {
+      name: "one case of the first accepted request for rejected and for each other response",
+      patterns: [rejected, accepted],
+      expected: [
+        { request: wire({ body: '{"a":true}' }), status: 400, response: "accepted", select: "rejected", input: { body: { a: true } } },
+        { request: wire({ body: '{"a":true}' }), status: 404, response: "accepted", select: "not_found", input: { body: { a: true } } },
+        { request: wire({ body: '{"a":true}' }), status: 410, response: "accepted", select: "gone", input: { body: { a: true } } },
+      ],
+    },
+    { name: "no case that selects a response without an accepted request", patterns: [rejected], expected: [] },
+  ])("returns $name", ({ patterns, expected }) => {
+    expect(selecting(patterns).map(({ id: _id, ...rest }) => rest)).toEqual(expected);
+  });
+
+  it("numbers the cases that select a response after every other case", () => {
+    const cases = requests.requestCases(spec, [accepted]);
+
+    expect(cases.slice(-3).map((entry) => [entry.id, entry.select])).toEqual([
+      [`sample.others/R${cases.length - 2}`, "rejected"],
+      [`sample.others/R${cases.length - 1}`, "not_found"],
+      [`sample.others/R${cases.length}`, "gone"],
+    ]);
+  });
+
+  it("returns the sample body of each other response after those of the other responses", () => {
+    expect(JSON.parse(requests.requestsJson(spec, [])).responses).toEqual({ accepted: {}, rejected: {}, not_found: "abc", gone: 5 });
+  });
+});
+
+describe("requestsJson for a spec with response headers, a response without a body and the status default", () => {
+  const spec = parseSpec(`endpoint: sample.replies
+method: POST
+path: /replies
+input:
+  body:
+    a: { required: true, schema: { type: boolean } }
+output:
+  accepted:
+    status: 200
+    headers:
+      X-Count: { required: true, schema: { type: integer, minimum: 5, maximum: 5 } }
+      X-Name: { required: false, schema: { type: string, enum: [abc] } }
+    schema: { type: object }
+  rejected: { status: 500, schema: { type: object } }
+  gone: { status: 501 }
+  failure: { status: default, schema: { type: string, enum: [def] } }
+`);
+  const accepted: Pattern = { id: "sample.replies/P1", row: "base", input: { body: { a: true } }, expected: "accept", response: { status: 200 } };
+  const file = () => JSON.parse(requests.requestsJson(spec, [accepted]));
+
+  it.each([
+    { name: "the keys with the headers between the responses and the cases", read: () => Object.keys(file()), expected: ["responses", "headers", "cases"] },
+    { name: "no sample body for the response without a body", read: () => file().responses, expected: { accepted: {}, rejected: {}, failure: "def" } },
+    { name: "one sample value for each header of a response with headers", read: () => file().headers, expected: { accepted: { "X-Count": 5, "X-Name": "abc" } } },
+    {
+      name: "the first status from 500 that no response has for the response with the status default",
+      read: () => file().cases.filter((entry: requests.RequestCase) => entry.select !== undefined).map((entry: requests.RequestCase) => [entry.select, entry.status]),
+      expected: [
+        ["rejected", 500],
+        ["gone", 501],
+        ["failure", 502],
+      ],
+    },
+  ])("returns $name", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+});
+
+describe("requestCases for a spec without another response", () => {
+  it.each([
+    { name: "a spec whose callbacks return a body", spec: SAMPLE },
+    { name: "a spec with rule responses", spec: BODY_ONLY },
+  ])("returns no case that selects a response for $name", ({ spec }) => {
+    expect(requests.requestCases(spec, PATTERNS).filter((entry) => entry.select !== undefined)).toEqual([]);
+  });
+});

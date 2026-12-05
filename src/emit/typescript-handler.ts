@@ -1,4 +1,4 @@
-import type { Location, Platform, Spec } from "../core/schema.js";
+import { hasReplies, JSON_TYPE, type Location, type Platform, type ResponseDef, type ResponseHeader, responsesOf, type Spec } from "../core/schema.js";
 import { CodeWriter, type GeneratedFile } from "./code.js";
 import { header, key, member, quote } from "./typescript.js";
 
@@ -95,37 +95,201 @@ const itemsOf = (spec: Spec, location: Location): Spec["items"] => spec.items.fi
 
 const tableName = (location: Location): string => `${location}Items`;
 
+/** What the responses of a spec ask of the code that sends a reply. */
+interface Features {
+  /** A response has no body. */
+  bodiless: boolean;
+  /** A response declares headers. */
+  headers: boolean;
+  /** A header has a type other than string. */
+  nonText: boolean;
+  /** Some headers are required and some are optional, so each header name goes with whether it is required. */
+  mixed: boolean;
+  /** Every header is required. */
+  required: boolean;
+  /** Every header is optional and a response has none, so a plan holds header names only where its response has headers. */
+  sparse: boolean;
+  /** A response has the status `default`, so its reply gives the status. */
+  given: boolean;
+  /** A response names a content type of its own; the code that sends a response body takes the type then. */
+  typed: boolean;
+}
+
+function featuresOf(spec: Spec): Features {
+  const all = responsesOf(spec);
+  const headers = all.flatMap(({ def }) => def.headers ?? []);
+  const required = headers.filter((header) => header.required).length;
+  return {
+    bodiless: all.some(({ def }) => def.schema === undefined),
+    headers: headers.length > 0,
+    nonText: headers.some((header) => header.schema.type !== "string"),
+    mixed: required > 0 && required < headers.length,
+    required: required === headers.length,
+    sparse: headers.length > 0 && required === 0 && all.some(({ def }) => def.headers === undefined),
+    given: all.some(({ status }) => status === "default"),
+    typed: all.some(({ def }) => def.contentType !== undefined && def.contentType !== JSON_TYPE),
+  };
+}
+
+const HEADER_TYPES = { string: "string", integer: "number", number: "number", boolean: "boolean" } as const;
+
+/** The type of the header values of a reply, such as `{ "X-Count": number; "X-Trace"?: string }`. */
+function headersType(headers: ResponseHeader[]): string {
+  const fields = headers.map((header) => `${key(header.name)}${header.required ? "" : "?"}: ${HEADER_TYPES[header.schema.type]}`);
+  return `{ ${fields.join("; ")} }`;
+}
+
+/** The type of the reply of one response: its status where the reply gives it, its body and its header values. */
+function replyType(def: ResponseDef, status: number | "default", bodyType: string): string {
+  const fields: string[] = [];
+  if (status === "default") fields.push("status: number");
+  if (def.schema) fields.push(`body: ${bodyType}`);
+  if (def.headers) fields.push(`headers${def.headers.some((header) => header.required) ? "" : "?"}: ${headersType(def.headers)}`);
+  return fields.length === 0 ? "Record<never, never>" : `{ ${fields.join("; ")} }`;
+}
+
+/** The plan of one response: what the handler writes for it apart from the reply. */
+function plan(def: ResponseDef, status: number | "default", features: Features): string {
+  const fields: string[] = [];
+  if (status !== "default") fields.push(`status: ${status}`);
+  if (def.schema) fields.push(`type: ${quote(def.contentType ?? JSON_TYPE)}`);
+  if (features.headers && (def.headers !== undefined || !features.sparse)) fields.push(`headers: [${(def.headers ?? []).map((header) => (features.mixed ? `[${quote(header.name)}, ${header.required}]` : quote(header.name))).join(", ")}]`);
+  return `{ ${fields.join(", ")} }`;
+}
+
+/** The reply types of a spec whose callbacks return a reply, with the plan of each response. */
+function replyTypes(w: CodeWriter, spec: Spec, features: Features): void {
+  const { accepted, rejected, others } = spec.output;
+  const rules = spec.rules.flatMap((rule) => (rule.response ? [{ id: rule.id, response: rule.response }] : []));
+  w.line("/** The reply of each response of `output`, by response name: its body and its header values. */");
+  w.line("export interface Replies {");
+  w.line(`  accepted: ${replyType(accepted, accepted.status, "Accepted")};`);
+  w.line(`  rejected: ${replyType(rejected, rejected.status, "Rejected")};`);
+  for (const other of others) w.line(`  ${key(other.name)}: ${replyType(other, other.status, `OtherResponses[${quote(other.name)}]`)};`);
+  w.line("}");
+  w.line();
+  w.line("/** What the callback `accepted` returns: one response of `output`, which `response` names. */");
+  w.line("export type Reply = { [Name in keyof Replies]: { response: Name } & Replies[Name] }[keyof Replies];");
+  w.line();
+  if (rules.length > 0) {
+    w.line("/** The reply of each rule that answers a violation with its own response, by rule id. */");
+    w.line("export interface RuleReplies {");
+    for (const { id, response } of rules) w.line(`  ${key(id)}: ${replyType(response, response.status, `RuleResponses[${quote(id)}]`)};`);
+    w.line("}");
+    w.line();
+  }
+  w.line("/** What the handler writes for a response apart from its reply. */");
+  w.line("interface Plan {");
+  w.line(`  status${features.given ? "?" : ""}: number;`);
+  w.line(`  type${features.bodiless ? "?" : ""}: string;`);
+  if (features.headers) w.line(`  headers${features.sparse ? "?" : ""}: ReadonlyArray<${features.mixed ? "readonly [name: string, required: boolean]" : "string"}>;`);
+  w.line("}");
+  w.line();
+  w.line("interface Answer {");
+  w.line("  response?: string;");
+  if (features.given) w.line("  status?: number;");
+  w.line("  body?: unknown;");
+  if (features.headers) w.line("  headers?: { [name: string]: unknown };");
+  w.line("}");
+  w.line();
+  w.line("const plans: { [Name in keyof Replies]: Plan } = {");
+  w.line(`  accepted: ${plan(accepted, accepted.status, features)},`);
+  w.line(`  rejected: ${plan(rejected, rejected.status, features)},`);
+  for (const other of others) w.line(`  ${key(other.name)}: ${plan(other, other.status, features)},`);
+  w.line("};");
+  w.line();
+  if (rules.length > 0) {
+    w.line("const rulePlans: { [Id in keyof RuleReplies]: Plan } = {");
+    for (const { id, response } of rules) w.line(`  ${key(id)}: ${plan(response, response.status, features)},`);
+    w.line("};");
+    w.line();
+  }
+}
+
+/** The function that writes the response of a plan from a reply. */
+function sendFunction(w: CodeWriter, lambda: boolean, features: Features): void {
+  w.line("/** The response of `plan` with the body and the header values of `answer`. */");
+  w.line(`function send(plan: Plan, answer: Answer): ${lambda ? "APIGatewayProxyResult" : "HttpResponseInit"} {`);
+  if (features.given) {
+    w.line("  const status = plan.status ?? answer.status ?? NaN;");
+    w.line("  if (!Number.isInteger(status) || status < 100 || status > 599) {");
+    w.line("    throw new Error(`The reply has the status ${status}. Give an integer from 100 to 599.`);");
+    w.line("  }");
+  }
+  if (features.bodiless) {
+    w.line("  const headers: { [name: string]: string } = {};");
+    w.line("  if (plan.type !== undefined) {");
+    w.line('    headers["content-type"] = plan.type;');
+    w.line("  }");
+  } else {
+    w.line('  const headers: { [name: string]: string } = { "content-type": plan.type };');
+  }
+  if (features.headers) {
+    const text = features.nonText ? 'typeof value === "string" ? value : JSON.stringify(value)' : "String(value)";
+    const lines = ["const values = answer.headers ?? {};", `for (const ${features.mixed ? "[name, required]" : "name"} of plan.headers) {`, "  const value = values[name];"];
+    if (features.mixed) {
+      lines.push("  if (value != null) {", `    headers[name] = ${text};`, "  } else if (required) {", "    throw new Error(`The reply lacks the header ${name}.`);", "  }");
+    } else if (features.required) {
+      lines.push("  if (value == null) {", "    throw new Error(`The reply lacks the header ${name}.`);", "  }", `  headers[name] = ${text};`);
+    } else {
+      lines.push("  if (value != null) {", `    headers[name] = ${text};`, "  }");
+    }
+    lines.push("}");
+    if (features.sparse) w.line("  if (plan.headers !== undefined) {");
+    for (const line of lines) w.line(`${features.sparse ? "    " : "  "}${line}`);
+    if (features.sparse) w.line("  }");
+  }
+  const status = features.given ? "status" : "plan.status";
+  if (lambda) {
+    const body = features.bodiless ? 'plan.type === undefined ? "" : JSON.stringify(answer.body)' : "JSON.stringify(answer.body)";
+    w.line(`  return { statusCode: ${status}, headers, body: ${body} };`);
+  } else {
+    // A reply without a body has no `body`, and the platform writes no body for an undefined `jsonBody`.
+    w.line(`  return { status${features.given ? "" : ": plan.status"}, headers, jsonBody: answer.body };`);
+  }
+  w.line("}");
+  w.line();
+}
+
 /** The Responses interface, which both platforms share apart from the request and context types. */
 function responsesInterface(w: CodeWriter, spec: Spec, requestType: string, contextType: string): void {
   const withResponse = spec.rules.some((rule) => rule.response);
+  const replies = hasReplies(spec);
   const tail = `(request: ${requestType}, context: ${contextType})`;
+  const [accepted, rejected, rule, ruleKeys] = replies ? ["Reply", 'Replies["rejected"]', "RuleReplies[Id]", "RuleReplies"] : ["Accepted", "Rejected", "RuleResponses[Id]", "RuleResponses"];
   w.line("/** The callbacks of the handler: one for each response of the spec. */");
   w.line("export interface Responses {");
-  w.line(`  accepted(input: Input, request: ${requestType}, context: ${contextType}): Accepted | Promise<Accepted>;`);
-  w.line(`  rejected${tail}: Rejected | Promise<Rejected>;`);
+  w.line(`  accepted(input: Input, request: ${requestType}, context: ${contextType}): ${accepted} | Promise<${accepted}>;`);
+  w.line(`  rejected${tail}: ${rejected} | Promise<${rejected}>;`);
   if (withResponse) {
     w.line("  rules: {");
-    w.line(`    [Id in keyof RuleResponses]: ${tail} => RuleResponses[Id] | Promise<RuleResponses[Id]>;`);
+    w.line(`    [Id in keyof ${ruleKeys}]: ${tail} => ${rule} | Promise<${rule}>;`);
     w.line("  };");
   }
   w.line("}");
   w.line();
 }
 
-/** The lines that choose the response for the rejected input; `reply` writes the answer. */
+/** The third argument of `reply` for a response with a content type of its own, and nothing for the others. */
+const ownType = (def: ResponseDef): string => (def.contentType !== undefined && def.contentType !== JSON_TYPE ? `, ${quote(def.contentType)}` : "");
+
+/** The lines that choose the response for the rejected input; `reply` or `send` writes the answer. */
 function rejection(w: CodeWriter, spec: Spec, args: string): void {
   const withResponse = spec.rules.filter((rule) => rule.response);
+  const replies = hasReplies(spec);
   if (withResponse.length > 0) {
     w.line("    // Zod reports the issues of the items before those of the rules, so a rule as the first issue shows that every item meets its schema.");
     w.line("    const [first] = result.error.issues.map((issue) => issue.message);");
     for (const rule of withResponse) {
       const response = rule.response as NonNullable<typeof rule.response>;
+      const call = `await responses.rules${member(rule.id)}(${args})`;
       w.line(`    if (first === ${quote(`rule:${rule.id}`)}) {`);
-      w.line(`      return reply(${response.status}, await responses.rules${member(rule.id)}(${args}));`);
+      w.line(replies ? `      return send(rulePlans${member(rule.id)}, ${call});` : `      return reply(${response.status}, ${call}${ownType(response)});`);
       w.line("    }");
     }
   }
-  w.line(`    return reply(${spec.output.rejected.status}, await responses.rejected(${args}));`);
+  const call = `await responses.rejected(${args})`;
+  w.line(replies ? `    return send(plans.rejected, ${call});` : `    return reply(${spec.output.rejected.status}, ${call}${ownType(spec.output.rejected)});`);
 }
 
 function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
@@ -143,7 +307,16 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   } else {
     w.line('import type { HttpFunctionOptions, HttpHandler, HttpRequest, HttpResponseInit, InvocationContext } from "@azure/functions";');
   }
-  const imported = ["type Accepted", "type Input", "inputSchema", "type Rejected", ...(withRules ? ["type RuleResponses"] : [])];
+  const replies = hasReplies(spec);
+  const features = featuresOf(spec);
+  const imported = [
+    ...(spec.output.accepted.schema ? ["type Accepted"] : []),
+    "type Input",
+    "inputSchema",
+    ...(spec.output.others.some((other) => other.schema) ? ["type OtherResponses"] : []),
+    ...(spec.output.rejected.schema ? ["type Rejected"] : []),
+    ...(spec.rules.some((rule) => rule.response?.schema) ? ["type RuleResponses"] : []),
+  ];
   w.line(`import { ${imported.join(", ")} } from ${quote(`./${spec.endpoint}.validator.js`)};`);
   w.line();
 
@@ -152,6 +325,7 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
     w.line("export type LambdaEvent = APIGatewayProxyEvent | APIGatewayProxyEventV2;");
     w.line();
   }
+  if (replies) replyTypes(w, spec, features);
   responsesInterface(w, spec, requestType, contextType);
 
   if (filled.length > 0) {
@@ -180,15 +354,25 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
     if (lambda) w.block(DECODE).line();
   }
 
-  if (lambda) {
-    w.line("function reply(statusCode: number, value: unknown): APIGatewayProxyResult {");
-    w.line('  return { statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(value) };');
+  if (replies) {
+    sendFunction(w, lambda, features);
   } else {
-    w.line("function reply(status: number, value: unknown): HttpResponseInit {");
-    w.line("  return { status, jsonBody: value };");
+    if (lambda && features.typed) {
+      w.line(`function reply(statusCode: number, value: unknown, type = ${quote(JSON_TYPE)}): APIGatewayProxyResult {`);
+      w.line('  return { statusCode, headers: { "content-type": type }, body: JSON.stringify(value) };');
+    } else if (lambda) {
+      w.line("function reply(statusCode: number, value: unknown): APIGatewayProxyResult {");
+      w.line('  return { statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(value) };');
+    } else if (features.typed) {
+      w.line(`function reply(status: number, value: unknown, type = ${quote(JSON_TYPE)}): HttpResponseInit {`);
+      w.line('  return { status, headers: { "content-type": type }, jsonBody: value };');
+    } else {
+      w.line("function reply(status: number, value: unknown): HttpResponseInit {");
+      w.line("  return { status, jsonBody: value };");
+    }
+    w.line("}");
+    w.line();
   }
-  w.line("}");
-  w.line();
 
   const find: Record<string, string> = lambda
     ? {
@@ -242,7 +426,12 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   }
   w.line("    const result = inputSchema.safeParse(input);");
   w.line("    if (result.success) {");
-  w.line(`      return reply(${spec.output.accepted.status}, await responses.accepted(result.data, ${args}));`);
+  if (replies) {
+    w.line(`      const answer = await responses.accepted(result.data, ${args});`);
+    w.line("      return send(plans[answer.response], answer);");
+  } else {
+    w.line(`      return reply(${spec.output.accepted.status}, await responses.accepted(result.data, ${args})${ownType(spec.output.accepted)});`);
+  }
   w.line("    }");
   rejection(w, spec, args);
   w.line("  };");
@@ -259,13 +448,14 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   return w.file(platformFile(spec, platform, ".ts"));
 }
 
-const REQUEST_FILE_TYPES = [
+const requestFileTypes = (replies: boolean): string[] => [
   "interface RequestCase {",
   "  id: string;",
   "  request: Wire;",
   "  base64?: true;",
   "  status: number;",
   "  response: string;",
+  ...(replies ? ["  select?: string;"] : []),
   "  input?: unknown;",
   "}",
 ];
@@ -286,9 +476,11 @@ function testPrelude(w: CodeWriter, spec: Spec, platform: Platform): void {
   const requestType = platform === "aws-lambda" ? "LambdaEvent" : "HttpRequest";
   const contextType = platform === "aws-lambda" ? "Context" : "InvocationContext";
   const rules = spec.rules.filter((rule) => rule.response);
+  const replies = hasReplies(spec);
+  const features = featuresOf(spec);
 
   w.block(WIRE_TYPE);
-  w.block(REQUEST_FILE_TYPES).line();
+  w.block(requestFileTypes(replies)).line();
   w.line("interface Call {");
   w.line("  target: string;");
   w.line("  args: unknown[];");
@@ -296,23 +488,66 @@ function testPrelude(w: CodeWriter, spec: Spec, platform: Platform): void {
   w.line();
   w.line(`const file = JSON.parse(readFileSync(new URL(${quote(`./${spec.endpoint}.requests.json`)}, import.meta.url), "utf8")) as {`);
   w.line("  responses: { [target: string]: unknown };");
+  if (replies) w.line("  headers?: { [target: string]: { [name: string]: unknown } };");
   w.line("  cases: RequestCase[];");
   w.line("};");
   w.line();
-  w.line("/** Responses whose callbacks record their calls and return the sample body of their response. */");
-  w.line("function recording(): { responses: Responses; calls: Call[] } {");
-  w.line("  const calls: Call[] = [];");
-  w.line("  const answer = (target: string) => (...args: unknown[]): never => {");
-  w.line("    calls.push({ target, args });");
-  w.line("    return file.responses[target] as never;");
-  w.line("  };");
-  w.line("  const responses: Responses = {");
-  w.line('    accepted: answer("accepted"),');
-  w.line('    rejected: answer("rejected"),');
-  if (rules.length > 0) {
-    w.line("    rules: {");
-    for (const rule of rules) w.line(`      ${key(rule.id)}: answer(${quote(`rule:${rule.id}`)}),`);
-    w.line("    },");
+  if (replies || features.typed) {
+    const types = responsesOf(spec).flatMap(({ target, def }) => (def.schema ? [`${key(target)}: ${quote(def.contentType ?? JSON_TYPE)}`] : []));
+    w.line("/** The content type of each response with a body. */");
+    w.line(`const contentTypes: { [target: string]: string } = { ${types.join(", ")} };`);
+    w.line();
+  }
+  if (replies) {
+    const given = spec.output.others.find((other) => other.status === "default");
+    w.line("const sampleHeaders = file.headers ?? {};");
+    w.line();
+    w.line(`/** The reply that the callback of the response \`target\` returns: its sample body and its sample header values${given ? ", with `status` where the reply gives the status" : ""}. */`);
+    w.line(`function replyOf(target: string${given ? ", status = 0" : ""}): { [field: string]: unknown } {`);
+    w.line("  return {");
+    if (given) w.line(`    ...(target === ${quote(given.name)} ? { status } : {}),`);
+    w.line("    ...(target in file.responses ? { body: file.responses[target] } : {}),");
+    w.line("    ...(target in sampleHeaders ? { headers: sampleHeaders[target] } : {}),");
+    w.line("  };");
+    w.line("}");
+    w.line();
+    w.line("/** The headers that the handler writes for the response `target`: the content type of its body, and each sample header value as text. */");
+    w.line("function headersOf(target: string): { [name: string]: string } {");
+    w.line('  const values = Object.entries(sampleHeaders[target] ?? {}).map(([name, value]) => [name, typeof value === "string" ? value : JSON.stringify(value)]);');
+    w.line('  return { ...(target in contentTypes ? { "content-type": contentTypes[target] } : {}), ...Object.fromEntries(values) };');
+    w.line("}");
+    w.line();
+    w.line("/** Responses whose callbacks record their calls and return the reply that `reply` gives for their response. `accepted` returns the response `select`. */");
+    w.line('function recording(select = "accepted", reply: (target: string) => unknown = replyOf): { responses: Responses; calls: Call[] } {');
+    w.line("  const calls: Call[] = [];");
+    w.line("  const answer = (target: string, value: unknown) => (...args: unknown[]): never => {");
+    w.line("    calls.push({ target, args });");
+    w.line("    return value as never;");
+    w.line("  };");
+    w.line("  const responses: Responses = {");
+    w.line('    accepted: answer("accepted", { response: select, ...(reply(select) as object) }),');
+    w.line('    rejected: answer("rejected", reply("rejected")),');
+    if (rules.length > 0) {
+      w.line("    rules: {");
+      for (const rule of rules) w.line(`      ${key(rule.id)}: answer(${quote(`rule:${rule.id}`)}, reply(${quote(`rule:${rule.id}`)})),`);
+      w.line("    },");
+    }
+  } else {
+    w.line("/** Responses whose callbacks record their calls and return the sample body of their response. */");
+    w.line("function recording(): { responses: Responses; calls: Call[] } {");
+    w.line("  const calls: Call[] = [];");
+    w.line("  const answer = (target: string) => (...args: unknown[]): never => {");
+    w.line("    calls.push({ target, args });");
+    w.line("    return file.responses[target] as never;");
+    w.line("  };");
+    w.line("  const responses: Responses = {");
+    w.line('    accepted: answer("accepted"),');
+    w.line('    rejected: answer("rejected"),');
+    if (rules.length > 0) {
+      w.line("    rules: {");
+      for (const rule of rules) w.line(`      ${key(rule.id)}: answer(${quote(`rule:${rule.id}`)}),`);
+      w.line("    },");
+    }
   }
   w.line("  };");
   w.line("  return { responses, calls };");
@@ -331,6 +566,83 @@ function testPrelude(w: CodeWriter, spec: Spec, platform: Platform): void {
   w.line("  expect(passed[1]).toBe(context);");
   w.line("}");
   w.line();
+  const headers = responsesOf(spec).flatMap(({ target, def }) => (def.headers ?? []).map((header) => ({ target, header })));
+  if (headers.length > 0) {
+    w.line("/** Each header of each response, with the first case that the handler answers with that response. */");
+    w.line("const headerCases = [");
+    for (const { target, header } of headers) w.line(`  { target: ${quote(target)}, name: ${quote(header.name)}, required: ${header.required} },`);
+    w.line("].flatMap((row) => {");
+    w.line("  const testCase = file.cases.find((entry) => (entry.select ?? entry.response) === row.target);");
+    w.line("  return testCase === undefined ? [] : [{ ...row, testCase }];");
+    w.line("});");
+    w.line();
+    w.line("/** The replies of `replyOf` for the status `status`, with the header `name` left out of the reply of `target`. */");
+    w.line("function without(target: string, name: string, status: number): (other: string) => unknown {");
+    w.line("  return (other) => {");
+    w.line(`    const reply = replyOf(other${spec.output.others.some((other) => other.status === "default") ? ", status" : ""});`);
+    w.line("    if (other !== target) {");
+    w.line("      return reply;");
+    w.line("    }");
+    w.line("    const { [name]: _left, ...kept } = reply.headers as { [header: string]: unknown };");
+    w.line("    return { ...reply, headers: kept };");
+    w.line("  };");
+    w.line("}");
+    w.line();
+  }
+}
+
+/** The tests of the header values and of the status that a reply gives. `call` runs the handler for `testCase` and `status` reads the status of its response. */
+function replyTests(w: CodeWriter, spec: Spec, hasAccepted: boolean, pad: string, run: { build: string[]; call: string; status: string; headers: string }): void {
+  const headers = responsesOf(spec).flatMap(({ def }) => def.headers ?? []);
+  const given = spec.output.others.find((other) => other.status === "default");
+  const arrange = (recording: string): void => {
+    w.line(`${pad}  const { responses } = ${recording};`);
+    w.block(run.build.map((line) => `${pad}  ${line}`));
+  };
+  if (headers.some((header) => header.required)) {
+    w.line();
+    w.line(`${pad}it.each(headerCases.filter((row) => row.required))("throws for the $target reply without the header $name", async ({ target, name, testCase }) => {`);
+    arrange("recording(testCase.select, without(target, name, testCase.status))");
+    w.line();
+    w.line(`${pad}  await expect(${run.call}).rejects.toThrow(name);`);
+    w.line(`${pad}});`);
+  }
+  if (headers.some((header) => !header.required)) {
+    w.line();
+    w.line(`${pad}it.each(headerCases.filter((row) => !row.required))("answers the $target response without the header $name that its reply leaves out", async ({ target, name, testCase }) => {`);
+    arrange("recording(testCase.select, without(target, name, testCase.status))");
+    w.line();
+    w.line(`${pad}  const response = await ${run.call};`);
+    w.line();
+    w.line(`${pad}  const { [name]: _left, ...expected } = headersOf(target);`);
+    w.line(`${pad}  expect(${run.headers}).toStrictEqual(expected);`);
+    w.line(`${pad}});`);
+  }
+  if (given && hasAccepted) {
+    const find = `${pad}  const testCase = file.cases.find((entry) => entry.select === ${quote(given.name)}) as RequestCase;`;
+    w.line();
+    w.line(`${pad}it.each([100, 599])("answers the ${given.name} response with the status %d that its reply gives", async (status) => {`);
+    w.line(find);
+    arrange(`recording(testCase.select, (target) => replyOf(target, status))`);
+    w.line();
+    w.line(`${pad}  const response = await ${run.call};`);
+    w.line();
+    w.line(`${pad}  expect(${run.status}).toBe(status);`);
+    w.line(`${pad}});`);
+    w.line();
+    w.line(`${pad}it.each([99, 600, 200.5])("throws for the ${given.name} reply with the status %d", async (status) => {`);
+    w.line(find);
+    arrange(`recording(testCase.select, (target) => replyOf(target, status))`);
+    w.line();
+    w.line(`${pad}  await expect(${run.call}).rejects.toThrow(String(status));`);
+    w.line(`${pad}});`);
+  }
+}
+
+/** The recording callbacks of one case: where the callbacks return a reply, `accepted` returns the response the case selects. */
+function caseRecording(spec: Spec): string {
+  if (!hasReplies(spec)) return "recording()";
+  return featuresOf(spec).given ? "recording(testCase.select, (target) => replyOf(target, testCase.status))" : "recording(testCase.select)";
 }
 
 function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
@@ -383,17 +695,31 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   w.line('describe("handler", () => {');
   w.line('  describe.each(shapes)("with payload version $version", ({ build }) => {');
   w.line('    it.each(file.cases)("answers $id with status $status and the $response response", async (testCase) => {');
-  w.line("      const { responses, calls } = recording();");
+  w.line(`      const { responses, calls } = ${caseRecording(spec)};`);
   w.line('      const context = { awsRequestId: "aaa" } as Context;');
   w.line("      const event = build(testCase.request, testCase.base64 === true);");
   w.line();
   w.line("      const response = await handler(responses)(event, context);");
   w.line();
   w.line("      expect(response.statusCode).toBe(testCase.status);");
-  w.line('      expect(response.headers).toEqual({ "content-type": "application/json" });');
-  w.line("      expect(JSON.parse(response.body)).toEqual(file.responses[testCase.response]);");
+  if (hasReplies(spec)) {
+    w.line("      const sent = testCase.select ?? testCase.response;");
+    w.line("      expect(response.headers).toStrictEqual(headersOf(sent));");
+    w.line('      expect(response.body === "" ? undefined : JSON.parse(response.body)).toEqual(file.responses[sent]);');
+  } else {
+    w.line(`      expect(response.headers).toEqual({ "content-type": ${featuresOf(spec).typed ? "contentTypes[testCase.response]" : '"application/json"'} });`);
+    w.line("      expect(JSON.parse(response.body)).toEqual(file.responses[testCase.response]);");
+  }
   w.line("      expectCall(calls, testCase, event, context);");
   w.line("    });");
+  if (hasReplies(spec)) {
+    replyTests(w, spec, hasAccepted, "    ", {
+      build: ['const context = { awsRequestId: "aaa" } as Context;', "const event = build(testCase.request, testCase.base64 === true);"],
+      call: "handler(responses)(event, context)",
+      status: "response.statusCode",
+      headers: "response.headers",
+    });
+  }
   if (hasBody) {
     const rejected = spec.output.rejected.status;
     w.line();
@@ -469,16 +795,33 @@ function azureTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   w.line();
   w.line('describe("handler", () => {');
   w.line('  it.each(file.cases)("answers $id with status $status and the $response response", async (testCase) => {');
-  w.line("    const { responses, calls } = recording();");
+  w.line(`    const { responses, calls } = ${caseRecording(spec)};`);
   w.line("    const context = new InvocationContext();");
   w.line("    const request = build(testCase.request);");
   w.line();
   w.line("    const response = (await handler(responses)(request, context)) as HttpResponseInit;");
   w.line();
-  w.line("    expect(response).toEqual({ status: testCase.status, jsonBody: file.responses[testCase.response] });");
-  w.line('    expect(new HttpResponse(response).headers.get("content-type")).toBe("application/json");');
+  if (hasReplies(spec)) {
+    w.line("    const sent = testCase.select ?? testCase.response;");
+    w.line("    expect(response).toStrictEqual({ status: testCase.status, headers: headersOf(sent), jsonBody: file.responses[sent] });");
+    w.line('    expect(new HttpResponse(response).headers.get("content-type")).toBe(contentTypes[sent] ?? null);');
+  } else if (featuresOf(spec).typed) {
+    w.line('    expect(response).toEqual({ status: testCase.status, headers: { "content-type": contentTypes[testCase.response] }, jsonBody: file.responses[testCase.response] });');
+    w.line('    expect(new HttpResponse(response).headers.get("content-type")).toBe(contentTypes[testCase.response]);');
+  } else {
+    w.line("    expect(response).toEqual({ status: testCase.status, jsonBody: file.responses[testCase.response] });");
+    w.line('    expect(new HttpResponse(response).headers.get("content-type")).toBe("application/json");');
+  }
   w.line("    expectCall(calls, testCase, request, context);");
   w.line("  });");
+  if (hasReplies(spec)) {
+    replyTests(w, spec, hasAccepted, "  ", {
+      build: ["const context = new InvocationContext();", "const request = build(testCase.request);"],
+      call: "handler(responses)(request, context)",
+      status: "(response as HttpResponseInit).status",
+      headers: "(response as HttpResponseInit).headers",
+    });
+  }
   if (spec.locations.includes("body") && hasAccepted) {
     const rejected = spec.output.rejected.status;
     w.line();

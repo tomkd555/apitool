@@ -105,10 +105,38 @@ export interface Rule {
   response?: OutputDef;
 }
 
-export interface OutputDef {
-  status: number;
-  schema: Schema;
+/** A header of a response. Its schema has a scalar type. */
+export interface ResponseHeader {
+  name: string;
+  required: boolean;
+  schema: StringSchema | NumericSchema | BooleanSchema;
 }
+
+/** What a response carries, apart from its status. */
+export interface ResponseDef {
+  /** Absent for a response without a body. */
+  schema?: Schema;
+  /** Present when the response declares headers, in file order. */
+  headers?: ResponseHeader[];
+  /** Present only when the spec file has the key. */
+  contentType?: string;
+}
+
+export interface OutputDef extends ResponseDef {
+  status: number;
+}
+
+/**
+ * A response of `output` beside `accepted` and `rejected`, which the callback `accepted` selects by `name`.
+ * With the status `default`, the callback gives the status code.
+ */
+export interface NamedOutput extends ResponseDef {
+  name: string;
+  status: number | "default";
+}
+
+/** The content type of a response body where the response names none. */
+export const JSON_TYPE = "application/json";
 
 export interface Spec {
   endpoint: string;
@@ -124,7 +152,35 @@ export interface Spec {
   /** Items directly under a location, in file order. */
   items: Item[];
   rules: Rule[];
-  output: { accepted: OutputDef; rejected: OutputDef };
+  /** `others` holds the responses beside `accepted` and `rejected`, in file order. */
+  output: { accepted: OutputDef; rejected: OutputDef; others: NamedOutput[] };
+}
+
+/** The responses a spec defines with the name the generated code and the request case file use for each, in the order accepted, rejected, rules, others. */
+export function responsesOf(spec: Spec): Array<{ target: string; def: ResponseDef; status: number | "default" }> {
+  const { accepted, rejected, others } = spec.output;
+  return [
+    { target: "accepted", def: accepted, status: accepted.status },
+    { target: "rejected", def: rejected, status: rejected.status },
+    ...spec.rules.flatMap((rule) => (rule.response ? [{ target: `rule:${rule.id}`, def: rule.response, status: rule.response.status }] : [])),
+    ...others.map((other) => ({ target: other.name, def: other, status: other.status })),
+  ];
+}
+
+/**
+ * Whether the callbacks of a handler return a reply in place of a response body. A reply names a response, or carries
+ * header values, or stands for a response without a body.
+ */
+export function hasReplies(spec: Spec): boolean {
+  return spec.output.others.length > 0 || responsesOf(spec).some(({ def }) => def.schema === undefined || def.headers !== undefined);
+}
+
+/** `name` in upper camel case: `not_found` gives `NotFound`. */
+export function camelName(name: string): string {
+  return name
+    .split("_")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join("");
 }
 
 export function snakeName(endpoint: string): string {
