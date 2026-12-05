@@ -1,4 +1,4 @@
-import { className, contentTypeOf, defaultResponse, hasFormBody, hasReplies, hasStyles, type Item, type Location, type Platform, type ResponseDef, responsesOf, type Schema, type Spec, styleElement, targetParts } from "../core/schema.js";
+import { className, contentTypeOf, defaultResponse, hasFormBody, hasReplies, hasStyles, type Item, type Location, type Platform, type ResponseDef, responsesOf, rootItem, type Schema, type Spec, styleElement, targetParts } from "../core/schema.js";
 import { shapedDefinitions } from "../core/depth.js";
 import { CodeWriter, featuresOf, type Features, type GeneratedFile, replyHolds, stylesOf } from "./code.js";
 import { header, lowerCamel, Names, PACKAGE, PACKAGE_PATH, quote, responseRecords } from "./java.js";
@@ -220,14 +220,15 @@ const SAME_NAME = [
   "    }",
 ];
 
-/** The statements that fill the objects `pathItems`, `queryItems` and `headerItems` of the validator input. `pairs` is the expression of the pairs of the query. */
-function itemStatements(spec: Spec, expression: (item: Item) => string, pairs: string): string[] {
+/** The statements that fill the objects `pathItems`, `queryItems`, `headerItems` and `cookieItems` of the validator input. `pairs` is the expression of the pairs of the query and `cookies` that of the texts of the cookies. */
+function itemStatements(spec: Spec, expression: (item: Item) => string, pairs: string, cookies: string): string[] {
   const lines: string[] = [];
   const styles = stylesOf(spec);
   for (const location of spec.locations) {
     if (location === "body") continue;
     lines.push(`        ObjectNode ${location}Items = input.putObject(${quote(location)});`);
     if (location === "query" && styles.paired) lines.push(`        List<Pair> pairs = ${pairs};`);
+    if (location === "cookie") lines.push(`        Map<String, String> cookies = ${cookies};`);
     for (const item of itemsOf(spec, location)) {
       if (item.style !== undefined) lines.push(...styledStatements(item, expression(item)));
       else lines.push(`        ${isLiteral(item) ? "putText" : "putJson"}(${location}Items, ${quote(item.name)}, ${expression(item)});`);
@@ -333,6 +334,45 @@ const READ = [
   "    private static JsonNode read(String text) {",
   "        JsonNode parsed = parse(text);",
   "        return parsed == null ? MAPPER.stringNode(text) : parsed;",
+  "    }",
+];
+
+/** The reader of the `Cookie` header text, from the parts that the platform gives. */
+const COOKIE_TEXTS = [
+  "    /** The text of each cookie in {@code parts} of the {@code Cookie} header. A part without \"=\" holds no cookie, and the last text wins for a name written twice. */",
+  "    private static Map<String, String> cookieTexts(List<String> parts) {",
+  "        Map<String, String> texts = new HashMap<>();",
+  "        for (String part : parts) {",
+  '            String pair = part.replaceAll("^[ \\t]+|[ \\t]+$", "");',
+  "            int at = pair.indexOf('=');",
+  "            if (at >= 0) {",
+  "                texts.put(pair.substring(0, at), pair.substring(at + 1));",
+  "            }",
+  "        }",
+  "        return texts;",
+  "    }",
+];
+
+const COOKIE_PARTS_LAMBDA = [
+  "    /** The parts of the cookies: the list {@code cookies} of payload version 2.0, else the {@code Cookie} header of version 1.0 split at \";\". */",
+  "    private static List<String> cookieParts(JsonNode event) {",
+  '        if (event.has("cookies")) {',
+  "            List<String> parts = new ArrayList<>();",
+  '            for (JsonNode part : event.get("cookies").values()) {',
+  "                parts.add(part.asString());",
+  "            }",
+  "            return parts;",
+  "        }",
+  '        String header = headerText(event.path("headers"), "Cookie");',
+  '        return header == null ? List.of() : List.of(header.split(";"));',
+  "    }",
+];
+
+const COOKIE_PARTS_AZURE = [
+  '    /** The parts of the {@code Cookie} header of the request, split at ";". */',
+  "    private static List<String> cookieParts(HttpRequestMessage<Optional<String>> request) {",
+  '        String header = headerText(request.getHeaders(), "Cookie");',
+  '        return header == null ? List.of() : List.of(header.split(";"));',
   "    }",
 ];
 
@@ -615,6 +655,7 @@ function sortedImports(w: CodeWriter, imports: Iterable<string>): void {
 }
 
 const BODY_DOC = "    /** The JSON value of the body: an empty object for a request without a body, null when the text fails to parse as JSON. */";
+const ROOT_BODY_DOC = "    /** The JSON value of the body; null for a request without a body and when the text fails to parse as JSON. */";
 const FORM_BODY_DOC = "    /** The fields of the form text of the body: an empty object for a request without a body, null when the decoding rule cannot read the text. */";
 
 function lambdaFile(spec: Spec): GeneratedFile {
@@ -625,6 +666,8 @@ function lambdaFile(spec: Spec): GeneratedFile {
   const styles = stylesOf(spec);
   const hasBody = spec.locations.includes("body");
   const hasHeader = itemsOf(spec, "header").length > 0;
+  const hasCookie = itemsOf(spec, "cookie").length > 0;
+  const root = rootItem(spec) !== undefined;
   // The item readers and the body reader call `text`; a spec with a styled item or a form body may have none.
   const textUsed = outside(spec).some((item) => item.style === undefined || item.style === "csv") || hasBody;
   const imports = new Set([
@@ -635,8 +678,10 @@ function lambdaFile(spec: Spec): GeneratedFile {
     "java.io.OutputStream",
     ...MAPPER_IMPORTS,
   ]);
-  if (hasHeader || features.headers) imports.add("java.util.Map");
+  if (hasHeader || hasCookie || features.headers) imports.add("java.util.Map");
+  if (hasCookie) for (const name of ["java.util.ArrayList", "java.util.HashMap", "java.util.List"]) imports.add(name);
   if (replies && features.headers) imports.add("java.util.LinkedHashMap");
+  if (root) imports.add("java.util.Objects");
   if (hasBody) {
     for (const name of ["java.nio.ByteBuffer", "java.nio.charset.CharacterCodingException", "java.nio.charset.CodingErrorAction", "java.nio.charset.StandardCharsets"]) imports.add(name);
     for (const name of ["java.util.Base64", "java.util.regex.Pattern"]) imports.add(name);
@@ -645,6 +690,7 @@ function lambdaFile(spec: Spec): GeneratedFile {
 
   const key = { path: "pathParameters", query: "queryStringParameters", header: "headers" } as const;
   const expression = (item: Item): string => {
+    if (item.location === "cookie") return `cookies.get(${quote(item.name)})`;
     const source = `event.path(${quote(key[item.location as keyof typeof key])})`;
     return item.location === "header" ? `headerText(${source}, ${quote(item.name)})` : `text(${source}.path(${quote(item.name)}))`;
   };
@@ -679,7 +725,7 @@ function lambdaFile(spec: Spec): GeneratedFile {
   w.line("    public final void handleRequest(InputStream stream, OutputStream output, Context context) throws IOException {");
   w.line("        JsonNode event = MAPPER.readTree(stream);");
   w.line("        ObjectNode input = MAPPER.createObjectNode();");
-  w.block(itemStatements(spec, expression, "queryPairs(event)"));
+  w.block(itemStatements(spec, expression, "queryPairs(event)", "cookieTexts(cookieParts(event))"));
   if (hasBody) {
     w.line("        JsonNode body = bodyOf(event);");
     w.line("        if (body != null) {");
@@ -729,7 +775,13 @@ function lambdaFile(spec: Spec): GeneratedFile {
     w.line("        return value.isString() ? value.stringValue() : null;");
     w.line("    }");
   }
-  if (hasHeader) {
+  if (hasCookie) {
+    w.line();
+    w.block(COOKIE_PARTS_LAMBDA);
+    w.line();
+    w.block(COOKIE_TEXTS);
+  }
+  if (hasHeader || hasCookie) {
     w.line();
     w.line("    /** The text of the first header whose name equals {@code name} without regard to ASCII case. */");
     w.line("    private static String headerText(JsonNode headers, String name) {");
@@ -766,9 +818,9 @@ function lambdaFile(spec: Spec): GeneratedFile {
     w.line('    private static final Pattern BASE64 = Pattern.compile("[A-Za-z0-9+/]*={0,2}");');
     w.line();
     w.block([
-      form ? FORM_BODY_DOC : BODY_DOC,
+      form ? FORM_BODY_DOC : root ? ROOT_BODY_DOC : BODY_DOC,
       "    private static JsonNode bodyOf(JsonNode event) {",
-      ...(form
+      ...(form || root
         ? ['        String text = Objects.requireNonNullElse(text(event.path("body")), "");']
         : ['        String text = text(event.path("body"));', "        if (text == null || text.isEmpty()) {", "            return MAPPER.createObjectNode();", "        }"]),
       ...(form
@@ -826,6 +878,8 @@ function azureFile(spec: Spec): GeneratedFile {
   const styles = stylesOf(spec);
   const hasBody = spec.locations.includes("body");
   const hasHeader = itemsOf(spec, "header").length > 0;
+  const hasCookie = itemsOf(spec, "cookie").length > 0;
+  const root = rootItem(spec) !== undefined;
   const hasPath = itemsOf(spec, "path").length > 0;
   const hasQuery = itemsOf(spec, "query").some((item) => item.style === undefined || item.style === "csv");
   const request = "HttpRequestMessage<Optional<String>> request";
@@ -838,10 +892,12 @@ function azureFile(spec: Spec): GeneratedFile {
     "java.util.Optional",
     ...MAPPER_IMPORTS,
   ]);
+  if (hasCookie) for (const name of ["java.util.ArrayList", "java.util.HashMap", "java.util.List"]) imports.add(name);
   if (replies && features.headers) imports.add("java.util.LinkedHashMap");
   for (const name of styleImports(spec)) imports.add(name);
 
   const expression = (item: Item): string => {
+    if (item.location === "cookie") return `cookies.get(${quote(item.name)})`;
     if (item.location === "header") return `headerText(request.getHeaders(), ${quote(item.name)})`;
     return `lookup(${item.location === "path" ? "path" : "request.getQueryParameters()"}, ${quote(item.name)})`;
   };
@@ -908,7 +964,7 @@ function azureFile(spec: Spec): GeneratedFile {
   w.line("     */");
   w.line(`    public static HttpResponseMessage handle(${request}, Map<String, String> path, ExecutionContext context, Responses responses) {`);
   w.line("        ObjectNode input = MAPPER.createObjectNode();");
-  w.block(itemStatements(spec, expression, "queryPairs(request)"));
+  w.block(itemStatements(spec, expression, "queryPairs(request)", "cookieTexts(cookieParts(request))"));
   if (hasBody) {
     w.line("        JsonNode body = bodyOf(request);");
     w.line("        if (body != null) {");
@@ -951,7 +1007,13 @@ function azureFile(spec: Spec): GeneratedFile {
     w.line("        return items == null ? null : items.get(name);");
     w.line("    }");
   }
-  if (hasHeader) {
+  if (hasCookie) {
+    w.line();
+    w.block(COOKIE_PARTS_AZURE);
+    w.line();
+    w.block(COOKIE_TEXTS);
+  }
+  if (hasHeader || hasCookie) {
     w.line();
     w.line("    /** The text of the first header whose name equals {@code name} without regard to ASCII case. */");
     w.line("    private static String headerText(Map<String, String> headers, String name) {");
@@ -987,7 +1049,7 @@ function azureFile(spec: Spec): GeneratedFile {
   if (hasBody) {
     w.line();
     w.block([
-      styles.form ? FORM_BODY_DOC : BODY_DOC,
+      styles.form ? FORM_BODY_DOC : root ? ROOT_BODY_DOC : BODY_DOC,
       "    private static JsonNode bodyOf(HttpRequestMessage<Optional<String>> request) {",
       "        Optional<String> body = request.getBody();",
       '        String text = body == null ? "" : body.orElse("");',
@@ -1001,7 +1063,7 @@ function azureFile(spec: Spec): GeneratedFile {
             "        }",
             "        return fields(pairs, BODY);",
           ]
-        : ["        return text.isEmpty() ? MAPPER.createObjectNode() : parse(text);"]),
+        : [root ? "        return parse(text);" : "        return text.isEmpty() ? MAPPER.createObjectNode() : parse(text);"]),
       "    }",
     ]);
   }
@@ -1239,6 +1301,7 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
   // The tests on the body of the accepted request need an accepted case to start from.
   const hasBody = spec.locations.includes("body") && hasAccepted;
   const styles = hasStyles(spec);
+  const cookies = spec.locations.includes("cookie");
   const w = new CodeWriter();
   w.line(header(spec));
   w.line(`package ${PACKAGE};`);
@@ -1266,7 +1329,8 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
     "org.junit.jupiter.params.ParameterizedTest",
     "org.junit.jupiter.params.provider.Arguments",
     "org.junit.jupiter.params.provider.MethodSource",
-    ...(styles ? ["java.net.URLEncoder", "tools.jackson.databind.node.ArrayNode"] : []),
+    ...(styles ? ["java.net.URLEncoder"] : []),
+    ...(styles || cookies ? ["tools.jackson.databind.node.ArrayNode"] : []),
     ...MAPPER_IMPORTS,
   ]);
   w.line(`/** Tests of {@link ${owner}} on the requests of the request case file. */`);
@@ -1464,7 +1528,7 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
     "        }",
     '        putMap(event, "pathParameters", request.get("path"), v2, false);',
     styles ? '        putQuery(event, request.get("query"), v2);' : '        putMap(event, "queryStringParameters", request.get("query"), v2, false);',
-    '        putMap(event, "headers", request.get("header"), v2, v2);',
+    cookies ? '        putHeaders(event, request.get("header"), v2);' : '        putMap(event, "headers", request.get("header"), v2, v2);',
     '        JsonNode body = request.get("body");',
     "        if (body.isNull()) {",
     "            if (!v2) {",
@@ -1481,6 +1545,26 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
     "        return event;",
     "    }",
     "",
+    ...(cookies
+      ? [
+          '    /** The headers of the event. Payload 2.0 takes the {@code Cookie} header out and gives its parts, split at ";", as {@code cookies}. */',
+          "    private static void putHeaders(ObjectNode event, JsonNode header, boolean v2) {",
+          "        ObjectNode rest = MAPPER.createObjectNode();",
+          "        for (Map.Entry<String, JsonNode> item : header.properties()) {",
+          '            if (v2 && item.getKey().equalsIgnoreCase("cookie")) {',
+          '                ArrayNode parts = event.putArray("cookies");',
+          '                for (String part : item.getValue().stringValue().split(";")) {',
+          "                    parts.add(part);",
+          "                }",
+          "            } else {",
+          "                rest.set(item.getKey(), item.getValue());",
+          "            }",
+          "        }",
+          '        putMap(event, "headers", rest, v2, v2);',
+          "    }",
+          "",
+        ]
+      : []),
     "    private static void putMap(ObjectNode event, String key, JsonNode items, boolean v2, boolean lowerCase) {",
     "        if (items.size() == 0) {",
     "            if (!v2) {",

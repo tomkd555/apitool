@@ -2,7 +2,7 @@ import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { findViolation } from "../core/judge.js";
 import { outputRows, whenValue } from "../core/matrix.js";
 import { compilePattern, translatePattern } from "../core/regex.js";
-import { camelName, className, type Definition, definitionSchema, type Json, type ObjectSchema, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
+import { camelName, className, type Definition, definitionSchema, type Json, type ObjectSchema, ROOT, rootItem, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 import { handlerFiles, handlerTestFiles } from "./java-handler.js";
@@ -1231,7 +1231,8 @@ function itemAccessors(spec: Spec): Map<string, string> {
   for (const location of spec.locations) {
     const names = new Names();
     for (const item of spec.items) {
-      if (item.location === location) accessors.set(item.name, `input.${location}().${names.take(lowerCamel(item.name))}()`);
+      if (item.location !== location) continue;
+      accessors.set(item.name, item.name === ROOT && location === "body" ? "input.body()" : `input.${location}().${names.take(lowerCamel(item.name))}()`);
     }
   }
   return accessors;
@@ -1288,6 +1289,13 @@ function declareTypes(spec: Spec, owner: string) {
   const definitionRecords = types.records.splice(0);
 
   const locationProperties = spec.locations.map((location) => {
+    // The item `$root` is the body itself: the component `body` has the schema of the item.
+    const root = location === "body" ? rootItem(spec) : undefined;
+    if (root) {
+      const schema = refersToItself(root.schema) ? { ...root.schema } : root.schema;
+      if (schema !== root.schema) types.limited.add(schema);
+      return { name: location, schema };
+    }
     const items = spec.items.filter((item) => item.location === location).map((item) => {
       // A copy tells the item from the other places that share the schema of a definition.
       const schema = refersToItself(item.schema) ? { ...item.schema } : item.schema;
@@ -1897,7 +1905,20 @@ function testFile(spec: Spec): GeneratedFile {
   const outputParts = Array.from({ length: Math.ceil(outputs.length / CASES_PER_METHOD) }, (_, index) => `outputs${index + 1}`);
   const methodNames = new Names(["patterns", "decidesPattern", "check", "outputs", ...outputParts, "decidesOutput", "returnsTemplateUnchanged", "readsBoolean", "readsSafeIntegers", "refusesUnsafeIntegers", "refusesNonFiniteNumbers", "comparesElements"]);
   const locationOf = (name: string): string => spec.items.find((item) => item.name === name)?.location as string;
-  const node = (name: string): string => `input.get(${quote(locationOf(name))}).get(${quote(name)})`;
+  const node = (name: string): string => (name === ROOT ? 'input.get("body")' : `input.get(${quote(locationOf(name))}).get(${quote(name)})`);
+  // The item `$root` is the body of the input, so it is set and removed without a name.
+  let setsBody = false;
+  let removesBody = false;
+  const setItem = (input: string, item: { location: string; name: string }, value: string): string => {
+    if (item.name !== ROOT) return `withItem(${input}, ${quote(item.location)}, ${quote(item.name)}, ${value})`;
+    setsBody = true;
+    return `withBody(${input}, ${value})`;
+  };
+  const removeItem = (input: string, item: { location: string; name: string }): string => {
+    if (item.name !== ROOT) return `withoutItem(${input}, ${quote(item.location)}, ${quote(item.name)})`;
+    removesBody = true;
+    return `withoutBody(${input})`;
+  };
 
   w.line(header(spec));
   w.line(`package ${PACKAGE};`);
@@ -1964,6 +1985,10 @@ function testFile(spec: Spec): GeneratedFile {
   spec.locations.forEach((location, index) => {
     const own = spec.items.filter((item) => item.location === location);
     const end = index === spec.locations.length - 1 ? ");" : ",";
+    if (own[0]?.name === ROOT) {
+      w.line(`            field(${quote(location)}, ITEMS.get(${quote(ROOT)}), true)${end}`);
+      return;
+    }
     if (own.length === 0) {
       w.line(`            field(${quote(location)}, objects(), true)${end}`);
       return;
@@ -2134,8 +2159,6 @@ function testFile(spec: Spec): GeneratedFile {
   w.line("    }");
 
   for (const violation of plan.violations) {
-    const location = quote(violation.item.location);
-    const name = quote(violation.item.name);
     w.line();
     w.line("    @Test");
     if (violation.keyword === "required") {
@@ -2146,10 +2169,10 @@ function testFile(spec: Spec): GeneratedFile {
       w.line(`    void ${methodNames.take(`rejectsAnInputWhose${upperCamel(violation.node) || "Item"}Violates${upperCamel(violation.keyword)}`)}() {`);
     }
     if (violation.gen === null) {
-      w.line(`        check(false, (input, random) -> withoutItem(input, ${location}, ${name}));`);
+      w.line(`        check(false, (input, random) -> ${removeItem("input", violation.item)});`);
     } else {
       w.line(`        Gen invalid = ${generator(violation.gen, "        ")};`);
-      w.line(`        check(false, (input, random) -> withItem(input, ${location}, ${name}, invalid.next(random)));`);
+      w.line(`        check(false, (input, random) -> ${setItem("input", violation.item, "invalid.next(random)")});`);
     }
     w.line("    }");
   }
@@ -2165,18 +2188,16 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("                JsonNode changed = input;");
     for (const entry of rule.when) {
       const value = whenValue(spec, entry);
-      const place = `${quote(locationOf(entry.item))}, ${quote(entry.item)}`;
-      w.line(`                changed = ${value === undefined ? `withoutItem(changed, ${place})` : `withItem(changed, ${place}, json(${quote(JSON.stringify(value))}))`};`);
+      const place = { location: locationOf(entry.item), name: entry.item };
+      w.line(`                changed = ${value === undefined ? removeItem("changed", place) : setItem("changed", place, `json(${quote(JSON.stringify(value))})`)};`);
     }
     w.line(`                int way = random.nextInt(${options.length});`);
     options.forEach((option, index) => {
-      const location = quote(option.item.location);
-      const name = quote(option.item.name);
       w.line(`                if (way == ${index}) {`);
       w.line(
         option.kind === "remove"
-          ? `                    changed = withoutItem(changed, ${location}, ${name});`
-          : `                    changed = withItem(changed, ${location}, ${name}, ITEMS.get(${name}).next(random));`,
+          ? `                    changed = ${removeItem("changed", option.item)};`
+          : `                    changed = ${setItem("changed", option.item, `ITEMS.get(${quote(option.item.name)}).next(random)`)};`,
       );
       w.line("                }");
     });
@@ -2185,6 +2206,12 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("    }");
   }
   w.line();
+  if (setsBody) {
+    w.block(["    private static JsonNode withBody(JsonNode input, JsonNode value) {", "        ObjectNode changed = (ObjectNode) input.deepCopy();", '        changed.set("body", value);', "        return changed;", "    }", ""]);
+  }
+  if (removesBody) {
+    w.block(["    private static JsonNode withoutBody(JsonNode input) {", "        ObjectNode changed = (ObjectNode) input.deepCopy();", '        changed.remove("body");', "        return changed;", "    }", ""]);
+  }
   w.block(TEST_HELPERS);
   if (plan.items.some(({ gen }) => usesUnique(gen))) w.block(UNIQUE_HELPERS);
   w.line("}");
