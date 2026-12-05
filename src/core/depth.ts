@@ -22,13 +22,21 @@ function neededParts(schema: Schema): Schema[] {
 }
 
 /**
- * Whether a value of `schema` stands under `way` with each definition at most `bound` times on a way, through the
- * parts that every value holds. A part outside them, such as an optional property, is left out where this is false.
+ * Whether a value of `schema` other than null stands under `way` with each definition at most `bound` times on a
+ * way, through the parts that every such value holds.
  */
-export function fits(schema: Schema, way: Way, bound = DEPTH_BOUND): boolean {
+export function holds(schema: Schema, way: Way, bound = DEPTH_BOUND): boolean {
   if (schema.definition !== undefined && (way.get(schema.definition) ?? 0) >= bound) return false;
   const here = enter(way, schema);
   return neededParts(schema).every((part) => fits(part, here, bound));
+}
+
+/**
+ * Whether a value of `schema` stands under `way`: one that `holds` allows, or null where the schema takes it.
+ * A part outside the ones every value holds, such as an optional property, is left out where this is false.
+ */
+export function fits(schema: Schema, way: Way, bound = DEPTH_BOUND): boolean {
+  return schema.nullable === true || holds(schema, way, bound);
 }
 
 /** The levels of arrays and objects that the value of an item holds at most, where its schema holds a definition that refers to itself. */

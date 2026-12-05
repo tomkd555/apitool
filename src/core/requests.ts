@@ -5,7 +5,7 @@ import { outputRows, validBase } from "./matrix.js";
 import type { Pattern } from "./patterns.js";
 import { hasReplies, type Item, type Json, type Platform, responsesOf, type Schema, type Spec } from "./schema.js";
 import { baseValue, undeclaredName } from "./values.js";
-import { enter, fits, NO_WAY, type Way } from "./depth.js";
+import { enter, holds, NO_WAY, type Way } from "./depth.js";
 
 /**
  * The text a request carries, by location. A query name that the request repeats has its texts as a list.
@@ -225,9 +225,10 @@ function formBody(body: Json, indexed = false): string | undefined {
 
 /** A valid value of `schema` that holds each place the schema declares: every property, one key of a map and 2 elements where the bounds allow them. */
 function fullValue(schema: Schema, way: Way = NO_WAY): Json {
+  if (schema.nullable && !holds(schema, way)) return null;
   const here = enter(way, schema);
   // A part that would hold a definition above the bound is left out, and so is an array of such parts.
-  const stands = (part: Schema): boolean => fits(part, here) && (part.type !== "array" || fits(part.items, enter(here, part)));
+  const stands = (part: Schema): boolean => holds(part, here) && (part.type !== "array" || holds(part.items, enter(here, part)));
   let value: Json = baseValue(schema, way);
   if (schema.type === "object") {
     const judged = schema.additionalProperties;
@@ -236,7 +237,7 @@ function fullValue(schema: Schema, way: Way = NO_WAY): Json {
       ...held.map((property): [string, Json] => [property.name, fullValue(property.schema, here)]),
       ...(judged === undefined || judged === false || !stands(judged) ? [] : [[undeclaredName(schema), fullValue(judged, here)] as [string, Json]]),
     ]);
-  } else if (schema.type === "array" && !schema.uniqueItems && fits(schema.items, here)) {
+  } else if (schema.type === "array" && !schema.uniqueItems && holds(schema.items, here)) {
     const size = Math.min(Math.max(2, schema.minItems ?? 0), schema.maxItems ?? 2);
     value = Array.from({ length: size }, () => fullValue(schema.items, here));
   }
@@ -588,7 +589,7 @@ function hasWrittenForm(schema: Schema, required = false, seen: ReadonlySet<Sche
 function writtenSample(schema: Schema, required = false, way: Way = NO_WAY): Json | undefined {
   if (required && (schema.nullable === true || schema.type === "any")) return null;
   const here = enter(way, schema);
-  if (schema.type === "array" && hasWrittenForm(schema.items) && fits(schema.items, here)) {
+  if (schema.type === "array" && hasWrittenForm(schema.items) && holds(schema.items, here)) {
     const element = writtenSample(schema.items, false, here);
     return element === undefined ? undefined : [element];
   }
@@ -596,13 +597,13 @@ function writtenSample(schema: Schema, required = false, way: Way = NO_WAY): Jso
   const value: { [key: string]: Json } = {};
   for (const property of schema.properties) {
     const needed = schema.required.includes(property.name);
-    if (!needed && !(hasWrittenForm(property.schema) && fits(property.schema, here))) continue;
+    if (!needed && !(hasWrittenForm(property.schema) && holds(property.schema, here))) continue;
     const inner = writtenSample(property.schema, needed, here);
     if (inner === undefined) return undefined;
     value[property.name] = inner;
   }
   const judged = schema.additionalProperties;
-  if (judged !== undefined && judged !== false && fits(judged, here)) {
+  if (judged !== undefined && judged !== false && holds(judged, here)) {
     const inner = writtenSample(judged, false, here);
     if (inner === undefined) return undefined;
     value[undeclaredName(schema)] = inner;

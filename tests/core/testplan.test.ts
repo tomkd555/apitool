@@ -77,3 +77,23 @@ output:
     });
   });
 });
+
+describe("testPlan of a definition that holds itself under a required nullable property", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Node: { type: object, required: [next], properties: { next: { $ref: "#/definitions/Node", nullable: true } } }
+input:
+  body:
+    node: { required: false, schema: { $ref: "#/definitions/Node" } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const ending = { g: "object", fields: [{ name: "next", gen: { g: "const", value: null }, required: true }] };
+
+  it("returns a generator that gives null where a third node would stand", () => {
+    expect(testplan.testPlan(spec).items[0]?.gen).toEqual({ g: "object", fields: [{ name: "next", gen: ending, required: true }] });
+  });
+});

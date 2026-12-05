@@ -139,6 +139,7 @@ class Loader {
   /** The definitions whose schema is under way: a reference to one of them gets an object without keys so far. */
   private readonly underWay = new Set<string>();
   private readonly pending: Array<() => void> = [];
+  private readonly joins: Array<() => void> = [];
   /** The definitions read since no definition was under way. */
   private readonly batch: string[] = [];
 
@@ -518,10 +519,16 @@ class Loader {
   }
 
   /** Reads one schema. Returns `undefined` when the schema has an error. */
-  /** Runs `step` once no definition is under way: the schema of a reference back has its keys then. */
+  /** Runs `step`, which judges a value by a schema, once no definition is under way and every schema has its keys. */
   private later(step: () => void): void {
     if (this.underWay.size === 0) step();
     else this.pending.push(step);
+  }
+
+  /** Runs `step`, which gives a schema the keys of a definition, once no definition is under way: the schema of a reference back has its keys then. */
+  private join(step: () => void): void {
+    if (this.underWay.size === 0) step();
+    else this.joins.push(step);
   }
 
   /** The schema of the definition `name` on one side, or `undefined` for a definition with an error. */
@@ -535,10 +542,11 @@ class Loader {
     this.underWay.add(`${name}:${input}`);
     const schema = this.schema(this.sources.get(name), ["definitions", name], { input, inDefinition: true });
     this.underWay.delete(`${name}:${input}`);
-    if (schema) Object.assign(holder, schema, { definition: name });
+    if (schema) this.join(() => Object.assign(holder, schema, { definition: name }));
     else side.set(name, null);
     this.batch.push(name);
     if (this.underWay.size === 0) {
+      this.joins.splice(0).forEach((step) => step());
       // Before a step walks a schema: a definition that every one of its values holds once more has no end.
       const batch = this.batch.splice(0);
       for (const done of [...this.sources.keys()].filter((known) => batch.includes(known))) {
@@ -567,10 +575,8 @@ class Loader {
     // A copy holds the keys beside the reference; the keys of the definition arrive once it is read.
     const copy = {} as Schema;
     const own = this.annotations(raw, path, copy);
-    this.later(() => {
-      Object.assign(copy, target, own, target.nullable || own.nullable ? { nullable: true } : {});
-      this.values(raw, path, copy);
-    });
+    this.join(() => Object.assign(copy, target, own, target.nullable || own.nullable ? { nullable: true } : {}));
+    this.later(() => this.values(raw, path, copy));
     return this.errors.length === before ? copy : undefined;
   }
 

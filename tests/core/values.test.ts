@@ -402,3 +402,17 @@ describe("choices of a map that holds its own definition", () => {
     ]);
   });
 });
+
+describe("baseValue of a definition that holds itself under a required nullable place", () => {
+  const node: Extract<Schema, { type: "object" }> = { type: "object", definition: "Node", required: ["next"], properties: [] };
+  node.properties.push({ name: "next", schema: { ...node, nullable: true } });
+  const list: Extract<Schema, { type: "object" }> = { type: "object", definition: "List", required: ["rows"], properties: [] };
+  list.properties.push({ name: "rows", schema: { type: "array", minItems: 2, items: { ...list, nullable: true } } });
+
+  it.each<{ name: string; schema: Schema; expected: unknown }>([
+    { name: "null under the property", schema: node, expected: { next: null } },
+    { name: "null for each element under minItems", schema: list, expected: { rows: [null, null] } },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toEqual(expected);
+  });
+});

@@ -454,3 +454,27 @@ output:
     expect(matrix.buildMatrix(spec).filter((entry) => entry.row.startsWith("value:plain:levels-"))).toEqual([]);
   });
 });
+
+describe("itemNode of a definition that holds itself under a required nullable property", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Node: { type: object, required: [next], properties: { next: { $ref: "#/definitions/Node", nullable: true } } }
+input:
+  body:
+    node: { required: false, schema: { $ref: "#/definitions/Node" } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const names = (node: matrix.ItemNode): string[] => [node.name, ...node.children.flatMap(names)];
+
+  it("returns the nodes down to the property of the second node, which takes null", () => {
+    expect(names(matrix.itemNode(spec.items[0] as never))).toEqual(["node", "node.next", "node.next.next"]);
+  });
+
+  it("returns a base row whose value ends in null", () => {
+    expect(matrix.buildMatrix(spec).find((entry) => entry.row === "optional:node")).toMatchObject({ input: { body: { node: { next: null } } }, expected: "accept" });
+  });
+});

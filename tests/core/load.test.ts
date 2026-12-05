@@ -1055,6 +1055,8 @@ describe("parseSpec of a definition that refers to itself", () => {
     { name: "an optional property", definitions: { Node: `{ type: object, properties: { next: ${NODE} } }` } },
     { name: "a required array without minItems", definitions: { Node: `{ type: object, required: [list], properties: { list: { type: array, items: ${NODE} } } }` } },
     { name: "a required array with minItems 0", definitions: { Node: `{ type: object, required: [list], properties: { list: { type: array, minItems: 0, items: ${NODE} } } }` } },
+    { name: "a required nullable property", definitions: { Node: '{ type: object, required: [next], properties: { next: { $ref: "#/definitions/Node", nullable: true } } }' } },
+    { name: "an array with minItems 1 of nullable elements", definitions: { Node: '{ type: object, required: [list], properties: { list: { type: array, minItems: 1, items: { $ref: "#/definitions/Node", nullable: true } } } }' } },
     {
       name: "a second definition whose property back is optional",
       definitions: { Node: '{ type: object, required: [b], properties: { b: { $ref: "#/definitions/Leaf" } } }', Leaf: `{ type: object, properties: { a: ${NODE} } }` },
@@ -1066,6 +1068,7 @@ describe("parseSpec of a definition that refers to itself", () => {
   it.each([
     { name: "a required property", definitions: { Node: `{ type: object, required: [next], properties: { next: ${NODE} } }` } },
     { name: "an array with minItems 1", definitions: { Node: `{ type: object, required: [list], properties: { list: { type: array, minItems: 1, items: ${NODE} } } }` } },
+    { name: "a required property with a key for the documents beside the reference", definitions: { Node: '{ type: object, required: [next], properties: { next: { $ref: "#/definitions/Node", description: aaa } } }' } },
   ])("raises a definition that holds itself in every value through $name", ({ definitions }) => {
     expect(() => load.parseSpec(cyclic(definitions))).toThrow(formatError("definitions.Node"));
   });

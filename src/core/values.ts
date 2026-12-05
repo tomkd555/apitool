@@ -12,7 +12,7 @@ import {
 } from "./decimal.js";
 import { findViolation } from "./judge.js";
 import type { ArraySchema, Json, NumericSchema, ObjectSchema, Schema, StringSchema } from "./schema.js";
-import { enter, fits, levelsOf, NO_WAY, type Way } from "./depth.js";
+import { enter, fits, holds, levelsOf, NO_WAY, type Way } from "./depth.js";
 
 /** One value a pattern-table row tries for an item. */
 export interface Choice {
@@ -208,6 +208,7 @@ export const ANY_VALUES: Array<[string, Json]> = [
 
 /** `way` holds the definitions above `schema`: the value ends where it would hold one of them once more. */
 export function baseValue(schema: Schema, way: Way = NO_WAY): Json {
+  if (schema.nullable && !holds(schema, way, 1)) return null;
   const here = enter(way, schema);
   switch (schema.type) {
     case "any":
@@ -322,7 +323,7 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
       if (judged === false) return [["additional-property", with_(WRONG_TYPE_FOR_OTHERS)], ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
       const here = enter(way, schema);
       // The values of a property that would hold a definition above the bound are left out.
-      const inner = fits(judged, here) ? choices(judged, here) : [];
+      const inner = holds(judged, here) ? choices(judged, here) : [];
       const extra = inner.map((choice): [string, Json] => [`additional:${choice.kind}`, with_(choice.value)]);
       // The key `__proto__` is left out of the judged properties, so a value that the schema rejects is accepted under it.
       const refused = inner.find((choice) => !choice.valid);

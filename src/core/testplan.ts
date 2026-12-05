@@ -2,7 +2,7 @@ import { decOf, decQuotient, MAX_SAFE, nextDouble } from "./decimal.js";
 import { type ItemNode, itemNode } from "./matrix.js";
 import { type Item, type Json, type NumericSchema, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
 import { ANY_VALUES, baseValue, duplicated, nonMember, undeclaredName } from "./values.js";
-import { enter, fits, NO_WAY, type Way } from "./depth.js";
+import { enter, fits, holds, NO_WAY, type Way } from "./depth.js";
 
 /**
  * A language-neutral description of a random value generator. Each target
@@ -140,6 +140,7 @@ function validNumeric(schema: NumericSchema): Gen {
 
 /** `way` holds the definitions above `schema`. A part that would hold one of them a third time is left out. */
 export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
+  if (schema.nullable && !holds(schema, way)) return { g: "const", value: null };
   const here = enter(way, schema);
   switch (schema.type) {
     case "any":
@@ -270,7 +271,7 @@ function ownViolations(schema: Schema, way: Way = NO_WAY): Array<{ keyword: stri
       const with_ = (gen: Gen): Gen => ({ g: "object", fields: [...declared, { name, gen, required: true }] });
       if (judged === false) {
         add("additionalProperties", with_({ g: "const", value: "x" }));
-      } else if (fits(judged, here)) {
+      } else if (holds(judged, here)) {
         for (const inner of ownViolations(judged, here)) out.push({ keyword: inner.keyword, gen: with_(inner.gen), at: `${propertySuffix(name)}${inner.at ?? ""}` });
       }
       break;

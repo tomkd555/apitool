@@ -3,7 +3,7 @@ import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, ruleHolds, ruleSatisfied, type State, stateToInput } from "./judge.js";
 import { type Item, type Json, propertySuffix, responsesOf, type Rule, type Schema, type Spec } from "./schema.js";
 import { baseValue, choices, hasValidBase, levelValue, validValues, withHead } from "./values.js";
-import { enter, fits, LEVEL_LIMIT, NO_WAY, refersToItself, type Way } from "./depth.js";
+import { enter, fits, holds, LEVEL_LIMIT, NO_WAY, refersToItself, type Way } from "./depth.js";
 
 export interface Row {
   /** The row number: 1 for P1. */
@@ -32,6 +32,7 @@ export interface ItemNode {
 
 /** `way` holds the definitions above `schema`. A part that would hold one of them a third time has no node. */
 function childNodes(schema: Schema, name: string, path: PathSegment[], way: Way = NO_WAY): ItemNode[] {
+  if (!holds(schema, way)) return [];
   const here = enter(way, schema);
   if (schema.type === "object") {
     return schema.properties
@@ -495,6 +496,7 @@ function withoutNumber(schema: Schema): boolean {
 
 /** A value `schema` accepts: its base value where that is valid, else built from the first accepted choice of each part. */
 export function validBase(schema: Schema, way: Way = NO_WAY): Json | undefined {
+  if (schema.nullable && !holds(schema, way, 1)) return null;
   const here = enter(way, schema);
   if (schema.type === "object") {
     const value: { [key: string]: Json } = {};
