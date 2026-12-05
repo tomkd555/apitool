@@ -8,6 +8,7 @@ import {
   hasStyles,
   headerTypeOf,
   isBinary,
+  isInt64,
   type Item,
   JSON_TYPE,
   type Location,
@@ -25,7 +26,7 @@ import {
 } from "../core/schema.js";
 import { shapedDefinitions } from "../core/depth.js";
 import { CodeWriter, type Features, featuresOf, type GeneratedFile, stylesOf } from "./code.js";
-import { header, key, member, quote } from "./typescript.js";
+import { hasInt64, header, key, member, PARSE_JSON, quote } from "./typescript.js";
 
 const ASCII_LOWER = "const asciiLower = (text: string): string => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());";
 
@@ -65,6 +66,17 @@ const COOKIES = [
   "  );",
   "}",
 ];
+
+const TO_TEXT = [
+  "/** The JSON text of `value`, with a bigint written with every digit. */",
+  "function toText(value: unknown): string {",
+  "  const raw = (JSON as unknown as { rawJSON: (text: string) => unknown }).rawJSON;",
+  '  return JSON.stringify(value, (_key, inner: unknown) => (typeof inner === "bigint" ? raw(String(inner)) : inner));',
+  "}",
+];
+
+/** `lines` with the reader of JSON text that keeps every digit of an integer in place of `JSON.parse`. */
+const parsing = (lines: string[], wide: boolean): string[] => (wide ? lines.map((line) => line.replaceAll("JSON.parse(", "parseJson(")) : lines);
 
 const READ = [
   "/** The text read as JSON; text that fails to parse as JSON stays text. */",
@@ -498,7 +510,7 @@ const HEADER_TYPES = { string: "string", integer: "number", number: "number", bo
 
 /** The type of the header values of a reply, such as `{ "X-Count": number; "X-Trace"?: string }`. */
 function headersType(headers: ResponseHeader[]): string {
-  const fields = headers.map((header) => `${key(header.name)}${header.required ? "" : "?"}: ${HEADER_TYPES[header.schema.type]}`);
+  const fields = headers.map((header) => `${key(header.name)}${header.required ? "" : "?"}: ${isInt64(header.schema) ? "bigint" : HEADER_TYPES[header.schema.type]}`);
   return `{ ${fields.join("; ")} }`;
 }
 
@@ -579,7 +591,10 @@ function replyTypes(w: CodeWriter, spec: Spec, features: Features): void {
 }
 
 /** The function that writes the response of a plan from a reply. */
-function sendFunction(w: CodeWriter, lambda: boolean, features: Features, forms: Form[]): void {
+function sendFunction(w: CodeWriter, lambda: boolean, features: Features, forms: Form[], wide: boolean): void {
+  // A bigint has no JSON text for `JSON.stringify`, and the platform of Azure Functions writes `jsonBody` with it.
+  const written = wide && forms.includes("json");
+  const stringify = written ? "toText" : "JSON.stringify";
   w.line("/** The response of `plan` with the body and the header values of `answer`. */");
   w.line(`function send(plan: Plan, answer: Answer): ${lambda ? "APIGatewayProxyResult" : "HttpResponseInit"} {`);
   if (features.given) {
@@ -597,7 +612,7 @@ function sendFunction(w: CodeWriter, lambda: boolean, features: Features, forms:
     w.line('  const headers: { [name: string]: string } = { "content-type": plan.type };');
   }
   if (features.headers) {
-    const text = features.nonText ? 'typeof value === "string" ? value : JSON.stringify(value)' : "String(value)";
+    const text = features.nonText && !wide ? 'typeof value === "string" ? value : JSON.stringify(value)' : "String(value)";
     const lines = ["const values = answer.headers ?? {};", `for (const ${features.mixed ? "[name, required]" : "name"} of plan.headers) {`, "  const value = values[name];"];
     if (features.mixed) {
       lines.push("  if (value != null) {", `    headers[name] = ${text};`, "  } else if (required) {", "    throw new Error(`The reply lacks the header ${name}.`);", "  }");
@@ -615,8 +630,10 @@ function sendFunction(w: CodeWriter, lambda: boolean, features: Features, forms:
   if (forms.some((form) => form !== "json")) {
     const sent = lambda ? `statusCode: ${status}` : `status${features.given ? "" : ": plan.status"}`;
     const json = lambda
-      ? `{ ${sent}, headers, body: ${forms.includes("json") ? (features.bodiless ? 'plan.type === undefined ? "" : JSON.stringify(answer.body)' : "JSON.stringify(answer.body)") : '""'} }`
-      : `{ ${sent}, headers, jsonBody: answer.body }`;
+      ? `{ ${sent}, headers, body: ${forms.includes("json") ? (features.bodiless ? `plan.type === undefined ? "" : ${stringify}(answer.body)` : `${stringify}(answer.body)`) : '""'} }`
+      : written
+        ? `{ ${sent}, headers, body: toText(answer.body) }`
+        : `{ ${sent}, headers, jsonBody: answer.body }`;
     const choices: Array<[Form, string]> = [];
     if (forms.includes("binary")) {
       choices.push(["binary", lambda ? `{ ${sent}, headers, body: Buffer.from(answer.body as Uint8Array).toString("base64"), isBase64Encoded: true }` : `{ ${sent}, headers, body: answer.body as Uint8Array }`]);
@@ -631,11 +648,11 @@ function sendFunction(w: CodeWriter, lambda: boolean, features: Features, forms:
     }
     w.line(`  return ${last[1]};`);
   } else if (lambda) {
-    const body = features.bodiless ? 'plan.type === undefined ? "" : JSON.stringify(answer.body)' : "JSON.stringify(answer.body)";
+    const body = features.bodiless ? `plan.type === undefined ? "" : ${stringify}(answer.body)` : `${stringify}(answer.body)`;
     w.line(`  return { statusCode: ${status}, headers, body: ${body} };`);
   } else {
     // A reply without a body has no `body`, and the platform writes no body for an undefined `jsonBody`.
-    w.line(`  return { status${features.given ? "" : ": plan.status"}, headers, jsonBody: answer.body };`);
+    w.line(`  return { status${features.given ? "" : ": plan.status"}, headers, ${written ? "body: toText(answer.body)" : "jsonBody: answer.body"} };`);
   }
   w.line("}");
   w.line();
@@ -700,6 +717,7 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   // The pairs of the query serve the styles form and deepObject; the style csv reads the one text of its item.
   const { items: styled, paired, deep, form, read: readsText } = stylesOf(spec);
   const reads = filled.length > 0 || readsText || (multipart && itemsOf(spec, "body").some((item) => partKind(item) === "json"));
+  const wide = hasInt64(spec);
   const requestType = lambda ? "LambdaEvent" : "HttpRequest";
   const contextType = lambda ? "Context" : "InvocationContext";
 
@@ -751,7 +769,9 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   } else if (filled.includes("path")) {
     w.block(LOOKUP_PARAMS).line();
   }
-  if (reads) w.block(READ).line();
+  // The reader of JSON text serves the function `read` and the function `parseBody` that parses JSON text.
+  if (wide && (reads || (hasBody && !multipart && !binaryBody && !form))) w.block(PARSE_JSON).line();
+  if (reads) w.block(parsing(READ, wide)).line();
   if (filled.length > 0) w.block(COLLECT).line();
   if (filled.includes("cookie")) w.block(COOKIES).line();
   if (paired || form) w.line(PAIR_TYPE).line();
@@ -783,13 +803,14 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
     w.block(lambda ? PARSE_FORM : PARSE_FORM_BYTES).line();
     if (lambda) w.block(DECODE).line();
   } else if (hasBody) {
-    w.block(lambda ? PARSE_BODY : PARSE_BODY_BYTES).line();
+    w.block(parsing(lambda ? PARSE_BODY : PARSE_BODY_BYTES, wide)).line();
     if (lambda) w.block(DECODE).line();
   }
 
   const forms = bodyForms(spec);
+  if (wide && forms.includes("json")) w.block(TO_TEXT).line();
   if (replies) {
-    sendFunction(w, lambda, features, forms);
+    sendFunction(w, lambda, features, forms, wide);
   } else {
     const status = lambda ? "statusCode" : "status";
     const result = lambda ? "APIGatewayProxyResult" : "HttpResponseInit";
@@ -798,8 +819,8 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
       const type = typed ? `, type = ${quote(JSON_TYPE)}` : "";
       w.line(`function reply(${status}: number, value: unknown${type}): ${result} {`);
       const contentType = typed ? "type" : '"application/json"';
-      const value = lambda ? "body: JSON.stringify(value)" : "jsonBody: value";
-      w.line(lambda || typed ? `  return { ${status}, headers: { "content-type": ${contentType} }, ${value} };` : `  return { ${status}, ${value} };`);
+      const value = lambda ? `body: ${wide ? "toText" : "JSON.stringify"}(value)` : wide ? "body: toText(value)" : "jsonBody: value";
+      w.line(lambda || typed || wide ? `  return { ${status}, headers: { "content-type": ${contentType} }, ${value} };` : `  return { ${status}, ${value} };`);
       w.line("}");
       w.line();
     }
@@ -988,7 +1009,9 @@ function testPrelude(w: CodeWriter, spec: Spec, platform: Platform): void {
   w.line("  args: unknown[];");
   w.line("}");
   w.line();
-  w.line(`const file = JSON.parse(readFileSync(new URL(${quote(`./${spec.endpoint}.requests.json`)}, import.meta.url), "utf8")) as {`);
+  const wide = hasInt64(spec);
+  if (wide) w.block(PARSE_JSON).line();
+  w.line(`const file = ${wide ? "parseJson" : "JSON.parse"}(readFileSync(new URL(${quote(`./${spec.endpoint}.requests.json`)}, import.meta.url), "utf8")) as {`);
   w.line("  responses: { [target: string]: unknown };");
   if (replies) w.line("  headers?: { [target: string]: { [name: string]: unknown } };");
   w.line("  cases: RequestCase[];");
@@ -1028,7 +1051,7 @@ function testPrelude(w: CodeWriter, spec: Spec, platform: Platform): void {
     w.line();
     w.line("/** The headers that the handler writes for the response `target`: the content type of its body, and each sample header value as text. */");
     w.line("function headersOf(target: string): { [name: string]: string } {");
-    w.line('  const values = Object.entries(sampleHeaders[target] ?? {}).map(([name, value]) => [name, typeof value === "string" ? value : JSON.stringify(value)]);');
+    w.line(`  const values = Object.entries(sampleHeaders[target] ?? {}).map(([name, value]) => [name, ${wide ? "String(value)" : 'typeof value === "string" ? value : JSON.stringify(value)'}]);`);
     w.line('  return { ...(target in contentTypes ? { "content-type": contentTypes[target] } : {}), ...Object.fromEntries(values) };');
     w.line("}");
     w.line();
@@ -1167,6 +1190,7 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   const bytes = hasBytesBody(spec);
   const binaryBody = spec.requestContentType === BINARY_TYPE;
   const base64 = bytes ? "isBase64(testCase)" : "testCase.base64 === true";
+  const parse = hasInt64(spec) ? "parseJson" : "JSON.parse";
 
   w.line(header(spec));
   w.line('import { readFileSync } from "node:fs";');
@@ -1194,7 +1218,7 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
     w.line('  if (forms[target] === "text") {');
     w.line("    return response.body;");
     w.line("  }");
-    w.line(hasReplies(spec) ? '  return response.body === "" ? undefined : JSON.parse(response.body);' : "  return JSON.parse(response.body);");
+    w.line(hasReplies(spec) ? `  return response.body === "" ? undefined : ${parse}(response.body);` : `  return ${parse}(response.body);`);
     w.line("}");
     w.line();
   }
@@ -1274,9 +1298,9 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
     w.line(`      expect(carried(${sent}, response)).toEqual(sampleOf(${sent}));`);
     if (bodyForms(spec).includes("binary")) w.line(`      expect(response.isBase64Encoded).toBe(forms[${sent}] === "binary" ? true : undefined);`);
   } else if (hasReplies(spec)) {
-    w.line('      expect(response.body === "" ? undefined : JSON.parse(response.body)).toEqual(file.responses[sent]);');
+    w.line(`      expect(response.body === "" ? undefined : ${parse}(response.body)).toEqual(file.responses[sent]);`);
   } else {
-    w.line("      expect(JSON.parse(response.body)).toEqual(file.responses[testCase.response]);");
+    w.line(`      expect(${parse}(response.body)).toEqual(file.responses[testCase.response]);`);
   }
   w.line("      expectCall(calls, testCase, event, context);");
   w.line("    });");
@@ -1356,6 +1380,8 @@ function azureTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   const media = hasMedia(spec);
   const bytes = hasBytesBody(spec);
   const route = spec.path.replace(/^\//, "");
+  // The handler writes a JSON body as text then, as `jsonBody` has no text for a bigint.
+  const written = hasInt64(spec) && bodyForms(spec).includes("json");
 
   w.line(header(spec));
   w.line('import { readFileSync } from "node:fs";');
@@ -1365,7 +1391,13 @@ function azureTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   w.line(`import { inputSchema } from ${quote(`./${spec.endpoint}.validator.js`)};`);
   w.line();
   testPrelude(w, spec, "azure-functions");
-  if (media) {
+  if (written) {
+    w.line("/** The body of `response` as the callback of the response `target` returned it: text and bytes as written, else the JSON value. */");
+    w.line("function carried(target: string, response: HttpResponseInit): unknown {");
+    w.line(`  return typeof response.body === "string"${media ? " && forms[target] === undefined" : ""} ? parseJson(response.body) : response.body;`);
+    w.line("}");
+    w.line();
+  } else if (media) {
     w.line("/** The body field that the handler writes for the response `target`. */");
     w.line("function bodyField(target: string): { [field: string]: unknown } {");
     w.line('  return { [forms[target] === undefined ? "jsonBody" : "body"]: sampleOf(target) };');
@@ -1401,7 +1433,15 @@ function azureTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   w.line();
   w.line("    const response = (await handler(responses)(request, context)) as HttpResponseInit;");
   w.line();
-  if (hasReplies(spec)) {
+  if (written) {
+    const [sent, headers] = hasReplies(spec)
+      ? ["sent", "headersOf(sent)"]
+      : ["testCase.response", featuresOf(spec).typed ? "{ \"content-type\": contentTypes[testCase.response] }" : '{ "content-type": "application/json" }'];
+    if (hasReplies(spec)) w.line("    const sent = testCase.select ?? testCase.response;");
+    w.line(`    expect({ ...response, body: undefined }).toStrictEqual({ status: testCase.status, headers: ${headers}, body: undefined });`);
+    w.line(`    expect(carried(${sent}, response)).toEqual(${media ? `sampleOf(${sent})` : `file.responses[${sent}]`});`);
+    w.line(`    expect(new HttpResponse(response).headers.get("content-type")).toBe(${hasReplies(spec) ? "contentTypes[sent] ?? null" : featuresOf(spec).typed ? "contentTypes[testCase.response]" : '"application/json"'});`);
+  } else if (hasReplies(spec)) {
     w.line("    const sent = testCase.select ?? testCase.response;");
     w.line(`    expect(response).toStrictEqual({ status: testCase.status, headers: headersOf(sent), ${media ? "...bodyField(sent)" : "jsonBody: file.responses[sent]"} });`);
     w.line('    expect(new HttpResponse(response).headers.get("content-type")).toBe(contentTypes[sent] ?? null);');

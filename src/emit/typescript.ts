@@ -1,13 +1,25 @@
 import { decOf } from "../core/decimal.js";
 import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { bodyForm, definitionSchema, type ObjectSchema, type ResponseDef, responsesOf, rootItem, type Rule, type Schema, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
+import { bodyForm, definitionSchema, isInt64, type Num, type ObjectSchema, type ResponseDef, responsesOf, rootItem, type Rule, type Schema, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
 import { outputRows, whenValue } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 import { handlerFiles, handlerTestFiles } from "./typescript-handler.js";
 
-export const quote = (value: unknown): string => JSON.stringify(value);
+/** The literal of a JSON value in TypeScript; a bigint takes the suffix `n`. */
+export function quote(value: unknown): string {
+  if (typeof value === "bigint") return `${value}n`;
+  if (Array.isArray(value)) return `[${value.map((element) => quote(element)).join(",")}]`;
+  if (typeof value === "object" && value !== null) return `{${Object.entries(value).map(([name, inner]) => `${JSON.stringify(name)}:${quote(inner)}`).join(",")}}`;
+  return JSON.stringify(value);
+}
+
+/** The bigint literal of the integer `value`. */
+const big = (value: Num): string => `${value}n`;
+
+/** The literal of the integer `value` of `schema`: a bigint where the schema is an integer of the format int64. */
+const integerText = (schema: Schema, value: Num): string => (isInt64(schema) ? big(value) : String(value));
 
 const list = (values: readonly unknown[]): string => `[${values.map(quote).join(", ")}]`;
 
@@ -30,6 +42,12 @@ const hasDecimalMultiple = (part: Schema): boolean => part.type === "number" && 
 
 /** Whether a number schema has a `multipleOf` other than a power of ten. */
 const hasMantissa = (part: Schema): boolean => part.type === "number" && part.multipleOf !== undefined && decOf(part.multipleOf).m !== 1n;
+
+/** Whether a schema of `spec` is an integer of the format int64, in the items, the bodies, the headers of the responses and the definitions. */
+export function hasInt64(spec: Spec): boolean {
+  const headers = responsesOf(spec).flatMap(({ def }) => (def.headers ?? []).map((header) => header.schema));
+  return [...allSchemas(spec), ...headers].flatMap(schemasOf).some(isInt64);
+}
 
 function allSchemas(spec: Spec): Schema[] {
   return [...spec.items.map((item) => item.schema), ...responsesOf(spec).flatMap(({ def }) => (def.schema && bodyForm(def) !== "binary" ? [def.schema] : [])), ...(spec.definitions ?? []).map(definitionSchema)];
@@ -112,6 +130,7 @@ function ownType(schema: Schema, place: Place): string {
         return schema.enum === undefined ? "string" : schema.enum.map(quote).join(" | ");
       case "integer":
       case "number":
+        if (isInt64(schema)) return schema.const === undefined ? "bigint" : big(schema.const);
         return schema.const === undefined ? "number" : String(schema.const);
       case "boolean":
         return schema.const === undefined ? "boolean" : String(schema.const);
@@ -200,15 +219,17 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
     }
     case "integer":
     case "number": {
-      if (schema.const !== undefined) return [`z.literal(${schema.const})`];
-      const lines: string[] = [schema.type === "integer" ? "z.int()" : "z.number()"];
-      if (schema.minimum !== undefined) lines.push(chain(`.min(${schema.minimum})`));
-      if (schema.exclusiveMinimum !== undefined) lines.push(chain(`.gt(${schema.exclusiveMinimum})`));
-      if (schema.maximum !== undefined) lines.push(chain(`.max(${schema.maximum})`));
-      if (schema.exclusiveMaximum !== undefined) lines.push(chain(`.lt(${schema.exclusiveMaximum})`));
+      const wide = isInt64(schema);
+      const num = (value: Num): string => integerText(schema, value);
+      if (schema.const !== undefined) return [wide ? `z.preprocess(widen, z.literal(${num(schema.const)}))` : `z.literal(${schema.const})`];
+      const lines: string[] = [wide ? "z.int64()" : schema.type === "integer" ? "z.int()" : "z.number()"];
+      if (schema.minimum !== undefined) lines.push(chain(`.min(${num(schema.minimum)})`));
+      if (schema.exclusiveMinimum !== undefined) lines.push(chain(`.gt(${num(schema.exclusiveMinimum)})`));
+      if (schema.maximum !== undefined) lines.push(chain(`.max(${num(schema.maximum)})`));
+      if (schema.exclusiveMaximum !== undefined) lines.push(chain(`.lt(${num(schema.exclusiveMaximum)})`));
       if (schema.multipleOf !== undefined) {
         if (schema.type === "integer") {
-          lines.push(chain(`.multipleOf(${schema.multipleOf})`));
+          lines.push(chain(`.multipleOf(${num(schema.multipleOf)})`));
         } else {
           const unit = decOf(schema.multipleOf);
           // A multiple of a power of ten is decided by its decimal places alone.
@@ -216,8 +237,11 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
           lines.push(chain(`.refine((value) => ${check})`));
         }
       }
-      if (schema.enum !== undefined) lines.push(chain(`.refine((value) => ${list(schema.enum)}.includes(value))`));
-      return lines;
+      if (schema.enum !== undefined) lines.push(chain(`.refine((value) => [${schema.enum.map(num).join(", ")}].includes(value))`));
+      if (!wide) return lines;
+      // A number that is an integer takes the place of its bigint, so that the schema judges both.
+      if (lines.length === 1) return [`z.preprocess(widen, ${lines[0] as string})`];
+      return ["z.preprocess(", `${indent}  widen,`, `${indent}  ${lines[0] as string}`, ...lines.slice(1).map((line) => `  ${line}`), `${indent})`];
     }
     case "boolean":
       return [schema.const === undefined ? "z.boolean()" : `z.literal(${schema.const})`];
@@ -280,9 +304,21 @@ function accessor(spec: Spec, name: string): string {
   return `input.${item?.location}${member(name)}`;
 }
 
+/** Whether the item `name` is an integer of the format int64. */
+const isWideItem = (spec: Spec, name: string): boolean => {
+  const schema = spec.items.find((candidate) => candidate.name === name)?.schema;
+  return schema !== undefined && isInt64(schema);
+};
+
+/** The literal of `value`, which a rule compares with the item `name`: a bigint where the item is an integer of the format int64. */
+const scalar = (spec: Spec, name: string, value: unknown): string => (isWideItem(spec, name) ? big(value as Num) : quote(value));
+
+/** The operator that compares the item `name` with a literal of `scalar` in a test: a generator draws a number or a bigint for an integer of the format int64, and the two are equal by `==`. */
+const compare = (spec: Spec, name: string): string => (isWideItem(spec, name) ? "==" : "===");
+
 /** A boolean expression that is true for an input that meets `rule`. */
 function ruleExpression(spec: Spec, rule: Rule): string {
-  const when = rule.when.map(({ item, value, present }) => (present === undefined ? `${accessor(spec, item)} === ${quote(value)}` : `${accessor(spec, item)} ${present ? "!==" : "==="} undefined`));
+  const when = rule.when.map(({ item, value, present }) => (present === undefined ? `${accessor(spec, item)} === ${scalar(spec, item, value)}` : `${accessor(spec, item)} ${present ? "!==" : "==="} undefined`));
   const then = [
     ...rule.require.map((name) => `${accessor(spec, name)} !== undefined`),
     ...rule.forbid.map((name) => `${accessor(spec, name)} === undefined`),
@@ -342,6 +378,24 @@ const STRING_HELPER = [
 ];
 
 const hasPlainString = (part: Schema): boolean => part.type === "string" && part.enum === undefined;
+
+const WIDEN_HELPER = [
+  "/** The bigint of `value` where it is a number that is an integer; any other value stays. */",
+  "function widen(value: unknown): unknown {",
+  '  return typeof value === "number" && Number.isInteger(value) ? BigInt(value) : value;',
+  "}",
+];
+
+/** The reader of JSON text for the code of a spec with an integer of the format int64; it keeps every digit of an integer that a double cannot hold. */
+export const PARSE_JSON = [
+  "/** The JSON value of `text`. An integer whose double shows other digits is a bigint. */",
+  "function parseJson(text: string): unknown {",
+  "  // The third argument of a reviver holds the source text of a primitive value.",
+  "  const revive = (_key: string, value: unknown, context: { source: string }): unknown =>",
+  '    typeof value === "number" && /^-?[0-9]+$/.test(context.source) && String(value) !== String(BigInt(context.source)) ? BigInt(context.source) : value;',
+  "  return JSON.parse(text, revive as (key: string, value: unknown) => unknown);",
+  "}",
+];
 
 const LEVELS_HELPER = [
   "/** The arrays and objects among `values`. */",
@@ -410,6 +464,7 @@ function validatorFile(spec: Spec): GeneratedFile {
   helper(FORMAT_HELPERS.uuid as string[], hasFormat("uuid"));
   helper(PLACES_HELPER, hasDecimalMultiple);
   helper(MULTIPLE_HELPER, hasMantissa);
+  helper(WIDEN_HELPER, isInt64);
   helper(NAMES_HELPER, (part) => part.type === "object" && part.patternProperties !== undefined);
   if (spec.items.some((item) => refersToItself(item.schema))) w.block(LEVELS_HELPER).line();
 
@@ -524,11 +579,17 @@ function options(entries: Array<[string, unknown]>): string {
 function arbitrary(gen: Gen, indent: string): string {
   switch (gen.g) {
     case "int": {
-      const k = `fc.integer({ min: ${gen.min}, max: ${gen.max} })`;
+      // A range whose values a double cannot hold exactly draws bigints.
+      const low = BigInt(gen.min);
+      const high = BigInt(gen.max);
+      const peak = (-low > high ? -low : high) * BigInt(gen.times) + BigInt(gen.plus?.[1] ?? 0);
+      const wide = peak > BigInt(Number.MAX_SAFE_INTEGER);
+      const [draw, suffix] = wide ? ["bigInt", "n"] : ["integer", ""];
+      const k = `fc.${draw}({ min: ${gen.min}${suffix}, max: ${gen.max}${suffix} })`;
       if (gen.plus) {
-        return `fc.tuple(${k}, fc.integer({ min: ${gen.plus[0]}, max: ${gen.plus[1]} })).map(([k, r]) => k * ${gen.times} + r)`;
+        return `fc.tuple(${k}, fc.${draw}({ min: ${gen.plus[0]}${suffix}, max: ${gen.plus[1]}${suffix} })).map(([k, r]) => k * ${gen.times}${suffix} + r)`;
       }
-      return gen.times === 1 ? k : `${k}.map((k) => k * ${gen.times})`;
+      return gen.times === 1 ? k : `${k}.map((k) => k * ${gen.times}${suffix})`;
     }
     case "double":
       return `fc.double(${options([
@@ -654,7 +715,9 @@ function testFile(spec: Spec): GeneratedFile {
   // The value of the item `$root` is no object, so the location that holds it takes any value.
   w.line(root === undefined ? "type Input = Record<string, Record<string, unknown>>;" : "type Input = Record<string, any>;");
   w.line();
-  w.line(`const patterns = JSON.parse(readFileSync(new URL(${quote(`./${spec.endpoint}.patterns.json`)}, import.meta.url), "utf8")) as Pattern[];`);
+  const wide = hasInt64(spec);
+  if (wide) w.block(PARSE_JSON).line();
+  w.line(`const patterns = ${wide ? "parseJson" : "JSON.parse"}(readFileSync(new URL(${quote(`./${spec.endpoint}.patterns.json`)}, import.meta.url), "utf8")) as Pattern[];`);
   w.line("const settings = { seed: 0, numRuns: 100 };");
   w.line();
 
@@ -699,7 +762,7 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("  return (");
     spec.rules.forEach((rule, index) => {
       const at = (name: string): string => `input.${locationOf(name)}?.[${quote(name)}]`;
-      const when = rule.when.map(({ item, value, present }) => (present === undefined ? `${at(item)} === ${quote(value)}` : `${at(item)} ${present ? "!==" : "==="} undefined`));
+      const when = rule.when.map(({ item, value, present }) => (present === undefined ? `${at(item)} ${compare(spec, item)} ${scalar(spec, item, value)}` : `${at(item)} ${present ? "!==" : "==="} undefined`));
       const then = [...rule.require.map((name) => `${at(name)} !== undefined`), ...rule.forbid.map((name) => `${at(name)} === undefined`)];
       w.line(`    (!(${when.join(" && ")}) || (${then.join(" && ")}))${index === spec.rules.length - 1 ? "" : " &&"}`);
     });
