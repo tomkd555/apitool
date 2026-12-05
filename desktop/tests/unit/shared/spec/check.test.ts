@@ -228,3 +228,27 @@ describe('check of security', () => {
     expect(check(draft)).toEqual([])
   })
 })
+
+describe('check of query styles and of the form of the request body', () => {
+  const styled = (style: 'form' | 'csv' | 'deepObject', type: 'array' | 'integer') =>
+    validDraft({ input: [{ location: 'query', items: [item('abc', { required: false, style, schema: schema({ type, ...(type === 'array' ? { items: schema({ type: 'string' }) } : {}) }) })] }] })
+
+  it.each([
+    { name: 'the_style_form_on_an_integer', draft: styled('form', 'integer'), expected: ['input.query.abc.style'] },
+    { name: 'the_form_type_without_a_body', draft: validDraft({ requestContentType: 'application/x-www-form-urlencoded' }), expected: ['requestContentType'] }
+  ])('returns the error apitool reports for $name', ({ draft, expected }) => {
+    expect(check(draft).map((error) => error.location)).toEqual(expected)
+  })
+
+  it.each([
+    { name: 'the_style_form_on_an_array', draft: styled('form', 'array') },
+    { name: 'the_style_deepObject_on_an_array', draft: styled('deepObject', 'array') },
+    { name: 'the_form_type_with_a_body', draft: validDraft({ method: 'POST', requestContentType: 'application/x-www-form-urlencoded', input: [{ location: 'body', items: [item('abc')] }] }) },
+    {
+      name: 'a_property_name_with_separators',
+      draft: validDraft({ method: 'POST', input: [{ location: 'body', items: [item('abc', { schema: schema({ type: 'object', properties: [{ name: 'a.b:c', schema: schema({ type: 'string' }) }] }) })] }] })
+    }
+  ])('returns no error for a valid draft: $name', ({ draft }) => {
+    expect(check(draft)).toEqual([])
+  })
+})

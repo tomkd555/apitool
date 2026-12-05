@@ -1,8 +1,8 @@
 import { LANGS } from '../../../../shared/api'
-import { METHODS, PLATFORMS, type SpecDraft } from '../../../../shared/spec/draft'
+import { METHODS, PLATFORMS, REQUEST_TYPES, type SpecDraft } from '../../../../shared/spec/draft'
 import { useStrings } from '@/i18n'
 import { LANG_LABELS } from '@/lib/lang-labels'
-import { withEndpointDeprecated, withTags, withText } from './edits'
+import { withEndpointDeprecated, withRequestType, withTags, withText } from './edits'
 import { CheckField, Section, SelectField, TextAreaField, TextField, type Change } from './fields'
 import { SecurityFields, TextListField } from './SecurityFields'
 
@@ -14,6 +14,7 @@ const COMBINATION_OPTIONS = [
 ]
 const LANGUAGE_OPTIONS = LANGS.map((lang) => ({ value: lang, label: LANG_LABELS[lang] }))
 const PLATFORM_OPTIONS = PLATFORMS.map((platform) => ({ value: platform, label: PLATFORM_LABELS[platform] }))
+const REQUEST_TYPE_OPTIONS = REQUEST_TYPES.map((type) => ({ value: type, label: type }))
 
 /** The draft with `language` set, or without the key when the select is back at "not selected". */
 function withLanguage(draft: SpecDraft, language: SpecDraft['language'] | ''): SpecDraft {
@@ -95,6 +96,14 @@ export function BasicFields({ draft, onChange }: { draft: SpecDraft; onChange: C
       />
       <TextListField name="tags" members={draft.tags ?? []} location="tags" onChange={(tags, key) => onChange(withTags(draft, tags), key)} />
       <CheckField label="deprecated" checked={draft.deprecated === true} location="deprecated" onChange={(deprecated) => onChange(withEndpointDeprecated(draft, deprecated))} />
+      <SelectField
+        label="requestContentType"
+        value={draft.requestContentType ?? ''}
+        options={REQUEST_TYPE_OPTIONS}
+        location="requestContentType"
+        onChange={(type) => onChange(withRequestType(draft, type as SpecDraft['requestContentType'] | ''))}
+        className="max-w-md"
+      />
       <SecurityFields draft={draft} onChange={onChange} />
     </Section>
   )

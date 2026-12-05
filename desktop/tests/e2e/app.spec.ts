@@ -576,3 +576,24 @@ test.describe('basic', () => {
     await expect(yamlPane()).toContainText('description: ううう')
   })
 })
+
+test.describe('request forms', () => {
+  test('writes the style chosen in the detail of a query item of the type array', async () => {
+    await category('インプット').click()
+    const query = page.getByRole('region', { name: 'クエリパラメーター' })
+    await query.getByRole('button', { name: '項目を追加' }).click()
+    await query.getByRole('textbox', { name: '物理名' }).fill('ids')
+    await chooseType(query, 'array')
+    await query.getByRole('combobox', { name: 'style', exact: true }).click()
+    await page.getByRole('option', { name: 'form', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('style: form')
+  })
+
+  test('writes the form of the request body chosen in the basic category', async () => {
+    await page.getByRole('combobox', { name: 'requestContentType', exact: true }).click()
+    await page.getByRole('option', { name: 'application/x-www-form-urlencoded', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('requestContentType: application/x-www-form-urlencoded')
+  })
+})

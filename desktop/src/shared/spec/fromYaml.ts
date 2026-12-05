@@ -9,7 +9,9 @@ import {
   LOCATIONS,
   METHODS,
   PLATFORMS,
+  REQUEST_TYPES,
   SCHEME_TYPES,
+  STYLES,
   TYPES,
   type ExamplesDraft,
   type FlowDraft,
@@ -398,7 +400,7 @@ class Reader {
 
   private item(entry: Named, location: string): ItemDraft {
     const out: ItemDraft = { name: entry.name, required: null, schema: emptySchema(), examples: null }
-    const map = this.formatMap(entry.value, location, ['required', 'description', 'deprecated', 'schema', 'examples'])
+    const map = this.formatMap(entry.value, location, ['required', 'description', 'deprecated', 'style', 'schema', 'examples'])
     if (map.has('required')) {
       const scalar = this.res(map.get('required'))
       if (isScalar(scalar) && typeof scalar.value === 'boolean') out.required = scalar.value
@@ -408,6 +410,10 @@ class Reader {
     if (map.has('deprecated')) {
       const deprecated = this.flag(map.get('deprecated'), join(location, 'deprecated'))
       if (deprecated !== null) out.deprecated = deprecated
+    }
+    if (map.has('style')) {
+      const style = this.select(map.get('style'), join(location, 'style'), STYLES, false)
+      if (style !== '') out.style = style
     }
     if (map.has('schema')) out.schema = this.schema(map.get('schema'), join(location, 'schema'), false, 0)
     if (map.has('examples')) out.examples = this.examples(map.get('examples'), join(location, 'examples'))
@@ -510,6 +516,7 @@ class Reader {
       'tags',
       'deprecated',
       'security',
+      'requestContentType',
       'combination',
       'language',
       'platform',
@@ -535,6 +542,10 @@ class Reader {
       const schemes = this.list(root.get('security'), 'security')
       if (this.isEmpty(root.get('security'))) this.bad('security', root.get('security'))
       out.security = schemes.map((scheme, index) => this.scheme(scheme, join('security', index)))
+    }
+    if (root.has('requestContentType')) {
+      const type = this.select(root.get('requestContentType'), 'requestContentType', REQUEST_TYPES, false)
+      if (type !== '') out.requestContentType = type
     }
     if (root.has('combination')) {
       const scalar = this.res(root.get('combination'))

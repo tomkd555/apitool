@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useStrings } from '@/i18n'
 import { cn } from '@/lib/utils'
-import { emptySchema, FORMATS, type ExamplesDraft, type SchemaDraft } from '../../../../shared/spec/draft'
+import { emptySchema, FORMATS, STYLES, type ExamplesDraft, type SchemaDraft } from '../../../../shared/spec/draft'
 import {
   addProperty,
   changeKind,
@@ -46,6 +46,7 @@ type NumericKey =
 
 const KIND_OPTIONS = KINDS.map((kind) => ({ value: kind, label: kind }))
 const ADDITIONAL_OPTIONS = ['true', 'false', 'schema'].map((choice) => ({ value: choice, label: choice }))
+const STYLE_OPTIONS = STYLES.map((style) => ({ value: style, label: style }))
 type Mark = 'nullable' | 'deprecated' | 'readOnly' | 'writeOnly' | 'uniqueItems'
 
 /**
@@ -190,6 +191,8 @@ export interface ItemNotes {
   location: string
   setDescription: (text: string, key: string) => void
   setDeprecated: (deprecated: boolean) => void
+  /** Present for an item under `query`: its `style`, '' for no key. */
+  style?: { value: string; onChange: (style: string) => void }
 }
 
 /** What a row shows before its data type: an item and a property have a name and a required mark, an element and a response body neither. */
@@ -239,7 +242,7 @@ export function SchemaRow({
   const kind = kindOf(schema)
   const isText = schema.type === 'string'
   const isNumeric = kind === 'integer' || kind === 'decimal'
-  const notesFilled = itemNotes !== undefined && (itemNotes.description !== undefined || itemNotes.deprecated !== undefined)
+  const notesFilled = itemNotes !== undefined && (itemNotes.description !== undefined || itemNotes.deprecated !== undefined || (itemNotes.style?.value ?? '') !== '')
   const open = kind !== '' && (toggled ?? (notesFilled || detailFilled(schema)))
   const set = (patch: Partial<SchemaDraft>, key?: string) => onChange({ ...schema, ...patch }, key)
   const additional = schema.additionalProperties
@@ -461,6 +464,16 @@ export function SchemaRow({
               location={`${location}.format`}
               onChange={(format, key) => set({ format }, key)}
               className="w-56"
+            />
+          )}
+          {itemNotes?.style && (kind === 'array' || kind === 'object' || itemNotes.style.value !== '') && (
+            <SelectField
+              label="style"
+              value={itemNotes.style.value}
+              options={STYLE_OPTIONS}
+              location={`${itemNotes.location}.style`}
+              onChange={itemNotes.style.onChange}
+              className="w-48"
             />
           )}
           {itemNotes && (

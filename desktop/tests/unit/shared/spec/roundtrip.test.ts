@@ -533,3 +533,33 @@ describe('fromYaml of toYaml of a draft with the keys for the documents and secu
     expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
   })
 })
+
+describe('fromYaml of toYaml of a draft with query styles and a form body', () => {
+  it.each(['query.styles', 'form.body', 'property.names'])('gives the spec apitool reads from the file: %s', (name) => {
+    const text = fixture(name)
+
+    expect(parseSpec(toYaml(read(text)))).toEqual(parseSpec(text))
+  })
+
+  it.each([
+    { name: 'style_form', fields: { input: [{ location: 'query' as const, items: [item('abc', { style: 'form' as const, schema: schema({ type: 'array', items: schema({ type: 'integer' }) }) })] }] } },
+    { name: 'style_json', fields: { input: [{ location: 'query' as const, items: [item('abc', { style: 'json' as const })] }] } },
+    { name: 'form_type', fields: { requestContentType: 'application/x-www-form-urlencoded' as const } },
+    { name: 'json_type', fields: { requestContentType: 'application/json' as const } },
+    {
+      name: 'property_names_with_separators',
+      fields: {
+        input: [
+          {
+            location: 'body' as const,
+            items: [item('abc', { schema: schema({ type: 'object', properties: [{ name: 'a.b', schema: schema({ type: 'string' }) }, { name: 'c:d[e]', schema: schema({ type: 'string' }) }] }) })]
+          }
+        ]
+      }
+    }
+  ])('returns the same draft: $name', ({ fields }) => {
+    const draft = validDraft(fields)
+
+    expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
+  })
+})

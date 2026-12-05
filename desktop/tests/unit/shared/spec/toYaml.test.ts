@@ -694,3 +694,24 @@ describe('toYaml of the keys of the endpoint for the documents and of security',
     expect(toYaml(validDraft())).not.toMatch(/^(summary|description|tags|deprecated|security):/m)
   })
 })
+
+describe('toYaml of the style of an item and of the form of the request body', () => {
+  it.each([
+    {
+      name: 'the style of an item before its schema',
+      draft: validDraft({ input: [{ location: 'query', items: [item('abc', { required: false, style: 'csv', schema: schema({ type: 'array', items: schema({ type: 'string' }) }) })] }] }),
+      expected: lines('    abc:', '      required: false', '      style: csv', '      schema:', '        type: array')
+    },
+    {
+      name: 'the form of the request body between the path and the combination',
+      draft: validDraft({ requestContentType: 'application/x-www-form-urlencoded', combination: '3' }),
+      expected: lines('path: /abc', 'requestContentType: application/x-www-form-urlencoded', 'combination: 3')
+    }
+  ])('writes $name', ({ draft, expected }) => {
+    expect(toYaml(draft)).toContain(expected)
+  })
+
+  it('writes neither key for a draft without them', () => {
+    expect(toYaml(validDraft({ input: [{ location: 'query', items: [item('abc')] }] }))).not.toMatch(/style:|requestContentType:/)
+  })
+})

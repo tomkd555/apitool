@@ -29,7 +29,9 @@ import {
   withHeaders,
   withInput,
   withOthers,
+  withRequestType,
   withSecurity,
+  withStyle,
   withTags,
   withText
 } from '../../../../../src/renderer/src/features/spec/edits'
@@ -756,5 +758,25 @@ describe('toggleFlow', () => {
     { name: 'the flows as they are for an unchecked flow they lack', flows: [flow('implicit')], flowName: 'password' as const, checked: false, expected: [flow('implicit')] }
   ])('returns $name', ({ flows, flowName, checked, expected }) => {
     expect(toggleFlow(flows, flowName, checked)).toStrictEqual(expected)
+  })
+})
+
+describe('withStyle', () => {
+  it('returns the item with the style', () => {
+    expect(withStyle(item('abc'), 'csv')).toStrictEqual(item('abc', { style: 'csv' }))
+  })
+
+  it('returns the item without the key for the empty choice', () => {
+    expect(withStyle(item('abc', { style: 'csv' }), '')).toStrictEqual(item('abc'))
+  })
+})
+
+describe('withRequestType', () => {
+  it('returns the draft with the form of the request body', () => {
+    expect(withRequestType(validDraft(), 'application/x-www-form-urlencoded')).toStrictEqual(validDraft({ requestContentType: 'application/x-www-form-urlencoded' }))
+  })
+
+  it('returns the draft without the key for the empty choice', () => {
+    expect(withRequestType(validDraft({ requestContentType: 'application/json' }), '')).toStrictEqual(validDraft())
   })
 })

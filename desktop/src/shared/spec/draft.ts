@@ -90,6 +90,8 @@ export interface ItemDraft {
   description?: string
   /** Beside `schema`; absent where the file has no `deprecated` key. */
   deprecated?: boolean
+  /** Beside `schema`, for an item under `query`; absent where the file has no `style` key. */
+  style?: (typeof STYLES)[number]
 }
 
 export interface LocationDraft {
@@ -144,6 +146,8 @@ export interface RuleDraft {
   response: ResponseDraft | null
 }
 
+export const STYLES = ['json', 'form', 'csv', 'deepObject'] as const
+export const REQUEST_TYPES = ['application/json', 'application/x-www-form-urlencoded'] as const
 export const SCHEME_TYPES = ['apiKey', 'http', 'oauth2', 'openIdConnect'] as const
 export const API_KEY_PLACES = ['header', 'query', 'cookie'] as const
 export const HTTP_SCHEMES = ['basic', 'bearer'] as const
@@ -185,12 +189,13 @@ export interface SpecDraft {
   endpoint: string
   method: (typeof METHODS)[number] | ''
   path: string
-  /** Each of the next five is absent where the file has no such key. */
+  /** Each of the next six is absent where the file has no such key. */
   summary?: string
   description?: string
   tags?: string[]
   deprecated?: boolean
   security?: SecurityDraft[]
+  requestContentType?: (typeof REQUEST_TYPES)[number]
   /** '' stands for no `combination` key. */
   combination: '2' | '3' | ''
   /** Absent where the file has no `language` key. */

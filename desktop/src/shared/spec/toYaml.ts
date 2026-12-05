@@ -141,6 +141,7 @@ function itemNode(item: ItemDraft): MapNode {
   if (item.required !== null) map.push(['required', flag(item.required)])
   if (item.description !== undefined) map.push(['description', text(item.description)])
   if (item.deprecated !== undefined) map.push(['deprecated', flag(item.deprecated)])
+  if (item.style !== undefined) map.push(['style', item.style])
   map.push(['schema', schemaNode(item.schema, false)])
   if (item.examples !== null) map.push(['examples', examplesNode(item.examples)])
   return { map }
@@ -241,6 +242,7 @@ export function toYaml(draft: SpecDraft): string {
   if (draft.tags !== undefined) root.push(['tags', { seq: draft.tags.map(text) }])
   if (draft.deprecated !== undefined) root.push(['deprecated', flag(draft.deprecated)])
   if (draft.security !== undefined) root.push(['security', { seq: draft.security.map(schemeNode) }])
+  if (draft.requestContentType !== undefined) root.push(['requestContentType', draft.requestContentType])
   if (draft.combination !== '') root.push(['combination', draft.combination])
   if (draft.language !== undefined) root.push(['language', draft.language])
   if (draft.platform !== undefined) root.push(['platform', draft.platform])
