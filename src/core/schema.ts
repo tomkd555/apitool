@@ -100,9 +100,13 @@ export interface ObjectSchema extends Common {
   allOf?: ObjectSchema[];
 }
 
-/** A JSON value of any type, `null` included. It takes the keys for the documents alone. */
+/**
+ * A JSON value of any type, `null` included. It takes the keys for the documents, and `not` for a schema written
+ * as `not`: a value that meets that schema is rejected.
+ */
 export interface AnySchema extends Common {
   type: "any";
+  not?: Schema;
 }
 
 /**

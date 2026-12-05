@@ -66,7 +66,7 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
   if (value === null && schema.nullable) return null;
   switch (schema.type) {
     case "any":
-      return null;
+      return schema.not !== undefined && findViolation(schema.not, value) === null ? here("not") : null;
     case "string": {
       if (typeof value !== "string" || !isWellFormed(value)) return here("type");
       const length = codePointLength(value);

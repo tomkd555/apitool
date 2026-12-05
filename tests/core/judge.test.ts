@@ -341,3 +341,22 @@ describe("judgeInput with patternProperties", () => {
     expect(judge.judgeInput(small, input)).toEqual(expected);
   });
 });
+
+describe("judgeInput with not", () => {
+  const input = (query: object, body: object) => ({ query, body: { kind: "aaa", ...body } });
+
+  it.each([
+    { name: "not for a value that meets the schema under not", input: input({}, { other: "a" }), expected: ["not:other"] },
+    { name: "no reason for a value of another type", input: input({}, { other: 0 }), expected: [] },
+    { name: "no reason for null where the schema under not rejects null", input: input({}, { other: null }), expected: [] },
+    { name: "not for a member of the enum under not", input: input({}, { unlisted: "aaa" }), expected: ["not:unlisted"] },
+    { name: "no reason for a string outside the enum under not", input: input({}, { unlisted: "ccc" }), expected: [] },
+    { name: "not for null where the schema under not is nullable", input: input({}, { filled: null }), expected: ["not:filled"] },
+    { name: "not for an object at the bound of the schema under not", input: input({}, { filled: {} }), expected: ["not:filled"] },
+    { name: "no reason for an object above the bound of the schema under not", input: input({}, { filled: { a: 1 } }), expected: [] },
+    { name: "not for a number at the bound of the schema under not", input: input({ marker: 0 }, {}), expected: ["not:marker"] },
+    { name: "no reason for a number below the bound of the schema under not", input: input({ marker: -1 }, {}), expected: [] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(small, input)).toEqual(expected);
+  });
+});

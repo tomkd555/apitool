@@ -1335,3 +1335,41 @@ describe("parseSpec patternProperties", () => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
 });
+
+describe("parseSpec not", () => {
+  const referring = (definition: string): string =>
+    `endpoint: sample.check\nmethod: POST\npath: /sample\ndefinitions:\n  A: ${definition}\ninput:\n  body:\n    target: { required: false, schema: { $ref: "#/definitions/A" } }\n${OUTPUT}`;
+  const decoded = (lines: string): string => `endpoint: sample.check\nmethod: POST\npath: /sample\n${lines}\n      schema: { type: object, properties: { b: { not: { type: string } } } }\n${OUTPUT}`;
+
+  it.each([
+    { name: "the schema under not", schema: "{ not: { type: string } }", expected: { type: "any", not: { type: "string" } } },
+    { name: "the keys for the documents beside not", schema: "{ not: { type: integer, minimum: 0 }, description: aaa }", expected: { type: "any", not: { type: "integer", minimum: 0 }, description: "aaa" } },
+    { name: "a definition under not that refers to itself outside not", schema: "{ not: { type: array, items: { not: { type: boolean } } } }", expected: { type: "any", not: { type: "array", items: { type: "any", not: { type: "boolean" } } } } },
+  ])("keeps $name", ({ schema, expected }) => {
+    expect(load.parseSpec(schemaOf(schema)).items[0]?.schema).toEqual(expected);
+  });
+
+  it.each([
+    { name: "nullable beside not", text: schemaOf("{ not: { type: string }, nullable: true }"), error: formatError("input.body.target.schema.nullable") },
+    { name: "type beside not", text: schemaOf("{ type: object, not: { type: string } }"), error: formatError("input.body.target.schema.type") },
+    { name: "a list under not", text: schemaOf("{ not: [{ type: string }] }"), error: formatError("input.body.target.schema.not") },
+    { name: "an unknown type under not", text: schemaOf("{ not: { type: text } }"), error: formatError("input.body.target.schema.not.type") },
+    { name: "examples beside an item written as not", text: schemaOf("{ not: { type: string } }", "  examples: { valid: a, invalid: b }"), error: formatError("input.body.target.examples") },
+    { name: "a schema under not that each value meets", text: schemaOf("{ not: { type: any } }"), error: formatError("input.body.target.schema") },
+    { name: "a definition that is its own schema under not", text: referring('{ not: { $ref: "#/definitions/A" } }'), error: formatError("definitions.A") },
+    {
+      name: "a definition that leads back to itself under the not of a property",
+      text: referring('{ type: object, properties: { a: { not: { $ref: "#/definitions/A" } } } }'),
+      error: formatError("definitions.A"),
+    },
+    { name: "not under an item of the style deepObject", text: decoded("input:\n  query:\n    a:\n      required: false\n      style: deepObject"), error: formatError("input.query.a.schema") },
+    { name: "not in a form field", text: decoded("requestContentType: application/x-www-form-urlencoded\ninput:\n  body:\n    a:\n      required: false"), error: formatError("input.body.a.schema") },
+    {
+      name: "an item written as not in when",
+      text: ruleWith("id: r\nwhen: { coupon: a }\nforbid: [tags]").replace("schema: { type: string }", "schema: { not: { type: integer } }"),
+      error: formatError("rules[0].when.coupon"),
+    },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});

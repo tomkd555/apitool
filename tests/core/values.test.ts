@@ -700,3 +700,49 @@ describe("outsideName", () => {
     expect(values.outsideName(schema)).toBe(expected);
   });
 });
+
+describe("choices of a schema written as not", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "one value of each JSON type, then the choices of the schema under not with the opposite verdict",
+      schema: { type: "any", not: { type: "boolean" } },
+      expected: [
+        valid("string", "a"),
+        valid("number", 0),
+        invalid("boolean", true, "not"),
+        valid("null", null),
+        valid("array", []),
+        valid("object", {}),
+        invalid("not:false", false, "not"),
+        valid("not:wrong-type", "x"),
+      ],
+    },
+    {
+      name: "the values at the bound of the schema under not",
+      schema: { type: "any", not: { type: "integer", minimum: 0 } },
+      expected: [
+        valid("string", "a"),
+        invalid("number", 0, "not"),
+        valid("boolean", true),
+        valid("null", null),
+        valid("array", []),
+        valid("object", {}),
+        valid("not:min-1", -1),
+        invalid("not:min+1", 1, "not"),
+        valid("not:wrong-type", "x"),
+      ],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+});
+
+describe("baseValue of a schema written as not", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown }>([
+    { name: "the text a where the schema under not rejects it", schema: { type: "any", not: { type: "integer" } }, expected: "a" },
+    { name: "the number 0 where the schema under not takes the text", schema: { type: "any", not: { type: "string" } }, expected: 0 },
+    { name: "a choice of the schema under not that it rejects, where it takes one value of each type", schema: { type: "any", not: { type: "anyOf", members: [{ type: "any", not: { type: "integer" } }, { type: "integer", minimum: 0 }] } }, expected: -1 },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toBe(expected);
+  });
+});

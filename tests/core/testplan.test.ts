@@ -236,3 +236,15 @@ describe("testPlan of an object with patternProperties", () => {
     expect(violation(node, keyword)).toEqual(expected);
   });
 });
+
+describe("testPlan of a schema written as not", () => {
+  const plan = testplan.testPlan(fixtureSpec("small.keywords"));
+
+  it("returns the valid test values as the valid values", () => {
+    expect(plan.items.find((entry) => entry.item.name === "other")?.gen).toEqual({ g: "oneOf", values: [0, true, null, [], {}] });
+  });
+
+  it("returns the first test value that meets the schema under not as the violation of not", () => {
+    expect(plan.violations.find((entry) => entry.node === "other" && entry.keyword === "not")?.gen).toEqual({ g: "const", value: "a" });
+  });
+});

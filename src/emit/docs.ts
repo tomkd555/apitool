@@ -80,7 +80,7 @@ function typedSchema(schema: Schema, definitions: Definition[]): JsonObject {
   switch (schema.type) {
     case "any": {
       // A schema without a type accepts a value of any type.
-      const out: JsonObject = {};
+      const out: JsonObject = schema.not === undefined ? {} : { not: jsonSchema(schema.not, definitions) };
       writeDocumentKeys(schema, out);
       return withExamples(out, [schema.example]);
     }
@@ -368,6 +368,9 @@ function constraints(schema: Schema): string {
       for (const entry of schema.patternProperties ?? []) parts.push(`properties named like ${code(entry.pattern)} of type ${entry.schema.type}`);
       if (schema.additionalProperties === false) parts.push("no other properties");
       else if (schema.additionalProperties !== undefined) parts.push(`other properties of type ${schema.additionalProperties.type}`);
+      break;
+    case "any":
+      if (schema.not !== undefined) parts.push(`no value of ${code(JSON.stringify(jsonSchema(schema.not)))}`);
       break;
     default:
       break;

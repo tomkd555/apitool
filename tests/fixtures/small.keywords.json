@@ -37,5 +37,19 @@
   { "id": "pattern-schema-before-the-schema-of-the-other-properties", "input": { "query": {}, "body": { "kind": "aaa", "mixed": { "n1": true } } }, "expected": "reject" },
   { "id": "null-under-a-nullable-pattern-schema", "input": { "query": {}, "body": { "kind": "aaa", "mixed": { "n1": null } } }, "expected": "accept" },
   { "id": "boolean-under-a-name-one-character-longer-than-the-pattern", "input": { "query": {}, "body": { "kind": "aaa", "mixed": { "n10": true } } }, "expected": "accept" },
-  { "id": "number-under-a-name-one-character-longer-than-the-pattern", "input": { "query": {}, "body": { "kind": "aaa", "mixed": { "n10": 1 } } }, "expected": "reject" }
+  { "id": "number-under-a-name-one-character-longer-than-the-pattern", "input": { "query": {}, "body": { "kind": "aaa", "mixed": { "n10": 1 } } }, "expected": "reject" },
+  { "id": "value-that-meets-the-schema-under-not", "input": { "query": {}, "body": { "kind": "aaa", "other": "a" } }, "expected": "reject" },
+  { "id": "empty-text-that-meets-the-schema-under-not", "input": { "query": {}, "body": { "kind": "aaa", "other": "" } }, "expected": "reject" },
+  { "id": "value-of-another-type-than-the-schema-under-not", "input": { "query": {}, "body": { "kind": "aaa", "other": 0 } }, "expected": "accept" },
+  { "id": "null-that-the-schema-under-not-rejects", "input": { "query": {}, "body": { "kind": "aaa", "other": null } }, "expected": "accept" },
+  { "id": "member-of-the-enum-under-not", "input": { "query": {}, "body": { "kind": "aaa", "unlisted": "bbb" } }, "expected": "reject" },
+  { "id": "text-outside-the-enum-under-not", "input": { "query": {}, "body": { "kind": "aaa", "unlisted": "ccc" } }, "expected": "accept" },
+  { "id": "null-that-a-nullable-schema-under-not-takes", "input": { "query": {}, "body": { "kind": "aaa", "filled": null } }, "expected": "reject" },
+  { "id": "object-without-properties-under-not", "input": { "query": {}, "body": { "kind": "aaa", "filled": {} } }, "expected": "reject" },
+  { "id": "object-with-one-property-under-not", "input": { "query": {}, "body": { "kind": "aaa", "filled": { "a": 1 } } }, "expected": "accept" },
+  { "id": "object-with-the-proto-key-alone-under-not", "input": { "query": {}, "body": { "kind": "aaa", "filled": { "__proto__": 1 } } }, "expected": "accept" },
+  { "id": "number-at-the-bound-of-the-schema-under-not", "input": { "query": { "marker": 0 }, "body": { "kind": "aaa" } }, "expected": "reject" },
+  { "id": "number-below-the-bound-of-the-schema-under-not", "input": { "query": { "marker": -1 }, "body": { "kind": "aaa" } }, "expected": "accept" },
+  { "id": "fraction-under-not-of-an-integer", "input": { "query": { "marker": 0.5 }, "body": { "kind": "aaa" } }, "expected": "accept" },
+  { "id": "integer-above-9007199254740991-under-not-of-an-integer", "input": { "query": { "marker": 9007199254740992 }, "body": { "kind": "aaa" } }, "expected": "accept" }
 ]

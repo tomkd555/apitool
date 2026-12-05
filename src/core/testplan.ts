@@ -145,7 +145,7 @@ export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
   const here = enter(way, schema);
   switch (schema.type) {
     case "any":
-      return { g: "oneOf", values: ANY_VALUES.map(([, value]) => value) };
+      return { g: "oneOf", values: schema.not === undefined ? ANY_VALUES.map(([, value]) => value) : validValues(schema) };
     case "integer":
     case "number":
       return validNumeric(schema);
@@ -262,6 +262,11 @@ function ownViolations(schema: Schema, way: Way = NO_WAY): Array<{ keyword: stri
   }
   if (schema.type !== "any") add("type", { g: "const", value: schema.type === "string" ? 0 : "x" });
   switch (schema.type) {
+    case "any": {
+      const refused = schema.not === undefined ? undefined : choices(schema, way).find((choice) => !choice.valid);
+      if (refused) add("not", { g: "const", value: refused.value });
+      break;
+    }
     case "integer":
     case "number":
       for (const keyword of ["minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum", "multipleOf"] as const) {

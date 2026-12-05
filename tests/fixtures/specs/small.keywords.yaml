@@ -3,6 +3,9 @@ method: POST
 path: /small
 input:
   query:
+    marker:
+      required: false
+      schema: { not: { type: integer, minimum: 0 } }
     version:
       required: false
       schema: { type: integer, const: 2 }
@@ -77,6 +80,15 @@ input:
         patternProperties:
           "^n[0-9]$": { type: number, nullable: true }
         maxProperties: 2
+    other:
+      required: false
+      schema: { not: { type: string } }
+    unlisted:
+      required: false
+      schema: { not: { type: string, enum: [aaa, bbb] }, description: A value other than the 2 texts }
+    filled:
+      required: false
+      schema: { not: { type: object, maxProperties: 0, nullable: true } }
 output:
   accepted:
     status: 200
@@ -89,6 +101,7 @@ output:
         count: { type: integer, const: 0, nullable: true }
         links: { type: object, minProperties: 1, maxProperties: 2, additionalProperties: { type: string } }
         extra: { type: object, patternProperties: { "^x-": { type: string } } }
+        tag: { not: { type: boolean } }
   rejected:
     status: 400
     schema: { type: object, properties: { message: { type: string } } }

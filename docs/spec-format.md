@@ -323,7 +323,7 @@ A schema is a mapping with a `type` and the keywords of that type. The keywords 
 | `object` | `properties`, `required`, `additionalProperties`, `patternProperties`, `minProperties`, `maxProperties` |
 | `any` | none |
 
-Schemas nest to any depth through `items` and `properties`. A schema is also written as a `$ref` to one of the [definitions](#definitions-and-ref) of the file, or as [`allOf`](#allof), [`anyOf` or `oneOf`](#anyof-and-oneof).
+Schemas nest to any depth through `items` and `properties`. A schema is also written as a `$ref` to one of the [definitions](#definitions-and-ref) of the file, or as [`allOf`](#allof), [`anyOf` or `oneOf`](#anyof-and-oneof), or [`not`](#not).
 
 ### `title`
 
@@ -724,6 +724,25 @@ source:
 
 The test patterns hold the row `value:<name>:mapped-<key>` for each key, with the base value of its member. The row `value:<name>:not-mapped` holds the text `__invalid__` in the property, and `value:<name>:no-property` leaves the property out. Both rows take the base value of the first member, and each further member has the same 2 rows under `not-mapped:member-<n>` and `no-property:member-<n>`. The properties of the members have rows of their own under the name of the item, such as `value:source.number:min-1`.
 
+### `not`
+
+A schema written as `not` accepts a value of any type that fails the schema under the key. A value that meets that schema is rejected with the reason `not:<name>`.
+
+```yaml
+reference:
+  required: false
+  schema: { not: { type: string, enum: [none, unknown] } }
+```
+
+- The schema takes `not` and the [keys for the documents](#keys-for-the-documents). `type` and `nullable` beside `not` are errors.
+- `null` is judged as the other values are. It is valid where the schema under `not` rejects it, and `nullable: true` in that schema rejects it.
+- In a schema under `input`, a `pattern` under `not` has its `examples` inside its schema.
+- A schema under `input` leaves a valid value among the test values: `{ not: { type: any } }` is an error.
+- A schema under `not` that leads back to itself through a `$ref` is an error.
+- An item of the style `deepObject` and a field of a form body take a schema without `not`.
+- An item written as `not` is an error in the `when` of a rule.
+- `export-openapi` writes the schema with the keyword `not`.
+
 ## Patterns
 
 A `pattern` is a regular expression in the subset below. apitool translates it for each target language so that the TypeScript, Python and Java validators decide the same matches.
@@ -909,6 +928,7 @@ A rejected input has one reason for each item that fails and one for each rule i
 | `uniqueItems:<name>` | The array has two equal elements |
 | `anyOf:<name>` | No member of the `anyOf` accepts the value |
 | `oneOf:<name>` | No member of the `oneOf` accepts the value, or 2 members accept it |
+| `not:<name>` | The value meets the schema under `not` |
 | `discriminator:<name>` | The property of the `discriminator` selects no member |
 | `depth:<name>` | The value of an item with a definition that refers to itself has more than 100 levels of arrays and objects |
 | `rule:<id>` | The input breaks that rule |

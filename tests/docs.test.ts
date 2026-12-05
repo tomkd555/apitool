@@ -775,13 +775,14 @@ const small = (() => {
 
 describe("documents of a schema with const", () => {
   const operation = () => parse(docs.openapiDocument(small)).paths["/small"].post;
+  const parameter = (name: string) => operation().parameters.find((entry: { name: string }) => entry.name === name);
   const body = () => operation().requestBody.content["application/json"].schema.properties;
   const row = (item: string) => docs.markdownDocument(small).split("\n").find((line) => line.startsWith(`| \`${item}\` |`));
 
   it.each([
     { name: "the const of a string", read: () => body().kind, expected: { type: "string", const: "aaa" } },
     { name: "the const of a number beside its other keywords", read: () => body().ratio, expected: { type: "number", minimum: 0, multipleOf: 0.5, const: 0.5 } },
-    { name: "the const of a boolean", read: () => operation().parameters[1].schema, expected: { type: "boolean", const: true } },
+    { name: "the const of a boolean", read: () => parameter("dry").schema, expected: { type: "boolean", const: true } },
     {
       name: "a nullable const as a list of the value and null",
       read: () => body().code,
@@ -862,5 +863,24 @@ describe("documents of an object with patternProperties", () => {
     { name: "the second pattern", item: "headers", expected: "`^_`" },
   ])("returns $name in the Markdown table", ({ item, expected }) => {
     expect(row(item)).toContain(expected);
+  });
+});
+
+describe("documents of a schema written as not", () => {
+  const operation = () => parse(docs.openapiDocument(small)).paths["/small"].post;
+  const body = () => operation().requestBody.content["application/json"].schema.properties;
+
+  it.each([
+    { name: "the schema under not", read: () => body().other, expected: { not: { type: "string" } } },
+    { name: "the keys for the documents beside not", read: () => body().unlisted, expected: { not: { type: "string", enum: ["aaa", "bbb"] }, description: "A value other than the 2 texts" } },
+    { name: "not in the schema of a parameter", read: () => operation().parameters.find((entry: { name: string }) => entry.name === "marker").schema, expected: { not: { type: "integer", minimum: 0 } } },
+  ])("writes $name in the OpenAPI schema", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+
+  it("returns the schema under not in the Markdown table", () => {
+    const row = docs.markdownDocument(small).split("\n").find((line) => line.startsWith("| `unlisted` |"));
+
+    expect(row).toContain('"enum":["aaa","bbb"]');
   });
 });

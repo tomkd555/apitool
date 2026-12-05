@@ -7,6 +7,7 @@ import { compilePattern, parsePattern, PatternSyntaxError } from "./regex.js";
 import {
   ANNOTATION_KEYS,
   API_KEY_PLACES,
+  type AnySchema,
   type ArraySchema,
   type Common,
   type Definition,
@@ -653,6 +654,11 @@ class Loader {
       for (const done of [...this.sources.keys()].filter((known) => batch.includes(known))) {
         const read = side.get(done);
         if (read && !fits(read, NO_WAY, 1)) this.error(["definitions", done], "No value of finite size meets the definition. Take a property that leads back to it out of \"required\", or write 0 for \"minItems\".");
+        // A value would meet such a schema exactly when it fails it.
+        const circular = read && schemasOf(read).some((part) => part.type === "any" && part.not !== undefined && schemasOf(part.not).includes(part));
+        if (circular) this.error(["definitions", done], 'A schema under "not" leads back to itself. Write the schema under "not" without the "$ref" that leads back.');
+        // No step may judge a value by such a schema: the verdict would never end.
+        if (circular) this.pending.splice(0);
       }
       this.pending.splice(0).forEach((step) => step());
     }
@@ -803,6 +809,23 @@ class Loader {
     }
   }
 
+  /** Reads a schema written as `not`: a value of any type that fails the schema under the key. */
+  private not(raw: YamlMap, path: Path, ctx: SchemaContext): Schema | undefined {
+    const before = this.errors.length;
+    this.map(raw, path, ["not", ...ANNOTATION_KEYS]);
+    if (ctx.itemExamples?.value !== undefined) this.error(ctx.itemExamples.path, 'Write "examples" for an item that has a pattern.');
+    const inner = this.schema(lookup(raw, "not"), [...path, "not"], this.inner(ctx));
+    const schema: AnySchema = { type: "any" };
+    this.annotations(raw, path, schema);
+    if (!inner || this.errors.length > before) return undefined;
+    schema.not = inner;
+    this.later(() => {
+      if (ctx.input && !hasValidBase(schema)) this.error(path, 'Each value that apitool tries meets the schema under "not", so the schema has no test value.');
+      else this.values(raw, path, schema);
+    });
+    return schema;
+  }
+
   /** Reads `title`, `description`, the marks and `nullable` of `raw`, and returns the ones the file holds. */
   private annotations(raw: YamlMap, path: Path, schema: Schema): Partial<Common> {
     const own: Partial<Common> = {};
@@ -847,6 +870,7 @@ class Loader {
     if (lookup(raw, "allOf") !== undefined) return this.allOf(raw, path, ctx);
     const union = (["anyOf", "oneOf"] as const).find((key) => lookup(raw, key) !== undefined);
     if (union !== undefined) return this.union(raw, union, path, ctx);
+    if (lookup(raw, "not") !== undefined) return this.not(raw, path, ctx);
     const type = lookup(raw, "type");
     if (!TYPES.includes(type as never)) {
       this.error(
@@ -1392,8 +1416,9 @@ class Loader {
     }
     // The decoding rule reads the text of a place by the one type of its schema.
     for (const item of decodedItems(spec)) {
-      if (schemasOf(item.schema).some((part) => part.type === "anyOf" || part.type === "oneOf" || (part.type === "object" && part.patternProperties !== undefined))) {
-        this.error(["input", item.location, item.name, "schema"], 'Write the schema of a form field and of an item of the style deepObject without "anyOf", "oneOf" and "patternProperties".');
+      const read = (part: Schema): boolean => part.type === "anyOf" || part.type === "oneOf" || (part.type === "any" && part.not !== undefined) || (part.type === "object" && part.patternProperties !== undefined);
+      if (schemasOf(item.schema).some(read)) {
+        this.error(["input", item.location, item.name, "schema"], 'Write the schema of a form field and of an item of the style deepObject without "anyOf", "oneOf", "not" and "patternProperties".');
       }
     }
     if (this.errors.length > 0) return undefined;

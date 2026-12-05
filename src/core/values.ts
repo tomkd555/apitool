@@ -222,7 +222,8 @@ export function baseValue(schema: Schema, way: Way = NO_WAY): Json {
   const here = enter(way, schema);
   switch (schema.type) {
     case "any":
-      return "a";
+      // The first test value that fails the schema under `not`.
+      return schema.not === undefined ? "a" : (notValues(schema, schema.not, way).find(([, value]) => findViolation(schema, value) === null)?.[1] ?? "a");
     case "integer":
     case "number":
       return numericBase(schema) as number;
@@ -394,10 +395,16 @@ function candidateValues(schema: Schema, way: Way): Array<[string, Json]> {
   return schema.nullable ? [...own.slice(0, -1), ["null", null], ...own.slice(-1)] : own;
 }
 
+/** The test values of a schema written as `not`: one value of each JSON type, then each choice of the schema under `not`. */
+function notValues(schema: Schema, inner: Schema, way: Way): Array<[string, Json]> {
+  const here = enter(way, schema);
+  return [...ANY_VALUES, ...(holds(inner, here) ? choices(inner, here) : []).map((choice): [string, Json] => [`not:${choice.kind}`, choice.value])];
+}
+
 function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
   switch (schema.type) {
     case "any":
-      return ANY_VALUES;
+      return schema.not === undefined ? ANY_VALUES : notValues(schema, schema.not, way);
     case "integer":
     case "number":
       if (schema.enum !== undefined) {

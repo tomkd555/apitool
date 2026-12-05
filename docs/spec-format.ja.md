@@ -323,7 +323,7 @@ __defineGetter__  __defineSetter__  __lookupGetter__  __lookupSetter__
 | `object` | `properties`、`required`、`additionalProperties`、`patternProperties`、`minProperties`、`maxProperties` |
 | `any` | なし |
 
-また、スキーマは、`items` と `properties` を通して、何階層でも入れ子にできます。ファイルの[定義](#定義と-ref)への `$ref`、[`allOf`](#allof)、[`anyOf` と `oneOf`](#anyof-と-oneof) としても記述できます。
+また、スキーマは、`items` と `properties` を通して、何階層でも入れ子にできます。ファイルの[定義](#定義と-ref)への `$ref`、[`allOf`](#allof)、[`anyOf` と `oneOf`](#anyof-と-oneof)、[`not`](#not) としても記述できます。
 
 ### `title`
 
@@ -724,6 +724,25 @@ source:
 
 テストパターンには、キーごとに行 `value:<name>:mapped-<key>` があり、そのメンバーの基本の値を使用します。行 `value:<name>:not-mapped` は、プロパティにテキスト `__invalid__` を持ちます。一方、行 `value:<name>:no-property` は、プロパティを持ちません。この 2 つの行は、最初のメンバーの基本の値を使用します。2 つ目以降のメンバーには、同じ 2 つの行が `not-mapped:member-<n>` と `no-property:member-<n>` の名前であります。また、メンバーのプロパティには、項目の名前を使用した専用の行があり、`value:source.number:min-1` のようになります。
 
+### `not`
+
+`not` で記述したスキーマは、`not` のスキーマに違反する値を、データ型を問わず受理します。一方、`not` のスキーマを満たす値は、理由 `not:<name>` で拒否の判定になります。
+
+```yaml
+reference:
+  required: false
+  schema: { not: { type: string, enum: [none, unknown] } }
+```
+
+- このスキーマに記述できるのは、`not` と[文書用のキー](#文書用のキー)です。`type` と `nullable` を `not` と同じ階層に記述すると、エラーになります。
+- `null` は、ほかの値と同じ方法で判定されます。そのため、`not` のスキーマが `null` を拒否する場合は有効で、そのスキーマに `nullable: true` を記述すると無効になります。
+- `input` のスキーマでは、`not` の下に `pattern` を記述する場合、そのスキーマの中に `examples` を記述します。
+- `input` のスキーマには、テスト値の中に有効な値が1つ以上必要です。そのため、`{ not: { type: any } }` はエラーになります。
+- `not` のスキーマから `$ref` をたどって同じスキーマに戻る記述は、エラーになります。
+- スタイル `deepObject` の項目と、フォームのボディのフィールドには、`not` のないスキーマを記述します。
+- `not` で記述した項目を条件の `when` に記述すると、エラーになります。
+- `export-openapi` は、このスキーマをキーワード `not` で出力します。
+
 ## パターン
 
 `pattern` には、次の表の構文で正規表現を記述します。apitool は、TypeScript、Python、Java のバリデーションコードが同じ判定をするように、このパターンを各言語の構文に変換します。
@@ -909,6 +928,7 @@ output:
 | `uniqueItems:<name>` | 等しい要素が2つある配列 |
 | `anyOf:<name>` | `anyOf` のどのメンバーも受理しない値 |
 | `oneOf:<name>` | `oneOf` のどのメンバーも受理しない値、または 2 つのメンバーが受理する値 |
+| `not:<name>` | `not` のスキーマを満たす値 |
 | `discriminator:<name>` | `discriminator` のプロパティでメンバーが決まらない値 |
 | `depth:<name>` | 自分自身を参照する定義を持つ項目で、配列とオブジェクトの入れ子が 100 階層を超える値 |
 | `rule:<id>` | その条件への違反 |
