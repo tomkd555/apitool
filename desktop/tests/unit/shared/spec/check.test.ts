@@ -144,3 +144,55 @@ describe('countItems', () => {
     expect(countItems(draft)).toBe(expected)
   })
 })
+
+describe('check of the responses beside accepted and rejected', () => {
+  const others = (...named: Array<[string, ReturnType<typeof response>]>) =>
+    validDraft({ output: { accepted: response('200'), rejected: response('400'), others: named.map(([name, fields]) => ({ name, ...fields })) } })
+
+  it.each([
+    { name: 'one_name_on_two_responses', draft: others(['abc', response('404')], ['abc', response('410')]), repeated: 'abc' },
+    { name: 'the_name_accepted', draft: others(['accepted', response('404')]), repeated: 'accepted' }
+  ])('returns an error that names the response for $name', ({ draft, repeated }) => {
+    expect(check(draft)).toEqual([{ location: `output.${repeated}`, message: expect.stringContaining(`"${repeated}"`) }])
+  })
+
+  it('returns the property name that the schema of another response holds twice', () => {
+    const draft = others(['abc', { status: '404', schema: object('ghi', 'ghi') }])
+
+    expect(check(draft)).toEqual([{ location: 'output.abc.schema.properties.ghi', message: expect.stringContaining('"ghi"') }])
+  })
+
+  it.each([
+    { name: 'a_name_with_an_upper_case_letter', draft: others(['Abc', response('404')]), location: 'output.Abc' },
+    { name: 'the_status_of_accepted', draft: others(['abc', response('200')]), location: 'output.abc.status' }
+  ])('returns the error apitool reports for $name', ({ draft, location }) => {
+    expect(check(draft).map((error) => error.location)).toEqual([location])
+  })
+
+  it('returns no error for a valid draft with another response', () => {
+    expect(check(others(['not_found', response('404')]))).toEqual([])
+  })
+})
+
+describe('check of the headers of a response', () => {
+  const header = (name: string, type: 'integer' | 'array') => ({ name, required: true, schema: schema({ type, ...(type === 'array' ? { items: schema({ type: 'string' }) } : {}) }) })
+  const withHeaders = (...headers: ReturnType<typeof header>[]) =>
+    validDraft({ output: { accepted: { ...response('200'), headers }, rejected: response('400') } })
+
+  it('returns an error that names the header for one name on two headers', () => {
+    expect(check(withHeaders(header('X-Count', 'integer'), header('X-Count', 'integer')))).toEqual([
+      { location: 'output.accepted.headers.X-Count', message: expect.stringContaining('"X-Count"') }
+    ])
+  })
+
+  it('returns the error apitool reports for a header of the type array', () => {
+    expect(check(withHeaders(header('X-Tags', 'array'))).map((error) => error.location)).toEqual(['output.accepted.headers.X-Tags.schema.type'])
+  })
+
+  it.each([
+    { name: 'a_response_with_a_header', draft: withHeaders(header('X-Count', 'integer')) },
+    { name: 'a_response_without_a_body', draft: validDraft({ output: { accepted: { status: '204', schema: schema({}) }, rejected: response('400') } }) }
+  ])('returns no error for a valid draft: $name', ({ draft }) => {
+    expect(check(draft)).toEqual([])
+  })
+})

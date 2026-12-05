@@ -1,8 +1,11 @@
 import {
   emptySchema,
   type ExamplesDraft,
+  type HeaderDraft,
   type ItemDraft,
   type LocationDraft,
+  type NamedResponseDraft,
+  type ResponseDraft,
   type RuleDraft,
   type SchemaDraft,
   type SpecDraft,
@@ -27,6 +30,24 @@ export function withDescription(item: ItemDraft, text: string): ItemDraft {
 export function withDeprecated(item: ItemDraft, deprecated: boolean): ItemDraft {
   const { deprecated: _earlier, ...rest } = item
   return deprecated ? { ...rest, deprecated: true } : rest
+}
+
+/** The draft with `others` as the responses beside `accepted` and `rejected`, and without the key for an empty list. */
+export function withOthers(draft: SpecDraft, others: NamedResponseDraft[]): SpecDraft {
+  const { accepted, rejected } = draft.output
+  return { ...draft, output: others.length === 0 ? { accepted, rejected } : { accepted, rejected, others } }
+}
+
+/** The response with `text` as its content type, and without the key for an empty text. */
+export function withContentType<T extends ResponseDraft>(response: T, text: string): T {
+  const { contentType: _earlier, ...rest } = response
+  return (text === '' ? rest : { ...rest, contentType: text }) as T
+}
+
+/** The response with `headers`, and without the key for an empty list. */
+export function withHeaders<T extends ResponseDraft>(response: T, headers: HeaderDraft[]): T {
+  const { headers: _earlier, ...rest } = response
+  return (headers.length === 0 ? rest : { ...rest, headers }) as T
 }
 
 /** A new rule: one empty row under `when`, which a rule needs at least one of. */

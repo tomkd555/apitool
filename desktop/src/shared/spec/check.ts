@@ -48,11 +48,26 @@ function duplicates(draft: SpecDraft): CheckError[] {
     }
     if (rule.response) propertyDuplicates(rule.response.schema, `rules[${index}].response.schema`, out)
   })
+  const others = draft.output.others ?? []
+  for (const name of repeated(['accepted', 'rejected', ...others.map((other) => other.name)])) {
+    out.push({ location: `output.${name}`, message: `The response name "${name}" appears more than once.` })
+  }
   const responses: Array<[string, ResponseDraft]> = [
     ['output.accepted', draft.output.accepted],
-    ['output.rejected', draft.output.rejected]
+    ['output.rejected', draft.output.rejected],
+    ...others.map((other): [string, ResponseDraft] => [`output.${other.name}`, other])
   ]
-  for (const [location, response] of responses) propertyDuplicates(response.schema, `${location}.schema`, out)
+  draft.rules.forEach((rule, index) => {
+    if (rule.response) responses.push([`rules[${index}].response`, rule.response])
+  })
+  for (const [location, response] of responses) {
+    for (const name of repeated((response.headers ?? []).map((header) => header.name))) {
+      out.push({ location: `${location}.headers.${name}`, message: `The header name "${name}" appears more than once.` })
+    }
+  }
+  for (const [location, response] of responses.filter(([location]) => location.startsWith('output.'))) {
+    propertyDuplicates(response.schema, `${location}.schema`, out)
+  }
   return out
 }
 

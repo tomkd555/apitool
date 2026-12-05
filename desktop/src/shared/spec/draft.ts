@@ -97,9 +97,30 @@ export interface LocationDraft {
   items: ItemDraft[]
 }
 
+/** A header of a response: its name, its `required` and a schema of a scalar type. */
+export interface HeaderDraft {
+  name: string
+  /** null stands for no `required` key. */
+  required: boolean | null
+  schema: SchemaDraft
+}
+
+/**
+ * One response. A `schema` without a type stands for a response without a body: the file then has no `schema` key.
+ * `status` holds a number as typed or the word `default`.
+ */
 export interface ResponseDraft {
   status: string
   schema: SchemaDraft
+  /** Absent where the file has no `contentType` key. */
+  contentType?: string
+  /** The headers in the file's order; absent where the file has none. */
+  headers?: HeaderDraft[]
+}
+
+/** A response of `output` beside `accepted` and `rejected`, under the name the reader gave it. */
+export interface NamedResponseDraft extends ResponseDraft {
+  name: string
 }
 
 /**
@@ -134,7 +155,8 @@ export interface SpecDraft {
   /** The declared locations in the file's order. */
   input: LocationDraft[]
   rules: RuleDraft[]
-  output: { accepted: ResponseDraft; rejected: ResponseDraft }
+  /** `others` holds the responses beside `accepted` and `rejected` in the file's order; absent where the file has none. */
+  output: { accepted: ResponseDraft; rejected: ResponseDraft; others?: NamedResponseDraft[] }
 }
 
 export function emptySchema(): SchemaDraft {

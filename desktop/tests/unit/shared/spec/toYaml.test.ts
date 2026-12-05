@@ -18,10 +18,8 @@ describe('toYaml', () => {
         'output:',
         '  accepted:',
         '    status: ""',
-        '    schema: {}',
         '  rejected:',
-        '    status: ""',
-        '    schema: {}'
+        '    status: ""'
       )
     },
     {
@@ -393,7 +391,7 @@ describe('toYaml', () => {
   it('returns a text that ends with one line feed', () => {
     const text = toYaml(emptyDraft())
 
-    expect(text.endsWith('}\n')).toBe(true)
+    expect(text.endsWith('""\n')).toBe(true)
     expect(text.endsWith('\n\n')).toBe(false)
   })
 })
@@ -531,5 +529,84 @@ describe('toYaml of the keys for documents, values and other properties', () => 
     const text = toYaml(validDraft({ input: [{ location: 'query', items: [item('abc', { description: 'あああ', deprecated: true })] }] }))
 
     expect(text).toContain(lines('    abc:', '      required: true', '      description: あああ', '      deprecated: true', '      schema:'))
+  })
+})
+
+describe('toYaml of the responses beside accepted and rejected', () => {
+  it('writes each other response under its name after rejected', () => {
+    const text = toYaml(
+      validDraft({
+        output: {
+          accepted: response('200'),
+          rejected: response('400'),
+          others: [
+            { name: 'not_found', ...response('404', { type: 'boolean' }) },
+            { name: 'gone', ...response('410', { type: 'integer' }) }
+          ]
+        }
+      })
+    )
+
+    expect(text).toContain(
+      lines(
+        '  rejected:',
+        '    status: 400',
+        '    schema:',
+        '      type: string',
+        '  not_found:',
+        '    status: 404',
+        '    schema:',
+        '      type: boolean',
+        '  gone:',
+        '    status: 410',
+        '    schema:',
+        '      type: integer'
+      )
+    )
+  })
+})
+
+describe('toYaml of the keys of a response', () => {
+  const accepted = (fields: object): string => toYaml(validDraft({ output: { accepted: { ...response('201'), ...fields }, rejected: response('400') } }))
+
+  it.each([
+    {
+      name: 'the content type and the headers between the status and the schema',
+      fields: {
+        contentType: 'application/problem+json',
+        headers: [
+          { name: 'X-Count', required: true, schema: schema({ type: 'integer' }) },
+          { name: 'X-Trace', required: null, schema: schema({ type: 'string' }) }
+        ]
+      },
+      expected: lines(
+        '  accepted:',
+        '    status: 201',
+        '    contentType: application/problem+json',
+        '    headers:',
+        '      X-Count:',
+        '        required: true',
+        '        schema:',
+        '          type: integer',
+        '      X-Trace:',
+        '        schema:',
+        '          type: string',
+        '    schema:',
+        '      type: string',
+        '  rejected:'
+      )
+    },
+    {
+      name: 'no schema key for a response whose schema has no type',
+      fields: { schema: schema({}) },
+      expected: lines('  accepted:', '    status: 201', '  rejected:')
+    },
+    {
+      name: 'the status default as a word',
+      fields: { status: 'default' },
+      expected: lines('  accepted:', '    status: default', '    schema:')
+    }
+  ])('writes $name', ({ fields, expected }) => {
+    expect(accepted(fields)).toContain(expected)
   })
 })

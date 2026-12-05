@@ -24,7 +24,7 @@ function play(steps: Step[]): void {
 }
 
 const text = (endpoint: string): string =>
-  `endpoint: ${endpoint}\nmethod: ""\npath: ""\noutput:\n  accepted:\n    status: ""\n    schema: {}\n  rejected:\n    status: ""\n    schema: {}\n`
+  `endpoint: ${endpoint}\nmethod: ""\npath: ""\noutput:\n  accepted:\n    status: ""\n  rejected:\n    status: ""\n`
 
 beforeEach(() => {
   now = 0

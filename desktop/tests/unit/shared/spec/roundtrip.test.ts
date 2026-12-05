@@ -422,3 +422,62 @@ describe('fromYaml of toYaml of a draft with the keys for documents, values and 
     expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
   })
 })
+
+describe('fromYaml of toYaml of a draft with responses beside accepted and rejected', () => {
+  it('gives the spec apitool reads from the file with other responses', () => {
+    const text = fixture('responses.select')
+
+    expect(parseSpec(toYaml(read(text)))).toEqual(parseSpec(text))
+  })
+
+  it.each([
+    { name: 'plain_name', names: ['not_found'] },
+    { name: 'two_names', names: ['not_found', 'gone'] },
+    { name: 'empty_name', names: [''] },
+    { name: 'name_that_reads_as_a_number', names: ['404'] },
+    { name: 'name_with_a_colon_and_a_space', names: ['abc: def'] }
+  ])('returns the same draft: $name', ({ names }) => {
+    const draft = validDraft({
+      output: {
+        accepted: response('200'),
+        rejected: response('400'),
+        others: names.map((name, index) => ({ name, ...response(String(404 + index), { type: 'object' }) }))
+      }
+    })
+
+    expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
+  })
+})
+
+describe('fromYaml of toYaml of a draft with the keys of a response', () => {
+  it.each(['responses.full', 'responses.typed'])('gives the spec apitool reads from the file: %s', (name) => {
+    const text = fixture(name)
+
+    expect(parseSpec(toYaml(read(text)))).toEqual(parseSpec(text))
+  })
+
+  it.each([
+    { name: 'no_body', fields: { schema: schema({}) } },
+    { name: 'content_type', fields: { contentType: 'application/problem+json' } },
+    { name: 'content_type_that_reads_as_a_number', fields: { contentType: '5' } },
+    { name: 'status_default', fields: { status: 'default' } },
+    {
+      name: 'headers',
+      fields: {
+        headers: [
+          { name: 'X-Count', required: true, schema: schema({ type: 'integer', minimum: '0' }) },
+          { name: 'X-Trace', required: false, schema: schema({ type: 'string', enum: ['abc'] }) },
+          { name: '', required: null, schema: schema({}) }
+        ]
+      }
+    }
+  ])('returns the same draft: $name', ({ fields }) => {
+    const changed = { ...response('201'), ...fields }
+    const draft = validDraft({
+      rules: [rule({ when: [{ item: 'abc', value: 'def', kind: 'string' }], forbid: ['ghi'], response: changed })],
+      output: { accepted: changed, rejected: response('400'), others: [{ name: 'other', ...changed }] }
+    })
+
+    expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
+  })
+})
