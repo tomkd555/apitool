@@ -323,8 +323,8 @@ export function decodeRequest(spec: Spec, request: WireRequest): Json {
   for (const location of spec.locations) {
     if (location === "body") {
       if (request.body === null || request.body === "") {
-        // A request without a body holds no value for the item `$root`.
-        if (rootItem(spec) === undefined) input.body = {};
+        // A request without a body holds no value for the item `$root`, and no last boundary line of a multipart body.
+        if (rootItem(spec) === undefined && spec.requestContentType !== MULTIPART_TYPE) input.body = {};
       } else if (spec.requestContentType === BINARY_TYPE) {
         input.body = btoa(bodyBytes(request));
       } else if (spec.requestContentType === MULTIPART_TYPE) {
@@ -934,7 +934,7 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
   ]) {
     out.push(swapped({ head: head.join("\r\n"), content: chosen.content }));
   }
-  for (const content of ["", `${chosen.content}\r\n`, `${chosen.content}\r\n--`, `a--${BOUNDARY}`, "ÿ", toBytes("aé"), "abc", '"1"', "1"]) {
+  for (const content of ["", `${chosen.content}\r\n`, `${chosen.content}\r\n--`, `a--${BOUNDARY}`, "ÿ", toBytes("aé"), toBytes("﻿a"), "abc", '"1"', "1"]) {
     out.push(swapped({ head: chosen.head, content }));
   }
 
@@ -952,6 +952,12 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
   for (const part of parts) {
     if (parts.find((other) => other.head === part.head) === part) out.push(send([...parts, part]));
   }
+  // A part beside the others whose name is one quote, and a boundary of one quote.
+  out.push(send([...parts, { head: 'Content-Disposition: form-data; name="', content: "a" }]));
+  const marked = structuredClone(whole);
+  putBytes(marked, multipartBody(parts, '"'));
+  marked.header[CONTENT_TYPE] = `${MULTIPART_TYPE}; boundary="`;
+  out.push(marked);
   // Each file with a content of text, so that the body is text.
   const texts = send(parts.map((part) => (isFile(part) ? { head: part.head, content: "a" } : part)));
   out.push(texts);

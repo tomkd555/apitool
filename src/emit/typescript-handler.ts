@@ -1,12 +1,18 @@
 import {
-  contentTypeOf,
+  BINARY_TYPE,
+  bodyForm,
   decodedItems,
   defaultResponse,
+  hasFormBody,
   hasReplies,
   hasStyles,
+  headerTypeOf,
+  isBinary,
   type Item,
   JSON_TYPE,
   type Location,
+  MULTIPART_TYPE,
+  partSchema,
   type Platform,
   type ResponseDef,
   type ResponseHeader,
@@ -15,6 +21,7 @@ import {
   type Schema,
   type Spec,
   styleElement,
+  TEXT_TYPE,
 } from "../core/schema.js";
 import { shapedDefinitions } from "../core/depth.js";
 import { CodeWriter, type Features, featuresOf, type GeneratedFile, stylesOf } from "./code.js";
@@ -115,6 +122,87 @@ const DECODE = [
   "    throw new Error();",
   "  }",
   '  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.from(text, "base64"));',
+  "}",
+];
+
+const BYTES_OF = [
+  "/** The bytes of the body text `body`: the bytes that its Base64 text holds where `base64` is set, else its UTF-8 bytes. `undefined` for a Base64 text that fails to decode. */",
+  "function bytesOf(body: string, base64: boolean): Buffer | undefined {",
+  "  if (!base64) {",
+  '    return Buffer.from(body, "utf8");',
+  "  }",
+  "  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(body) || body.length % 4 !== 0) {",
+  "    return undefined;",
+  "  }",
+  '  return Buffer.from(body, "base64");',
+  "}",
+];
+
+/** The reading of the parts of a multipart body, which works on texts with one character for each byte. */
+const MULTIPART = [
+  '/** `text` without the spaces and tabs around it. */',
+  'const trimmed = (text: string): string => text.replace(/^[ \\t]+|[ \\t]+$/g, "");',
+  "",
+  "/** The text that the bytes `bytes`, one character each, hold in UTF-8, or `undefined` for bytes that are no UTF-8 text. */",
+  "function utf8(bytes: string): string | undefined {",
+  "  try {",
+  '    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.from(bytes, "latin1"));',
+  "  } catch {",
+  "    return undefined;",
+  "  }",
+  "}",
+  "",
+  "/** The boundary of a multipart body, from the text of the header `Content-Type`; `undefined` where the text names another type or no boundary. */",
+  "function boundaryOf(type: string): string | undefined {",
+  '  const [media, ...parameters] = type.split(";").map(trimmed);',
+  '  if (asciiLower(media) !== "multipart/form-data") {',
+  "    return undefined;",
+  "  }",
+  '  const found = parameters.find((parameter) => asciiLower(parameter).startsWith("boundary="));',
+  "  if (found === undefined) {",
+  "    return undefined;",
+  "  }",
+  '  const text = found.slice("boundary=".length);',
+  "  const boundary = text.length >= 2 && text.startsWith('\"') && text.endsWith('\"') ? text.slice(1, -1) : text;",
+  '  return boundary === "" ? undefined : boundary;',
+  "}",
+  "",
+  "/** The name of a part, from the lines of its headers: the parameter `name` of the first header `Content-Disposition`, which names `form-data`. */",
+  "function partName(head: string): string | undefined {",
+  '  for (const line of head.split("\\r\\n")) {',
+  '    const colon = line.indexOf(":");',
+  '    if (colon < 0 || asciiLower(line.slice(0, colon)) !== "content-disposition") {',
+  "      continue;",
+  "    }",
+  '    const [kind, ...parameters] = line.slice(colon + 1).split(";").map(trimmed);',
+  '    if (asciiLower(kind) !== "form-data") {',
+  "      return undefined;",
+  "    }",
+  "    const named = parameters.find((parameter) => parameter.length > 'name=\"'.length && parameter.startsWith('name=\"') && parameter.endsWith('\"'));",
+  "    return named === undefined ? undefined : utf8(named.slice('name=\"'.length, -1));",
+  "  }",
+  "  return undefined;",
+  "}",
+  "",
+  "/**",
+  ' * The parts of the multipart body `body`: a part starts after a line that holds "--" and the boundary, its headers end at the first',
+  ' * empty line, and its content ends before the next such line. The text before the first of these lines is left out, and so is the',
+  ' * text after the line that ends with "--". `undefined` for a body without that last line, and for a part without a name.',
+  " */",
+  "function partsOf(body: string, boundary: string): Array<{ name: string; content: string }> | undefined {",
+  "  const parts: Array<{ name: string; content: string }> = [];",
+  '  for (const piece of `\\r\\n${body}`.split(`\\r\\n--${Buffer.from(boundary, "utf8").toString("latin1")}`).slice(1)) {',
+  '    if (piece.startsWith("--")) {',
+  "      return parts;",
+  "    }",
+  '    const end = piece.indexOf("\\r\\n\\r\\n");',
+  '    const name = piece.startsWith("\\r\\n") && end >= 0 ? partName(piece.slice(2, end)) : undefined;',
+  "    if (name === undefined) {",
+  "      return undefined;",
+  "    }",
+  "    parts.push({ name, content: piece.slice(end + 4) });",
+  "  }",
+  "  return undefined;",
   "}",
 ];
 
@@ -290,6 +378,78 @@ function shapeOf(schema: Schema): string | undefined {
   return parts.length === 0 ? "AS_JSON" : `{ json: true, ${parts.join(", ")} }`;
 }
 
+/** How the part of a multipart body of `item` is read: bytes become Base64 text, a string stays as received and any other value is read as JSON. */
+const partKind = (item: Item): "bytes" | "text" | "json" => {
+  const schema = partSchema(item);
+  return isBinary(schema) ? "bytes" : schema.type === "string" ? "text" : "json";
+};
+
+/** The tables and functions that build the fields of a multipart body from its parts, with the function `parseBody` that reads the bytes of a body. */
+function multipartLines(items: Item[]): string[] {
+  const kinds = new Set(items.map(partKind));
+  const arrays = items.filter((item) => item.schema.type === "array");
+  const entries = items.map((item) => `[${quote(item.name)}, ${quote(partKind(item))}]`);
+  const lines = [
+    "/** How the part of each body item is read: bytes become Base64 text, a string stays as received and any other value is read as JSON. */",
+    `const BODY = new Map<string, ${[...kinds].map((kind) => quote(kind)).join(" | ")}>([${entries.join(", ")}]);`,
+    "",
+  ];
+  if (arrays.length > 0) {
+    lines.push("/** The body items that collect one element from each of their parts. */", `const ARRAYS = new Set([${arrays.map((item) => quote(item.name)).join(", ")}]);`, "");
+  }
+  lines.push(
+    "/** The fields that `parts` hold, or `undefined` where a part holds no UTF-8 text for its item or a second part names an item that is no array. */",
+    "function fieldsOf(parts: Array<{ name: string; content: string }>): { [field: string]: unknown } | undefined {",
+    "  const fields = new Map<string, unknown>();",
+    "  for (const { name, content } of parts) {",
+    "    const kind = BODY.get(name);",
+    "    if (kind === undefined) {",
+    "      continue;",
+    "    }",
+  );
+  const text = kinds.has("json") ? (kinds.has("text") ? 'kind === "json" ? read(text) : text' : "read(text)") : "text";
+  const decode = ["const text = utf8(content);", "if (text === undefined) {", "  return undefined;", "}"];
+  if (!kinds.has("bytes")) {
+    lines.push(...decode.map((line) => `    ${line}`), `    const value = ${text};`);
+  } else if (kinds.size === 1) {
+    lines.push('    const value = Buffer.from(content, "latin1").toString("base64");');
+  } else {
+    lines.push(
+      "    let value: unknown;",
+      '    if (kind === "bytes") {',
+      '      value = Buffer.from(content, "latin1").toString("base64");',
+      "    } else {",
+      ...decode.map((line) => `      ${line}`),
+      `      value = ${text};`,
+      "    }",
+    );
+  }
+  const append = "fields.set(name, [...((fields.get(name) as unknown[] | undefined) ?? []), value]);";
+  if (arrays.length === items.length) {
+    lines.push(`    ${append}`);
+  } else {
+    const plain = ["if (fields.has(name)) {", "  return undefined;", "}", "fields.set(name, value);"];
+    if (arrays.length === 0) {
+      lines.push(...plain.map((line) => `    ${line}`));
+    } else {
+      lines.push("    if (ARRAYS.has(name)) {", `      ${append}`, "    } else if (fields.has(name)) {", "      return undefined;", "    } else {", "      fields.set(name, value);", "    }");
+    }
+  }
+  lines.push(
+    "  }",
+    "  return Object.fromEntries(fields);",
+    "}",
+    "",
+    "/** The fields of the multipart body that `bytes` hold, whose boundary the header text `type` names. `undefined` for a body that cannot be read. */",
+    "function parseBody(bytes: Buffer, type: string | null | undefined): { [field: string]: unknown } | undefined {",
+    "  const boundary = type == null ? undefined : boundaryOf(type);",
+    '  const parts = boundary === undefined ? undefined : partsOf(bytes.toString("latin1"), boundary);',
+    "  return parts && fieldsOf(parts);",
+    "}",
+  );
+  return lines;
+}
+
 /** The lines that put the value of a query item with a style into `query`; `find` is the expression of its one text. */
 function styledLines(item: Item, find: string, missing: string): string[] {
   const target = `query${member(item.name)}`;
@@ -351,11 +511,17 @@ function replyType(def: ResponseDef, status: number | "default", bodyType: strin
   return fields.length === 0 ? "Record<never, never>" : `{ ${fields.join("; ")} }`;
 }
 
-/** The plan of one response: what the handler writes for it apart from the reply. */
-function plan(def: ResponseDef, status: number | "default", features: Features): string {
+type Form = ReturnType<typeof bodyForm>;
+
+/** The form of the body of each response of `spec` that has a body. */
+const bodyForms = (spec: Spec): Form[] => responsesOf(spec).flatMap(({ def }) => (def.schema ? [bodyForm(def)] : []));
+
+/** The plan of one response: what the handler writes for it apart from the reply. `media` says that a response writes its body as text or bytes. */
+function plan(def: ResponseDef, status: number | "default", features: Features, media: boolean): string {
   const fields: string[] = [];
   if (status !== "default") fields.push(`status: ${status}`);
-  if (def.schema) fields.push(`type: ${quote(contentTypeOf(def))}`);
+  if (def.schema) fields.push(`type: ${quote(headerTypeOf(def))}`);
+  if (def.schema && media) fields.push(`form: ${quote(bodyForm(def))}`);
   if (features.headers && (def.headers !== undefined || !features.sparse)) fields.push(`headers: [${(def.headers ?? []).map((header) => (features.mixed ? `[${quote(header.name)}, ${header.required}]` : quote(header.name))).join(", ")}]`);
   return `{ ${fields.join(", ")} }`;
 }
@@ -363,6 +529,8 @@ function plan(def: ResponseDef, status: number | "default", features: Features):
 /** The reply types of a spec whose callbacks return a reply, with the plan of each response. */
 function replyTypes(w: CodeWriter, spec: Spec, features: Features): void {
   const { accepted, rejected, others } = spec.output;
+  const forms = bodyForms(spec);
+  const media = forms.some((form) => form !== "json");
   const rules = spec.rules.flatMap((rule) => (rule.response ? [{ id: rule.id, response: rule.response }] : []));
   w.line("/** The reply of each response of `output`, by response name: its body and its header values. */");
   w.line("export interface Replies {");
@@ -385,6 +553,7 @@ function replyTypes(w: CodeWriter, spec: Spec, features: Features): void {
   w.line("interface Plan {");
   w.line(`  status${features.given ? "?" : ""}: number;`);
   w.line(`  type${features.bodiless ? "?" : ""}: string;`);
+  if (media) w.line(`  form${features.bodiless ? "?" : ""}: ${[...new Set(forms)].map((form) => quote(form)).join(" | ")};`);
   if (features.headers) w.line(`  headers${features.sparse ? "?" : ""}: ReadonlyArray<${features.mixed ? "readonly [name: string, required: boolean]" : "string"}>;`);
   w.line("}");
   w.line();
@@ -396,21 +565,21 @@ function replyTypes(w: CodeWriter, spec: Spec, features: Features): void {
   w.line("}");
   w.line();
   w.line("const plans: { [Name in keyof Replies]: Plan } = {");
-  w.line(`  accepted: ${plan(accepted, accepted.status, features)},`);
-  w.line(`  rejected: ${plan(rejected, rejected.status, features)},`);
-  for (const other of others) w.line(`  ${key(other.name)}: ${plan(other, other.status, features)},`);
+  w.line(`  accepted: ${plan(accepted, accepted.status, features, media)},`);
+  w.line(`  rejected: ${plan(rejected, rejected.status, features, media)},`);
+  for (const other of others) w.line(`  ${key(other.name)}: ${plan(other, other.status, features, media)},`);
   w.line("};");
   w.line();
   if (rules.length > 0) {
     w.line("const rulePlans: { [Id in keyof RuleReplies]: Plan } = {");
-    for (const { id, response } of rules) w.line(`  ${key(id)}: ${plan(response, response.status, features)},`);
+    for (const { id, response } of rules) w.line(`  ${key(id)}: ${plan(response, response.status, features, media)},`);
     w.line("};");
     w.line();
   }
 }
 
 /** The function that writes the response of a plan from a reply. */
-function sendFunction(w: CodeWriter, lambda: boolean, features: Features): void {
+function sendFunction(w: CodeWriter, lambda: boolean, features: Features, forms: Form[]): void {
   w.line("/** The response of `plan` with the body and the header values of `answer`. */");
   w.line(`function send(plan: Plan, answer: Answer): ${lambda ? "APIGatewayProxyResult" : "HttpResponseInit"} {`);
   if (features.given) {
@@ -443,7 +612,25 @@ function sendFunction(w: CodeWriter, lambda: boolean, features: Features): void 
     if (features.sparse) w.line("  }");
   }
   const status = features.given ? "status" : "plan.status";
-  if (lambda) {
+  if (forms.some((form) => form !== "json")) {
+    const sent = lambda ? `statusCode: ${status}` : `status${features.given ? "" : ": plan.status"}`;
+    const json = lambda
+      ? `{ ${sent}, headers, body: ${forms.includes("json") ? (features.bodiless ? 'plan.type === undefined ? "" : JSON.stringify(answer.body)' : "JSON.stringify(answer.body)") : '""'} }`
+      : `{ ${sent}, headers, jsonBody: answer.body }`;
+    const choices: Array<[Form, string]> = [];
+    if (forms.includes("binary")) {
+      choices.push(["binary", lambda ? `{ ${sent}, headers, body: Buffer.from(answer.body as Uint8Array).toString("base64"), isBase64Encoded: true }` : `{ ${sent}, headers, body: answer.body as Uint8Array }`]);
+    }
+    if (forms.includes("text")) choices.push(["text", `{ ${sent}, headers, body: answer.body as string }`]);
+    if (forms.includes("json") || features.bodiless) choices.push(["json", json]);
+    const last = choices.pop() as [Form, string];
+    for (const [form, value] of choices) {
+      w.line(`  if (plan.form === ${quote(form)}) {`);
+      w.line(`    return ${value};`);
+      w.line("  }");
+    }
+    w.line(`  return ${last[1]};`);
+  } else if (lambda) {
     const body = features.bodiless ? 'plan.type === undefined ? "" : JSON.stringify(answer.body)' : "JSON.stringify(answer.body)";
     w.line(`  return { statusCode: ${status}, headers, body: ${body} };`);
   } else {
@@ -473,8 +660,13 @@ function responsesInterface(w: CodeWriter, spec: Spec, requestType: string, cont
   w.line();
 }
 
-/** The third argument of `reply` for a response with a content type of its own, and nothing for the others. */
-const ownType = (def: ResponseDef): string => (def.contentType !== undefined && def.contentType !== JSON_TYPE ? `, ${quote(def.contentType)}` : "");
+/** The third argument of `reply` for a JSON response with a content type of its own, and nothing for the others. */
+const ownType = (def: ResponseDef): string => (bodyForm(def) === "json" && def.contentType !== undefined && def.contentType !== JSON_TYPE ? `, ${quote(def.contentType)}` : "");
+
+const REPLY_NAMES = { json: "reply", text: "replyText", binary: "replyBytes" } as const;
+
+/** The call that writes the response `def` with the status `status` and the body `call`, where the callbacks return a body. */
+const replyCall = (def: ResponseDef, status: number, call: string): string => `${REPLY_NAMES[bodyForm(def)]}(${status}, ${call}${ownType(def)})`;
 
 /** The lines that choose the response for the rejected input; `reply` or `send` writes the answer. */
 function rejection(w: CodeWriter, spec: Spec, args: string): void {
@@ -487,12 +679,12 @@ function rejection(w: CodeWriter, spec: Spec, args: string): void {
       const response = rule.response as NonNullable<typeof rule.response>;
       const call = `await responses.rules${member(rule.id)}(${args})`;
       w.line(`    if (first === ${quote(`rule:${rule.id}`)}) {`);
-      w.line(replies ? `      return send(rulePlans${member(rule.id)}, ${call});` : `      return reply(${response.status}, ${call}${ownType(response)});`);
+      w.line(replies ? `      return send(rulePlans${member(rule.id)}, ${call});` : `      return ${replyCall(response, response.status, call)};`);
       w.line("    }");
     }
   }
   const call = `await responses.rejected(${args})`;
-  w.line(replies ? `    return send(plans.rejected, ${call});` : `    return reply(${spec.output.rejected.status}, ${call}${ownType(spec.output.rejected)});`);
+  w.line(replies ? `    return send(plans.rejected, ${call});` : `    return ${replyCall(spec.output.rejected, spec.output.rejected.status, call)};`);
 }
 
 function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
@@ -500,11 +692,14 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   const lambda = platform === "aws-lambda";
   const hasBody = spec.locations.includes("body");
   const root = rootItem(spec);
+  const bodyType = hasBody ? spec.requestContentType : undefined;
+  const multipart = bodyType === MULTIPART_TYPE;
+  const binaryBody = bodyType === BINARY_TYPE;
   const plain = (location: Location): Spec["items"] => itemsOf(spec, location).filter((item) => item.style === undefined);
   const filled: Location[] = (["path", "query", "header", "cookie"] as const).filter((location) => spec.locations.includes(location) && plain(location).length > 0);
   // The pairs of the query serve the styles form and deepObject; the style csv reads the one text of its item.
   const { items: styled, paired, deep, form, read: readsText } = stylesOf(spec);
-  const reads = filled.length > 0 || readsText;
+  const reads = filled.length > 0 || readsText || (multipart && itemsOf(spec, "body").some((item) => partKind(item) === "json"));
   const requestType = lambda ? "LambdaEvent" : "HttpRequest";
   const contextType = lambda ? "Context" : "InvocationContext";
 
@@ -546,8 +741,9 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   }
   const csv = styled.some((item) => item.style === "csv");
   // The items of the location cookie are found in the text of the Cookie header, which the header lookup reads.
-  const headed = filled.includes("header") || filled.includes("cookie");
-  if (lambda && (filled.length > 0 || csv)) {
+  // The reading of a multipart body finds the header `Content-Type` in the same way.
+  const headed = filled.includes("header") || filled.includes("cookie") || (lambda && multipart);
+  if (lambda && (filled.length > 0 || csv || multipart)) {
     if (headed) w.line(ASCII_LOWER).line();
     w.line(SOURCE_TYPE).line();
     if (filled.includes("path") || filled.includes("query") || csv) w.block(LOOKUP).line();
@@ -572,7 +768,14 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
     if (parts.length > 0) w.line(`Object.assign(${schema.definition}Shape, { ${parts.join(", ")} });`);
   }
   if (shaped.length > 0) w.line();
-  if (form) {
+  if (multipart) {
+    if (!lambda) w.line(ASCII_LOWER).line();
+    if (lambda) w.block(BYTES_OF).line();
+    w.block(MULTIPART).line();
+    w.block(multipartLines(itemsOf(spec, "body"))).line();
+  } else if (binaryBody) {
+    if (lambda) w.block(BYTES_OF).line();
+  } else if (form) {
     const shapes = propertyShapes(itemsOf(spec, "body"));
     w.line("/** The shape of the fields of the body. */");
     w.line(`const BODY: Shape = {${shapes === undefined ? "" : ` ${shapes} `}};`).line();
@@ -584,18 +787,35 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
     if (lambda) w.block(DECODE).line();
   }
 
+  const forms = bodyForms(spec);
   if (replies) {
-    sendFunction(w, lambda, features);
+    sendFunction(w, lambda, features, forms);
   } else {
-    const { typed } = features;
     const status = lambda ? "statusCode" : "status";
-    const type = typed ? `, type = ${quote(JSON_TYPE)}` : "";
-    w.line(`function reply(${status}: number, value: unknown${type}): ${lambda ? "APIGatewayProxyResult" : "HttpResponseInit"} {`);
-    const contentType = typed ? "type" : '"application/json"';
-    const value = lambda ? "body: JSON.stringify(value)" : "jsonBody: value";
-    w.line(lambda || typed ? `  return { ${status}, headers: { "content-type": ${contentType} }, ${value} };` : `  return { ${status}, ${value} };`);
-    w.line("}");
-    w.line();
+    const result = lambda ? "APIGatewayProxyResult" : "HttpResponseInit";
+    if (forms.includes("json")) {
+      const typed = responsesOf(spec).some(({ def }) => ownType(def) !== "");
+      const type = typed ? `, type = ${quote(JSON_TYPE)}` : "";
+      w.line(`function reply(${status}: number, value: unknown${type}): ${result} {`);
+      const contentType = typed ? "type" : '"application/json"';
+      const value = lambda ? "body: JSON.stringify(value)" : "jsonBody: value";
+      w.line(lambda || typed ? `  return { ${status}, headers: { "content-type": ${contentType} }, ${value} };` : `  return { ${status}, ${value} };`);
+      w.line("}");
+      w.line();
+    }
+    if (forms.includes("text")) {
+      w.line(`function replyText(${status}: number, value: string): ${result} {`);
+      w.line(`  return { ${status}, headers: { "content-type": ${quote(`${TEXT_TYPE}; charset=utf-8`)} }, body: value };`);
+      w.line("}");
+      w.line();
+    }
+    if (forms.includes("binary")) {
+      w.line(`function replyBytes(${status}: number, value: Uint8Array): ${result} {`);
+      const body = lambda ? 'body: Buffer.from(value).toString("base64"), isBase64Encoded: true' : "body: value";
+      w.line(`  return { ${status}, headers: { "content-type": ${quote(BINARY_TYPE)} }, ${body} };`);
+      w.line("}");
+      w.line();
+    }
   }
 
   const find: Record<string, string> = lambda
@@ -638,7 +858,30 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
     }
     w.line("    input.query = query;");
   }
-  if (form || root) {
+  if (multipart) {
+    w.line(
+      lambda
+        ? '    const bytes = bytesOf(request.body ?? "", request.isBase64Encoded === true);'
+        : "    const bytes = Buffer.from(await request.arrayBuffer());",
+    );
+    w.line(
+      lambda
+        ? '    const parsed = bytes === undefined ? undefined : parseBody(bytes, lookupHeader(request.headers, "content-type"));'
+        : '    const parsed = parseBody(bytes, request.headers.get("content-type"));',
+    );
+    w.line("    if (parsed !== undefined) {");
+    w.line("      input.body = parsed;");
+    w.line("    }");
+  } else if (binaryBody) {
+    w.line(
+      lambda
+        ? '    const encoded = bytesOf(request.body ?? "", request.isBase64Encoded === true)?.toString("base64");'
+        : '    const encoded = Buffer.from(await request.arrayBuffer()).toString("base64");',
+    );
+    w.line("    if (encoded) {");
+    w.line("      input.body = encoded;");
+    w.line("    }");
+  } else if (form || root) {
     // Text without a pair holds no field and text without JSON holds no value, so a request without a body has no `body`.
     w.line(lambda ? '    const parsed = parseBody(request.body ?? "", request.isBase64Encoded === true);' : "    const parsed = parseBody(await request.arrayBuffer());");
     w.line("    if (parsed !== undefined) {");
@@ -672,7 +915,7 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
     w.line(`      const answer = await responses.accepted(result.data, ${args});`);
     w.line("      return send(plans[answer.response], answer);");
   } else {
-    w.line(`      return reply(${spec.output.accepted.status}, await responses.accepted(result.data, ${args})${ownType(spec.output.accepted)});`);
+    w.line(`      return ${replyCall(spec.output.accepted, spec.output.accepted.status, `await responses.accepted(result.data, ${args})`)};`);
   }
   w.line("    }");
   rejection(w, spec, args);
@@ -690,6 +933,12 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   return w.file(platformFile(spec, platform, ".ts"));
 }
 
+/** Whether the requests of the case file can carry the bytes of a body as Base64 text: the body is a multipart body or a body of bytes. */
+const hasBytesBody = (spec: Spec): boolean => spec.locations.includes("body") && (spec.requestContentType === MULTIPART_TYPE || spec.requestContentType === BINARY_TYPE);
+
+/** Whether a response of `spec` writes its body as text or as bytes. */
+const hasMedia = (spec: Spec): boolean => bodyForms(spec).some((form) => form !== "json");
+
 const requestFileTypes = (replies: boolean): string[] => [
   "interface RequestCase {",
   "  id: string;",
@@ -702,14 +951,15 @@ const requestFileTypes = (replies: boolean): string[] => [
   "}",
 ];
 
-/** `styles` says that a query name may have a list of texts, which a spec with a styled query item needs. */
-const wireType = (styles: boolean): string[] => [
+/** `styles` says that a query name may have a list of texts, which a spec with a styled query item needs. `bytes` says that a request may carry the bytes of its body as Base64 text. */
+const wireType = (styles: boolean, bytes: boolean): string[] => [
   styles ? "/** The text that a request carries, by location. A query name that the request repeats has a list of texts. */" : "/** The text that a request carries, by location. */",
   "interface Wire {",
   "  path: { [name: string]: string };",
   `  query: { [name: string]: string${styles ? " | string[]" : ""} };`,
   "  header: { [name: string]: string };",
   "  body: string | null;",
+  ...(bytes ? ["  bytes?: true;"] : []),
   "}",
   "",
   ...(styles
@@ -731,7 +981,7 @@ function testPrelude(w: CodeWriter, spec: Spec, platform: Platform): void {
   const replies = hasReplies(spec);
   const features = featuresOf(spec);
 
-  w.block(wireType(hasStyles(spec)));
+  w.block(wireType(hasStyles(spec), hasBytesBody(spec)));
   w.block(requestFileTypes(replies)).line();
   w.line("interface Call {");
   w.line("  target: string;");
@@ -745,11 +995,24 @@ function testPrelude(w: CodeWriter, spec: Spec, platform: Platform): void {
   w.line("};");
   w.line();
   if (replies || features.typed) {
-    const types = responsesOf(spec).flatMap(({ target, def }) => (def.schema ? [`${key(target)}: ${quote(contentTypeOf(def))}`] : []));
+    const types = responsesOf(spec).flatMap(({ target, def }) => (def.schema ? [`${key(target)}: ${quote(headerTypeOf(def))}`] : []));
     w.line("/** The content type of each response with a body. */");
     w.line(`const contentTypes: { [target: string]: string } = { ${types.join(", ")} };`);
     w.line();
   }
+  const media = hasMedia(spec);
+  if (media) {
+    const written = responsesOf(spec).flatMap(({ target, def }) => (def.schema && bodyForm(def) !== "json" ? [`${key(target)}: ${quote(bodyForm(def))}`] : []));
+    w.line("/** The form of the body of each response that writes text or bytes; the other responses write JSON. */");
+    w.line(`const forms: { [target: string]: string } = { ${written.join(", ")} };`);
+    w.line();
+    w.line("/** What the callback of the response `target` returns for its sample in the case file: the bytes of a sample of bytes, else the sample. */");
+    w.line("function sampleOf(target: string): unknown {");
+    w.line('  return forms[target] === "binary" ? new Uint8Array(Buffer.from(file.responses[target] as string, "base64")) : file.responses[target];');
+    w.line("}");
+    w.line();
+  }
+  const sample = (target: string): string => (media ? `sampleOf(${target})` : `file.responses[${target}]`);
   if (replies) {
     const given = defaultResponse(spec);
     w.line("const sampleHeaders = file.headers ?? {};");
@@ -758,7 +1021,7 @@ function testPrelude(w: CodeWriter, spec: Spec, platform: Platform): void {
     w.line(`function replyOf(target: string${given ? ", status = 0" : ""}): { [field: string]: unknown } {`);
     w.line("  return {");
     if (given) w.line(`    ...(target === ${quote(given.name)} ? { status } : {}),`);
-    w.line("    ...(target in file.responses ? { body: file.responses[target] } : {}),");
+    w.line(`    ...(target in file.responses ? { body: ${sample("target")} } : {}),`);
     w.line("    ...(target in sampleHeaders ? { headers: sampleHeaders[target] } : {}),");
     w.line("  };");
     w.line("}");
@@ -790,7 +1053,7 @@ function testPrelude(w: CodeWriter, spec: Spec, platform: Platform): void {
     w.line("  const calls: Call[] = [];");
     w.line("  const answer = (target: string) => (...args: unknown[]): never => {");
     w.line("    calls.push({ target, args });");
-    w.line("    return file.responses[target] as never;");
+    w.line(`    return ${sample("target")} as never;`);
     w.line("  };");
     w.line("  const responses: Responses = {");
     w.line('    accepted: answer("accepted"),');
@@ -900,22 +1163,44 @@ function caseRecording(spec: Spec): string {
 function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   const w = new CodeWriter();
   const hasBody = spec.locations.includes("body") && hasAccepted;
+  const media = hasMedia(spec);
+  const bytes = hasBytesBody(spec);
+  const binaryBody = spec.requestContentType === BINARY_TYPE;
+  const base64 = bytes ? "isBase64(testCase)" : "testCase.base64 === true";
 
   w.line(header(spec));
   w.line('import { readFileSync } from "node:fs";');
-  w.line('import type { APIGatewayProxyEvent, APIGatewayProxyEventV2, Context } from "aws-lambda";');
+  w.line(`import type { APIGatewayProxyEvent, APIGatewayProxyEventV2, ${media ? "APIGatewayProxyResult, " : ""}Context } from "aws-lambda";`);
   w.line('import { describe, expect, it } from "vitest";');
   w.line(`import { handler, type LambdaEvent, type Responses } from ${quote(importPath(spec, "aws-lambda"))};`);
   w.line(`import { inputSchema } from ${quote(`./${spec.endpoint}.validator.js`)};`);
   w.line();
   testPrelude(w, spec, "aws-lambda");
   const styles = hasStyles(spec);
-  const form = spec.requestContentType !== undefined;
+  const form = hasFormBody(spec);
   w.line(`const isEmpty = (items: { [name: string]: ${styles ? "unknown" : "string"} }): boolean => Object.keys(items).length === 0;`);
   w.line();
+  if (bytes) {
+    w.line("/** Whether the event of `testCase` carries its body as Base64 text: the case marks it, or the request holds the bytes of its body as Base64 text. */");
+    w.line("const isBase64 = (testCase: RequestCase): boolean => testCase.base64 === true || testCase.request.bytes === true;");
+    w.line();
+  }
+  if (media) {
+    w.line("/** The body of `response` as the callback of the response `target` returned it: the bytes, the text or the JSON value. */");
+    w.line("function carried(target: string, response: APIGatewayProxyResult): unknown {");
+    w.line('  if (forms[target] === "binary") {');
+    w.line('    return new Uint8Array(Buffer.from(response.body, "base64"));');
+    w.line("  }");
+    w.line('  if (forms[target] === "text") {');
+    w.line("    return response.body;");
+    w.line("  }");
+    w.line(hasReplies(spec) ? '  return response.body === "" ? undefined : JSON.parse(response.body);' : "  return JSON.parse(response.body);");
+    w.line("}");
+    w.line();
+  }
   w.line("/** The body text of `request`, as Base64 text where `base64` is set. */");
   w.line("function bodyOf(request: Wire, base64: boolean): string | null {");
-  w.line('  return request.body !== null && base64 ? Buffer.from(request.body, "utf8").toString("base64") : request.body;');
+  w.line(bytes ? '  return request.body !== null && base64 && request.bytes !== true ? Buffer.from(request.body, "utf8").toString("base64") : request.body;' : '  return request.body !== null && base64 ? Buffer.from(request.body, "utf8").toString("base64") : request.body;');
   w.line("}");
   w.line();
   w.line("/** The event of a REST API (payload version 1.0): empty items are null and header names stay as written. */");
@@ -973,24 +1258,31 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   w.line('    it.each(file.cases)("answers $id with status $status and the $response response", async (testCase) => {');
   w.line(`      const { responses, calls } = ${caseRecording(spec)};`);
   w.line('      const context = { awsRequestId: "aaa" } as Context;');
-  w.line("      const event = build(testCase.request, testCase.base64 === true);");
+  w.line(`      const event = build(testCase.request, ${base64});`);
   w.line();
   w.line("      const response = await handler(responses)(event, context);");
   w.line();
   w.line("      expect(response.statusCode).toBe(testCase.status);");
+  const sent = hasReplies(spec) ? "sent" : "testCase.response";
   if (hasReplies(spec)) {
     w.line("      const sent = testCase.select ?? testCase.response;");
     w.line("      expect(response.headers).toStrictEqual(headersOf(sent));");
-    w.line('      expect(response.body === "" ? undefined : JSON.parse(response.body)).toEqual(file.responses[sent]);');
   } else {
     w.line(`      expect(response.headers).toEqual({ "content-type": ${featuresOf(spec).typed ? "contentTypes[testCase.response]" : '"application/json"'} });`);
+  }
+  if (media) {
+    w.line(`      expect(carried(${sent}, response)).toEqual(sampleOf(${sent}));`);
+    if (bodyForms(spec).includes("binary")) w.line(`      expect(response.isBase64Encoded).toBe(forms[${sent}] === "binary" ? true : undefined);`);
+  } else if (hasReplies(spec)) {
+    w.line('      expect(response.body === "" ? undefined : JSON.parse(response.body)).toEqual(file.responses[sent]);');
+  } else {
     w.line("      expect(JSON.parse(response.body)).toEqual(file.responses[testCase.response]);");
   }
   w.line("      expectCall(calls, testCase, event, context);");
   w.line("    });");
   if (hasReplies(spec)) {
     replyTests(w, spec, hasAccepted, "    ", {
-      build: ['const context = { awsRequestId: "aaa" } as Context;', "const event = build(testCase.request, testCase.base64 === true);"],
+      build: ['const context = { awsRequestId: "aaa" } as Context;', `const event = build(testCase.request, ${base64});`],
       call: "handler(responses)(event, context)",
       status: "response.statusCode",
       headers: "response.headers",
@@ -1000,18 +1292,25 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
     const rejected = spec.output.rejected.status;
     w.line();
     w.line("    /** The base body of the first accepted case, as bytes. */");
-    w.line("    const baseBody = (): Buffer => Buffer.from((file.cases.find((testCase) => testCase.response === \"accepted\") as RequestCase).request.body ?? \"{}\", \"utf8\");");
+    if (bytes) {
+      w.line('    const baseBody = (): Buffer => {');
+      w.line('      const { body, bytes } = (file.cases.find((testCase) => testCase.response === "accepted") as RequestCase).request;');
+      w.line('      return Buffer.from(body ?? "", bytes ? "base64" : "utf8");');
+      w.line("    };");
+    } else {
+      w.line("    const baseBody = (): Buffer => Buffer.from((file.cases.find((testCase) => testCase.response === \"accepted\") as RequestCase).request.body ?? \"{}\", \"utf8\");");
+    }
     w.line();
     w.line("    it.each([");
     w.line('      { name: "Base64 text outside the alphabet", encode: () => "*" },');
-    w.line('      { name: "Base64 text of the byte 0xFF", encode: () => "/w==" },');
+    if (!binaryBody) w.line('      { name: "Base64 text of the byte 0xFF", encode: () => "/w==" },');
     w.line('      { name: "valid Base64 text followed by a character outside the alphabet", encode: (body: Buffer) => `${body.toString("base64")}*` },');
     w.line('      { name: "valid Base64 text followed by four characters outside the alphabet", encode: (body: Buffer) => `${body.toString("base64")}****` },');
     w.line('      { name: "valid Base64 text preceded by four characters outside the alphabet", encode: (body: Buffer) => `****${body.toString("base64")}` },');
     w.line('      { name: "valid Base64 text with an extra padding character", encode: (body: Buffer) => `${body.toString("base64")}=` },');
-    if (form) {
+    if (!bytes && form) {
       w.line('      { name: "bytes that fail to decode as UTF-8 in a field after the base body", encode: (body: Buffer) => Buffer.concat([body, Buffer.from("&apitool_extra="), Buffer.from([0xff])]).toString("base64") },');
-    } else {
+    } else if (!bytes) {
       w.line('      { name: "a byte order mark before the JSON text", encode: (body: Buffer) => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), body]).toString("base64") },');
       w.line("      {");
       w.line('        name: "bytes that fail to decode as UTF-8 inside a JSON string after the base body",');
@@ -1032,7 +1331,7 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
     w.line(`      expect(response.statusCode).toBe(${rejected});`);
     w.line("      expectCall(calls, { ...base, response: \"rejected\" }, event, context);");
     w.line("    });");
-    if (!form) {
+    if (!form && !binaryBody) {
       w.line();
       w.line("    it.each([0, 1, 2])(\"answers the accepted response for the base body followed by %i spaces in Base64 text\", async (spaces) => {");
       w.line('      const base = file.cases.find((testCase) => testCase.response === "accepted") as RequestCase;');
@@ -1054,6 +1353,8 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
 
 function azureTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   const w = new CodeWriter();
+  const media = hasMedia(spec);
+  const bytes = hasBytesBody(spec);
   const route = spec.path.replace(/^\//, "");
 
   w.line(header(spec));
@@ -1064,7 +1365,14 @@ function azureTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   w.line(`import { inputSchema } from ${quote(`./${spec.endpoint}.validator.js`)};`);
   w.line();
   testPrelude(w, spec, "azure-functions");
-  w.line("function build(request: Wire, body?: Uint8Array): HttpRequest {");
+  if (media) {
+    w.line("/** The body field that the handler writes for the response `target`. */");
+    w.line("function bodyField(target: string): { [field: string]: unknown } {");
+    w.line('  return { [forms[target] === undefined ? "jsonBody" : "body"]: sampleOf(target) };');
+    w.line("}");
+    w.line();
+  }
+  w.line(bytes ? "function build(request: Wire): HttpRequest {" : "function build(request: Wire, body?: Uint8Array): HttpRequest {");
   w.line("  return new HttpRequest({");
   w.line(`    method: ${quote(spec.method)},`);
   if (hasStyles(spec)) {
@@ -1077,7 +1385,11 @@ function azureTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
     w.line("    query: request.query,");
   }
   w.line("    params: request.path,");
-  w.line("    ...(body !== undefined ? { body: { bytes: body } } : request.body === null ? {} : { body: { string: request.body } }),");
+  if (bytes) {
+    w.line('    ...(request.body === null ? {} : { body: request.bytes ? { bytes: Buffer.from(request.body, "base64") } : { string: request.body } }),');
+  } else {
+    w.line("    ...(body !== undefined ? { body: { bytes: body } } : request.body === null ? {} : { body: { string: request.body } }),");
+  }
   w.line("  });");
   w.line("}");
   w.line();
@@ -1091,10 +1403,10 @@ function azureTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   w.line();
   if (hasReplies(spec)) {
     w.line("    const sent = testCase.select ?? testCase.response;");
-    w.line("    expect(response).toStrictEqual({ status: testCase.status, headers: headersOf(sent), jsonBody: file.responses[sent] });");
+    w.line(`    expect(response).toStrictEqual({ status: testCase.status, headers: headersOf(sent), ${media ? "...bodyField(sent)" : "jsonBody: file.responses[sent]"} });`);
     w.line('    expect(new HttpResponse(response).headers.get("content-type")).toBe(contentTypes[sent] ?? null);');
   } else if (featuresOf(spec).typed) {
-    w.line('    expect(response).toEqual({ status: testCase.status, headers: { "content-type": contentTypes[testCase.response] }, jsonBody: file.responses[testCase.response] });');
+    w.line(`    expect(response).toEqual({ status: testCase.status, headers: { "content-type": contentTypes[testCase.response] }, ${media ? "...bodyField(testCase.response)" : "jsonBody: file.responses[testCase.response]"} });`);
     w.line('    expect(new HttpResponse(response).headers.get("content-type")).toBe(contentTypes[testCase.response]);');
   } else {
     w.line("    expect(response).toEqual({ status: testCase.status, jsonBody: file.responses[testCase.response] });");
@@ -1110,11 +1422,11 @@ function azureTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
       headers: "(response as HttpResponseInit).headers",
     });
   }
-  if (spec.locations.includes("body") && hasAccepted) {
+  if (spec.locations.includes("body") && hasAccepted && !bytes) {
     const rejected = spec.output.rejected.status;
     w.line();
     w.line("  it.each([");
-    if (spec.requestContentType !== undefined) {
+    if (hasFormBody(spec)) {
       w.line('    { name: "bytes that fail to decode as UTF-8 in a field", encode: () => Buffer.concat([Buffer.from("a="), Buffer.from([0xff])]) },');
       w.line('    { name: "bytes that fail to decode as UTF-8 in a field after the base body", encode: (body: Buffer) => Buffer.concat([body, Buffer.from("&apitool_extra="), Buffer.from([0xff])]) },');
     } else {

@@ -871,7 +871,6 @@ output:
     { name: "the Base64 text of each part of an array of bytes", request: sent(part("files", "a") + part("files", "b") + END), expected: { files: ["YQ==", "Yg=="] } },
     { name: "no field for a part of another name", request: sent(part("other", "a") + part("title", "a") + END), expected: { title: "a" } },
     { name: "no field for a body without a part", request: sent(END), expected: {} },
-    { name: "no field for a request without a body", request: sent(null, { header: {} }), expected: {} },
     { name: "the content with the line end before a line that starts with two hyphens", request: sent(part("title", "a\r\n--x") + END), expected: { title: "a\r\n--x" } },
     { name: "the parts after the text before the first boundary line", request: sent(`aaa\r\n${part("title", "a")}${END}aaa`), expected: { title: "a" } },
     { name: "the part under the first header Content-Disposition, in any case", request: sent(part("", "a", 'X: y\r\ncontent-disposition: Form-Data; filename="x"; name="title"\r\nContent-Disposition: form-data; name="size"') + END), expected: { title: "a" } },
@@ -882,6 +881,8 @@ output:
   });
 
   it.each<{ name: string; request: requests.WireRequest }>([
+    { name: "a request without a body", request: sent(null) },
+    { name: "an empty body", request: sent("") },
     { name: "a second part of an item that is no array", request: sent(part("title", "a") + part("title", "b") + END) },
     { name: "a part of text whose bytes are no UTF-8 text", request: sent(btoa(part("title", "\u00ff") + END), { bytes: true }) },
     { name: "a request without the header of the content type", request: sent(part("title", "a") + END, { header: {} }) },

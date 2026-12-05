@@ -277,7 +277,7 @@ A handler reads the body by this rule:
 The rule cannot read these bodies, and the handler then answers as for a JSON body that fails to parse:
 
 - a request without the header `Content-Type`, with another type or without a boundary
-- a body without the boundary line that ends with `--`
+- a request without a body, and a body without the boundary line that ends with `--`
 - a boundary line with other text after the boundary
 - a part without the header `Content-Disposition`, with another disposition than `form-data` or without a name in quotes
 - a second part for an item of another type than array
@@ -1085,7 +1085,7 @@ The handler builds the input object of [Input validation](#input-validation), wi
 - `body`: a request whose body is absent, `null` or empty text gives `{}`. Other body text is read as JSON, and the value is used as it is. When the text fails to parse as JSON, the handler omits the `body` key. The validator then rejects the input with `type:body`.
 - `body` with the item `$root`: the JSON value of the body text becomes the value of `body`. The handler leaves the `body` key out for a request whose body is absent, `null` or empty text, and for text that fails to parse as JSON. The validator then rejects the input with `required:$root`.
 - `body` with the [`requestContentType`](#requestcontenttype) `application/x-www-form-urlencoded`: other body text is read by the decoding rule. A body that the rule cannot read counts as text that fails to parse as JSON.
-- `body` with the `requestContentType` `multipart/form-data`: the bytes of another body are read by the rule for parts. A body that the rule cannot read counts as text that fails to parse as JSON.
+- `body` with the `requestContentType` `multipart/form-data`: the bytes of the body are read by the rule for parts. A body that the rule cannot read counts as text that fails to parse as JSON, and so does a request without a body.
 - `body` with the `requestContentType` `application/octet-stream`: the Base64 text of the bytes of the body becomes the value of `body`.
 - For a body of parts or of bytes, the AWS Lambda handler takes the bytes that the Base64 text holds when `isBase64Encoded` is `true`, and the bytes of the body text in UTF-8 otherwise. The Azure Functions handlers of the three languages read such a body as bytes.
 - AWS Lambda: when `isBase64Encoded` is `true`, the handler first decodes the body from Base64 and then decodes the bytes as UTF-8 text. The handler decodes text in the standard Base64 alphabet with padding, whose length is a multiple of 4. Any other text, and bytes that fail to decode as UTF-8, count as text that fails to parse as JSON.

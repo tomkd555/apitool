@@ -1,7 +1,7 @@
 import { decOf } from "../core/decimal.js";
 import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { definitionSchema, type ObjectSchema, responsesOf, rootItem, type Rule, type Schema, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
+import { bodyForm, definitionSchema, type ObjectSchema, type ResponseDef, responsesOf, rootItem, type Rule, type Schema, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
 import { outputRows, whenValue } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
@@ -32,7 +32,7 @@ const hasDecimalMultiple = (part: Schema): boolean => part.type === "number" && 
 const hasMantissa = (part: Schema): boolean => part.type === "number" && part.multipleOf !== undefined && decOf(part.multipleOf).m !== 1n;
 
 function allSchemas(spec: Spec): Schema[] {
-  return [...spec.items.map((item) => item.schema), ...responsesOf(spec).flatMap(({ def }) => (def.schema ? [def.schema] : [])), ...(spec.definitions ?? []).map(definitionSchema)];
+  return [...spec.items.map((item) => item.schema), ...responsesOf(spec).flatMap(({ def }) => (def.schema && bodyForm(def) !== "binary" ? [def.schema] : [])), ...(spec.definitions ?? []).map(definitionSchema)];
 }
 
 /** The names that a validator module uses for itself, among the names a definition may have. */
@@ -462,8 +462,8 @@ function validatorFile(spec: Spec): GeneratedFile {
   w.line("export type Input = z.infer<typeof inputSchema>;");
   w.line();
 
-  const output = (name: string, typeName: string, comment: string, schema: Schema): void => {
-    const lines = zodLines(schema, "", place);
+  const output = (name: string, typeName: string, comment: string, schema: Schema, binary: boolean): void => {
+    const lines = binary ? ["z.instanceof(Uint8Array)"] : zodLines(schema, "", place);
     lines.push(`${lines.pop() as string};`);
     w.line(`/** ${comment} */`);
     w.line(`export const ${name} = ${lines[0] as string}`);
@@ -473,17 +473,17 @@ function validatorFile(spec: Spec): GeneratedFile {
     w.line();
   };
   const { accepted, rejected } = spec.output;
-  if (accepted.schema) output("acceptedSchema", "Accepted", `The response body of status ${accepted.status} for an accepted input.`, accepted.schema);
-  if (rejected.schema) output("rejectedSchema", "Rejected", `The response body of status ${rejected.status} for a rejected input.`, rejected.schema);
+  if (accepted.schema) output("acceptedSchema", "Accepted", `The response body of status ${accepted.status} for an accepted input.`, accepted.schema, bodyForm(accepted) === "binary");
+  if (rejected.schema) output("rejectedSchema", "Rejected", `The response body of status ${rejected.status} for a rejected input.`, rejected.schema, bodyForm(rejected) === "binary");
 
   /** A table of output types, with one entry for each response of `entries` that has a body. */
-  const table = (name: string, typeName: string, index: string, comment: string, entries: Array<[string, Schema | undefined]>): void => {
-    const withBody = entries.filter((entry): entry is [string, Schema] => entry[1] !== undefined);
+  const table = (name: string, typeName: string, index: string, comment: string, entries: Array<[string, ResponseDef]>): void => {
+    const withBody = entries.filter((entry): entry is [string, ResponseDef & { schema: Schema }] => entry[1].schema !== undefined);
     if (withBody.length === 0) return;
     w.line(`/** ${comment} */`);
     w.line(`export const ${name} = {`);
-    for (const [id, schema] of withBody) {
-      const lines = zodLines(schema, "  ", place);
+    for (const [id, def] of withBody) {
+      const lines = bodyForm(def) === "binary" ? ["z.instanceof(Uint8Array)"] : zodLines(def.schema, "  ", place);
       lines.push(`${lines.pop() as string},`);
       w.line(`  ${key(id)}: ${lines[0] as string}`);
       for (const line of lines.slice(1)) w.line(line);
@@ -498,14 +498,14 @@ function validatorFile(spec: Spec): GeneratedFile {
     "RuleResponses",
     "Id",
     "The response bodies of rules that answer a violation with their own response, keyed by rule id.",
-    spec.rules.flatMap((rule): Array<[string, Schema | undefined]> => (rule.response ? [[rule.id, rule.response.schema]] : [])),
+    spec.rules.flatMap((rule): Array<[string, ResponseDef]> => (rule.response ? [[rule.id, rule.response]] : [])),
   );
   table(
     "otherResponseSchemas",
     "OtherResponses",
     "Name",
     "The response bodies of the responses beside `accepted` and `rejected`, keyed by response name.",
-    spec.output.others.map((other): [string, Schema | undefined] => [other.name, other.schema]),
+    spec.output.others.map((other): [string, ResponseDef] => [other.name, other]),
   );
 
   w.line("/** Returns whether `input` meets every constraint and rule of the spec. */");
