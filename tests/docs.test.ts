@@ -662,7 +662,7 @@ describe("documents of definitions and references", () => {
   });
 
   it("writes the definitions in file order in the OpenAPI document", () => {
-    expect(Object.keys(document().components.schemas)).toEqual(["Code", "Card", "Folder"]);
+    expect(Object.keys(document().components.schemas)).toEqual(["Code", "Card", "Folder", "Tree", "Nest"]);
   });
 
   it("writes one schema for a definition that 2 endpoints write in one way", () => {

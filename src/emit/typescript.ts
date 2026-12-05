@@ -1,6 +1,7 @@
 import { decOf } from "../core/decimal.js";
+import { partsOf, refersToItself, schemasOf } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { responsesOf, type Rule, type Schema, type Spec } from "../core/schema.js";
+import { type Definition, responsesOf, type Rule, type Schema, type Spec } from "../core/schema.js";
 import { outputRows } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
@@ -24,43 +25,116 @@ function regexLiteral(source: string): string {
 }
 
 function usesFormat(schema: Schema, format: string): boolean {
-  if (schema.type === "string") return schema.format === format;
-  if (schema.type === "array") return usesFormat(schema.items, format);
-  if (schema.type === "object") return schema.properties.some((property) => usesFormat(property.schema, format));
-  return false;
+  return schemasOf(schema).some((part) => part.type === "string" && part.format === format);
 }
 
 function usesDecimalMultiple(schema: Schema): boolean {
-  if (schema.type === "number") return schema.multipleOf !== undefined;
-  if (schema.type === "array") return usesDecimalMultiple(schema.items);
-  if (schema.type === "object") return schema.properties.some((property) => usesDecimalMultiple(property.schema));
-  return false;
+  return schemasOf(schema).some((part) => part.type === "number" && part.multipleOf !== undefined);
 }
 
 /** Whether a number schema inside `schema` has a `multipleOf` other than a power of ten. */
 function usesMantissa(schema: Schema): boolean {
-  if (schema.type === "number") return schema.multipleOf !== undefined && decOf(schema.multipleOf).m !== 1n;
-  if (schema.type === "array") return usesMantissa(schema.items);
-  if (schema.type === "object") return schema.properties.some((property) => usesMantissa(property.schema));
-  return false;
+  return schemasOf(schema).some((part) => part.type === "number" && part.multipleOf !== undefined && decOf(part.multipleOf).m !== 1n);
 }
 
+/** The schema that the code of a definition is written from. The schemas of its 2 sides hold the same constraints. */
+const rootOf = (definition: Definition): Schema => (definition.input ?? definition.output) as Schema;
+
 function allSchemas(spec: Spec): Schema[] {
-  return [...spec.items.map((item) => item.schema), ...responsesOf(spec).flatMap(({ def }) => (def.schema ? [def.schema] : []))];
+  return [...spec.items.map((item) => item.schema), ...responsesOf(spec).flatMap(({ def }) => (def.schema ? [def.schema] : [])), ...(spec.definitions ?? []).map(rootOf)];
 }
+
+/** The names that a validator module uses for itself, among the names a definition may have. */
+const MODULE_NAMES = ["Input", "Accepted", "Rejected", "RuleResponses", "OtherResponses"];
+
+/** Where a Zod expression is written. */
+interface Place {
+  /** The name of the constant of each definition. */
+  names: Map<string, string>;
+  /** The schema of each definition. */
+  roots: Map<string, Schema>;
+  /** The definitions whose constants stand above the place. */
+  above: Set<string>;
+  /** Present in the body of a getter, which runs after every constant has its value. */
+  deferred?: true;
+  /** Present for the object that a definition is: a property of it that refers below is a getter. */
+  root?: true;
+  /** The properties whose values are checked for their levels before their schema judges them. */
+  levelled?: Set<string>;
+}
+
+function placeOf(spec: Spec): Place {
+  const definitions = spec.definitions ?? [];
+  return {
+    names: new Map(definitions.map(({ name }) => [name, MODULE_NAMES.includes(name) ? `${name}_` : name])),
+    roots: new Map(definitions.map((definition) => [definition.name, rootOf(definition)])),
+    above: new Set(definitions.map(({ name }) => name)),
+  };
+}
+
+/** Whether a place at or under `schema` refers to a definition whose constant stands below `place`. */
+function refersBelow(schema: Schema, place: Place): boolean {
+  if (schema.definition !== undefined) return !place.above.has(schema.definition);
+  return partsOf(schema).some((part) => refersBelow(part, place));
+}
+
+/** Whether a reference with `schema` accepts null where its definition refuses it. */
+const addsNull = (schema: Schema, place: Place): boolean => schema.nullable === true && place.roots.get(schema.definition as string)?.nullable !== true;
 
 /**
  * The Zod expression of `schema` as lines. The first line carries no indent;
  * the following lines are indented from `indent`.
  */
-function zodLines(schema: Schema, indent: string): string[] {
-  const lines = typedLines(schema, indent);
+function zodLines(schema: Schema, indent: string, place: Place): string[] {
+  if (schema.definition === undefined) return ownLines(schema, indent, place);
+  const name = place.names.get(schema.definition) as string;
+  const lines = [place.deferred || place.above.has(schema.definition) ? name : `z.lazy(() => ${name})`];
+  if (addsNull(schema, place)) lines.push(`${indent}  .nullable()`);
+  return lines;
+}
+
+/** The Zod expression of the constraints that `schema` holds itself. */
+function ownLines(schema: Schema, indent: string, place: Place): string[] {
+  const lines = typedLines(schema, indent, place);
   if (schema.nullable) lines.push(`${indent}  .nullable()`);
   return lines;
 }
 
-function typedLines(schema: Schema, indent: string): string[] {
+/** The type of the values that the Zod expression of `schema` gives. */
+function typeText(schema: Schema, place: Place): string {
+  if (schema.definition === undefined) return ownType(schema, place);
+  return `${place.names.get(schema.definition) as string}${addsNull(schema, place) ? " | null" : ""}`;
+}
+
+function ownType(schema: Schema, place: Place): string {
+  const text = (): string => {
+    switch (schema.type) {
+      case "any":
+        return "unknown";
+      case "string":
+        return schema.enum === undefined ? "string" : schema.enum.map(quote).join(" | ");
+      case "integer":
+      case "number":
+        return "number";
+      case "boolean":
+        return "boolean";
+      case "array":
+        return `Array<${typeText(schema.items, place)}>`;
+      case "object": {
+        const fields = schema.properties.map((property) =>
+          schema.required.includes(property.name) ? `${key(property.name)}: ${typeText(property.schema, place)}` : `${key(property.name)}?: ${typeText(property.schema, place)} | undefined`,
+        );
+        const declared = fields.length === 0 ? "{}" : `{ ${fields.join("; ")} }`;
+        return typeof schema.additionalProperties === "object" ? `${declared} & { [key: string]: ${typeText(schema.additionalProperties, place)} }` : declared;
+      }
+    }
+  };
+  return schema.nullable ? `${text()} | null` : text();
+}
+
+function typedLines(schema: Schema, indent: string, place: Place): string[] {
   const chain = (call: string): string => `${indent}  ${call}`;
+  const inside: Place = { names: place.names, roots: place.roots, above: place.above, ...(place.deferred ? { deferred: true } : {}) };
   switch (schema.type) {
     case "any":
       return ["z.unknown()"];
@@ -102,7 +176,7 @@ function typedLines(schema: Schema, indent: string): string[] {
     case "boolean":
       return ["z.boolean()"];
     case "array": {
-      const inner = zodLines(schema.items, `${indent}  `);
+      const inner = zodLines(schema.items, `${indent}  `, inside);
       const lines: string[] = ["z.array(", `${indent}  ${inner[0] as string}`, ...inner.slice(1), `${indent})`];
       if (schema.minItems !== undefined) lines.push(chain(`.min(${schema.minItems})`));
       if (schema.maxItems !== undefined) lines.push(chain(`.max(${schema.maxItems})`));
@@ -112,9 +186,27 @@ function typedLines(schema: Schema, indent: string): string[] {
     case "object": {
       const lines: string[] = [schema.additionalProperties === false ? "z.strictObject({" : "z.object({"];
       for (const property of schema.properties) {
-        const inner = zodLines(property.schema, `${indent}  `);
+        const getter = place.root && refersBelow(property.schema, place);
+        const within = getter ? `${indent}  ` : indent;
+        const judgedLines = zodLines(property.schema, `${within}  `, getter ? { ...inside, deferred: true } : inside);
+        // The check of the levels runs first, so that no schema walks a value of more levels.
+        const inner = place.levelled?.has(property.name)
+          ? [
+              "z",
+              `${within}    .unknown()`,
+              `${within}    .refine(isShallow)`,
+              ...(judgedLines.length === 1
+                ? [`${within}    .pipe(${judgedLines[0] as string})`]
+                : [`${within}    .pipe(`, `${within}      ${judgedLines[0] as string}`, ...judgedLines.slice(1).map((line) => `    ${line}`), `${within}    )`]),
+            ]
+          : judgedLines;
         if (!schema.required.includes(property.name)) {
-          inner.push(`${indent}    .optional()`);
+          inner.push(`${within}    .optional()`);
+        }
+        if (getter) {
+          inner.push(`${inner.pop() as string};`);
+          lines.push(`${indent}  get ${key(property.name)}() {`, `${indent}    return ${inner[0] as string}`, ...inner.slice(1), `${indent}  },`);
+          continue;
         }
         inner.push(`${inner.pop() as string},`);
         lines.push(`${indent}  ${key(property.name)}: ${inner[0] as string}`, ...inner.slice(1));
@@ -122,7 +214,7 @@ function typedLines(schema: Schema, indent: string): string[] {
       lines.push(`${indent}})`);
       const judged = schema.additionalProperties;
       if (judged !== undefined && judged !== false) {
-        const inner = zodLines(judged, `${indent}    `);
+        const inner = zodLines(judged, `${indent}    `, inside);
         lines.push(`${indent}  .catchall(`, `${indent}    ${inner[0] as string}`, ...inner.slice(1), `${indent}  )`);
       }
       return lines;
@@ -197,11 +289,21 @@ const STRING_HELPER = [
 ];
 
 function usesPlainString(schema: Schema): boolean {
-  if (schema.type === "string") return schema.enum === undefined;
-  if (schema.type === "array") return usesPlainString(schema.items);
-  if (schema.type === "object") return schema.properties.some((property) => usesPlainString(property.schema));
-  return false;
+  return schemasOf(schema).some((part) => part.type === "string" && part.enum === undefined);
 }
+
+const LEVELS_HELPER = [
+  "/** The arrays and objects among `values`. */",
+  "function holders(values: unknown[]): object[] {",
+  '  return values.filter((value): value is object => typeof value === "object" && value !== null);',
+  "}",
+  "",
+  "/** Whether `value` holds 100 levels of arrays and objects at most. */",
+  "function isShallow(value: unknown): boolean {",
+  "  const under = (row: object[]): object[] => holders(row.flatMap((holder) => Object.values(holder)));",
+  "  return Array.from({ length: 100 }).reduce<object[]>(under, holders([value])).length === 0;",
+  "}",
+];
 
 const PLACES_HELPER = [
   "/** The digits after the point in the shortest decimal of `value`, less the exponent that decimal is printed with. */",
@@ -244,6 +346,24 @@ function validatorFile(spec: Spec): GeneratedFile {
   helper(FORMAT_HELPERS.uuid as string[], (schema) => usesFormat(schema, "uuid"));
   helper(PLACES_HELPER, usesDecimalMultiple);
   helper(MULTIPLE_HELPER, usesMantissa);
+  if (spec.items.some((item) => refersToItself(item.schema))) w.block(LEVELS_HELPER).line();
+
+  const place = placeOf(spec);
+  const above = new Set<string>();
+  for (const definition of spec.definitions ?? []) {
+    const name = place.names.get(definition.name) as string;
+    const lines = ownLines(rootOf(definition), "", { ...place, above, root: true });
+    lines.push(`${lines.pop() as string};`);
+    // A reference below that stands outside a getter is read through `z.lazy`, and the constant then needs its type written out.
+    const written = lines.some((line) => line.includes("z.lazy("));
+    w.line(`/** The definition \`${definition.name}\` of the spec. */`);
+    if (written) w.line(`export type ${name} = ${ownType(rootOf(definition), place)};`);
+    w.line(`export const ${name}${written ? `: z.ZodType<${name}>` : ""} = ${lines[0] as string}`);
+    for (const line of lines.slice(1)) w.line(line);
+    if (!written) w.line().line(`export type ${name} = z.infer<typeof ${name}>;`);
+    w.line();
+    above.add(definition.name);
+  }
 
   w.line("/** The input of the endpoint: each location with its items. */");
   w.line("export const inputSchema = z");
@@ -253,6 +373,7 @@ function validatorFile(spec: Spec): GeneratedFile {
     const lines = zodLines(
       { type: "object", properties: items.map((item) => ({ name: item.name, schema: item.schema })), required: items.filter((item) => item.required).map((item) => item.name) },
       "    ",
+      { ...place, levelled: new Set(items.filter((item) => refersToItself(item.schema)).map((item) => item.name)) },
     );
     lines.push(`${lines.pop() as string},`);
     w.line(`    ${location}: ${lines[0] as string}`);
@@ -269,7 +390,7 @@ function validatorFile(spec: Spec): GeneratedFile {
   w.line();
 
   const output = (name: string, typeName: string, comment: string, schema: Schema): void => {
-    const lines = zodLines(schema, "");
+    const lines = zodLines(schema, "", place);
     lines.push(`${lines.pop() as string};`);
     w.line(`/** ${comment} */`);
     w.line(`export const ${name} = ${lines[0] as string}`);
@@ -289,7 +410,7 @@ function validatorFile(spec: Spec): GeneratedFile {
     w.line(`/** ${comment} */`);
     w.line(`export const ${name} = {`);
     for (const [id, schema] of withBody) {
-      const lines = zodLines(schema, "  ");
+      const lines = zodLines(schema, "  ", place);
       lines.push(`${lines.pop() as string},`);
       w.line(`  ${key(id)}: ${lines[0] as string}`);
       for (const line of lines.slice(1)) w.line(line);

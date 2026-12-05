@@ -22,11 +22,24 @@ definitions:
         maxItems: 2
         items: { $ref: "#/definitions/Folder" }
       parent: { $ref: "#/definitions/Folder", nullable: true }
+  Tree:
+    type: object
+    properties:
+      label: { type: string, minLength: 1 }
+    additionalProperties: { $ref: "#/definitions/Tree" }
+  Nest:
+    type: array
+    maxItems: 2
+    items: { $ref: "#/definitions/Nest" }
 input:
   query:
     code:
       required: false
       schema: { $ref: "#/definitions/Code" }
+    under:
+      required: false
+      style: deepObject
+      schema: { $ref: "#/definitions/Folder" }
   body:
     card:
       required: true
@@ -37,6 +50,12 @@ input:
     folder:
       required: false
       schema: { $ref: "#/definitions/Folder" }
+    tree:
+      required: false
+      schema: { $ref: "#/definitions/Tree" }
+    nest:
+      required: false
+      schema: { $ref: "#/definitions/Nest", nullable: true }
 output:
   accepted:
     status: 200

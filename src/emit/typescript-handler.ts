@@ -1,4 +1,5 @@
 import { hasReplies, hasStyles, type Item, JSON_TYPE, type Location, type Platform, type ResponseDef, type ResponseHeader, responsesOf, type Schema, type Spec } from "../core/schema.js";
+import { schemasOf } from "../core/depth.js";
 import { CodeWriter, type GeneratedFile } from "./code.js";
 import { header, key, member, quote } from "./typescript.js";
 
@@ -257,6 +258,7 @@ function propertyShapes(properties: Array<{ name: string; schema: Schema }>, all
 /** The shape by which the texts of a value of `schema` are read, or `undefined` for a string, whose text is read as received. */
 function shapeOf(schema: Schema): string | undefined {
   if (schema.type === "string") return undefined;
+  if (schema.definition !== undefined) return `${schema.definition}Shape`;
   const parts = shapeParts(schema);
   return parts.length === 0 ? "AS_JSON" : `{ json: true, ${parts.join(", ")} }`;
 }
@@ -567,6 +569,15 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   if (paired || form) w.line(PAIR_TYPE).line();
   if (lambda && paired) w.block(QUERY_PAIRS).line();
   if (deep || form) w.block(FIELDS).line();
+  // A definition has one shape, which the places that refer to it hold. It takes its places once every shape has its name.
+  const read = spec.items.filter((item) => item.style === "deepObject" || (form && item.location === "body")).flatMap((item) => schemasOf(item.schema));
+  const shaped = (spec.definitions ?? []).flatMap(({ name }) => read.find((schema) => schema.definition === name && schema.type !== "string") ?? []);
+  for (const schema of shaped) w.line(`const ${schema.definition}Shape: Shape = { json: true };`);
+  for (const schema of shaped) {
+    const parts = shapeParts(schema);
+    if (parts.length > 0) w.line(`Object.assign(${schema.definition}Shape, { ${parts.join(", ")} });`);
+  }
+  if (shaped.length > 0) w.line();
   if (form) {
     const shapes = propertyShapes(itemsOf(spec, "body"));
     w.line("/** The shape of the fields of the body. */");
