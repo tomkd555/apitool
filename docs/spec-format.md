@@ -91,6 +91,7 @@ output:
 | `combination` | no | `2` or `3`; the default is `2` |
 | `language` | no | `typescript`, `python` or `java`: the language of the generated code |
 | `platform` | no | `aws-lambda` or `azure-functions`: the platform of the generated handler |
+| `definitions` | no | The schemas that the file names and refers to with `$ref` |
 | `input` | no | The input items, grouped by location |
 | `rules` | no | The conditions between input items |
 | `output` | yes | The responses of the endpoint |
@@ -322,7 +323,7 @@ A schema is a mapping with a `type` and the keywords of that type. The keywords 
 | `object` | `properties`, `required`, `additionalProperties` |
 | `any` | none |
 
-Schemas nest to any depth through `items` and `properties`.
+Schemas nest to any depth through `items` and `properties`. A schema is also written as a `$ref` to one of the [definitions](#definitions-and-ref) of the file.
 
 ### `title`
 
@@ -521,6 +522,57 @@ metadata:
 - `export-openapi` writes the schema without a `type`.
 - The generated code holds the value as `unknown` in TypeScript, as `Any` in Python and as a `JsonNode` in Java.
 
+### Definitions and `$ref`
+
+`definitions` at the top level gives names to schemas, and a schema written as `$ref` takes the schema of that name. One definition serves any number of items, properties and responses.
+
+```yaml
+definitions:
+  Code:
+    type: string
+    pattern: "^[A-Z]{3}$"
+    examples: { valid: ABC, invalid: abc }
+  Folder:
+    type: object
+    required: [name]
+    properties:
+      name: { type: string, minLength: 1 }
+      children:
+        type: array
+        items: { $ref: "#/definitions/Folder" }
+input:
+  query:
+    code:
+      required: false
+      schema: { $ref: "#/definitions/Code" }
+  body:
+    folder:
+      required: true
+      schema: { $ref: "#/definitions/Folder", description: The folder to store }
+```
+
+- The name of a definition starts with an upper-case letter and holds letters and digits: it matches `^[A-Z][A-Za-z0-9]*$`.
+- `$ref` is written as `"#/definitions/<Name>"` with the name of a definition of the same file. A name that `definitions` lacks is an error.
+- Beside `$ref`, a schema takes `nullable` and the [keys for the documents](#keys-for-the-documents). Any other key is an error.
+- A string definition with a `pattern` holds its `examples` inside the definition.
+- A value is judged by the schema of the definition. A reason holds the name of the place that refers to it, such as `minLength:folder.name`.
+- `export-openapi` writes the definitions under `components.schemas` and a `$ref` as `#/components/schemas/<Name>`. It reports an error when the schemas of one name differ between spec files.
+
+In the generated code, each definition is written once under its name:
+
+| Language | A definition of the type `object` | A definition of another type |
+| --- | --- | --- |
+| TypeScript | A constant and a type | A constant and a type |
+| Python | A model class | A type alias |
+| Java | A record | The method that reads the value. Java has no alias for a type. |
+
+A definition may refer to itself. `Folder` does so directly, and a definition may also lead back to itself through other definitions. These rules hold for such a definition:
+
+- A definition needs a value of finite size. It is an error when the definition leads back to itself through required properties alone, or through an array with a `minItems` of 1 or more.
+- The test patterns follow a definition down to its second use on one way from an item. The second `Folder` inside a `Folder` has patterns of its own, and a third has none.
+- The value of an item whose schema holds such a definition has 100 levels of arrays and objects at most, where a scalar has 0 levels and `[]` and `{}` have 1. Before the schema judges a value, a validator rejects one of more levels with the reason `depth:<name>`, and `<name>` is the item.
+- The test patterns hold the row `value:<name>:levels-100` with an accepted value of 100 levels and the row `value:<name>:levels-101` with a rejected value of 101 levels.
+
 ## Patterns
 
 A `pattern` is a regular expression in the subset below. apitool translates it for each target language so that the TypeScript, Python and Java validators decide the same matches.
@@ -704,6 +756,7 @@ A rejected input has one reason for each item that fails and one for each rule i
 | `<keyword>:<name>` | The value violates that keyword, such as `minimum:age` or `type:plan` |
 | `additionalProperties:<name>` | The object has a property outside its `properties` |
 | `uniqueItems:<name>` | The array has two equal elements |
+| `depth:<name>` | The value of an item with a definition that refers to itself has more than 100 levels of arrays and objects |
 | `rule:<id>` | The input breaks that rule |
 
 A name inside an item is written with `.` for a property and `[]` for an array element: `required:address.city`, `minLength:tags[]`, `enum:lines[].sku`.
@@ -1126,6 +1179,8 @@ The document is OpenAPI 3.1.0, and some keys of a spec take another form in it:
 | `nullable: true` | `type: [<type>, "null"]`, with `null` as one more member of an `enum` |
 | `example` | A member of `examples` |
 | `type: any` | A schema without `type` |
+| `definitions` | `components.schemas`, with one schema for each name |
+| `$ref` | `$ref: "#/components/schemas/<Name>"`, with the keys for the documents beside it. With `nullable: true`, the reference is a member of `anyOf` beside `type: "null"`. |
 | `description` and `deprecated` of an item | The same keys of the parameter, or of the property for an item under `body` |
 | A response without `schema` | A response without `content` |
 | `headers` of a response | `headers` of the response, each with its `schema`, and with `required: true` for a required header |

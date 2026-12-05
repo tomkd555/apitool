@@ -91,6 +91,7 @@ output:
 | `combination` | 任意 | `2` または `3`。既定値は `2` です。 |
 | `language` | 任意 | `typescript`、`python`、`java` のいずれか。生成するコードの言語です。 |
 | `platform` | 任意 | `aws-lambda` または `azure-functions`。生成するハンドラーのプラットフォームです。 |
+| `definitions` | 任意 | ファイルで名前を付け、`$ref` で参照するスキーマ |
 | `input` | 任意 | 場所ごとの入力の項目 |
 | `rules` | 任意 | 項目の間の条件 |
 | `output` | 必須 | エンドポイントのレスポンス |
@@ -322,7 +323,7 @@ __defineGetter__  __defineSetter__  __lookupGetter__  __lookupSetter__
 | `object` | `properties`、`required`、`additionalProperties` |
 | `any` | なし |
 
-また、スキーマは、`items` と `properties` を通して、何階層でも入れ子にできます。
+また、スキーマは、`items` と `properties` を通して、何階層でも入れ子にできます。ファイルの[定義](#定義と-ref)への `$ref` としても記述できます。
 
 ### `title`
 
@@ -521,6 +522,57 @@ metadata:
 - また、`export-openapi` は、このスキーマを `type` なしで出力します。
 - なお、生成されるコードは、この値を TypeScript では `unknown`、Python では `Any`、Java では `JsonNode` として扱います。
 
+### 定義と `$ref`
+
+トップレベルの `definitions` でスキーマに名前を付けると、`$ref` を記述したスキーマは、その名前のスキーマになります。1 つの定義は、複数の項目、プロパティ、レスポンスから参照できます。
+
+```yaml
+definitions:
+  Code:
+    type: string
+    pattern: "^[A-Z]{3}$"
+    examples: { valid: ABC, invalid: abc }
+  Folder:
+    type: object
+    required: [name]
+    properties:
+      name: { type: string, minLength: 1 }
+      children:
+        type: array
+        items: { $ref: "#/definitions/Folder" }
+input:
+  query:
+    code:
+      required: false
+      schema: { $ref: "#/definitions/Code" }
+  body:
+    folder:
+      required: true
+      schema: { $ref: "#/definitions/Folder", description: The folder to store }
+```
+
+- 定義の名前は、英大文字で始まり、英字と数字で構成します。`^[A-Z][A-Za-z0-9]*$` に一致する名前です。
+- `$ref` は、同じファイルの定義の名前を使用して、`"#/definitions/<Name>"` の形式で記述します。`definitions` にない名前を記述すると、エラーになります。
+- `$ref` と同じ階層には、`nullable` と[文書用のキー](#文書用のキー)を記述できます。ほかのキーを記述すると、エラーになります。
+- `pattern` のある `string` の定義では、`examples` を定義の中に記述します。
+- 値は、定義のスキーマで判定されます。また、理由には、定義を参照している場所の名前が入り、`minLength:folder.name` のようになります。
+- `export-openapi` は、定義を `components.schemas` に、`$ref` を `#/components/schemas/<Name>` として出力します。なお、同じ名前のスキーマが仕様ファイルの間で異なる場合は、エラーを報告します。
+
+生成されるコードでは、定義ごとに、その名前のコードが 1 つ作成されます。
+
+| 言語 | データ型が `object` の定義 | そのほかのデータ型の定義 |
+| --- | --- | --- |
+| TypeScript | 定数とデータ型 | 定数とデータ型 |
+| Python | モデルクラス | データ型の別名 |
+| Java | レコード | 値を読み取るメソッド。Java にはデータ型の別名がないためです。 |
+
+定義は、自分自身を参照できます。`Folder` は直接参照していますが、ほかの定義を経由した参照も記述できます。このような定義には、次の規則が適用されます。
+
+- 定義には、大きさが有限の値が必要です。そのため、自分自身に戻る参照がすべて必須のプロパティを通る定義は、エラーになります。`minItems` が 1 以上の配列を通る場合も同じです。
+- テストパターンは、1 つの項目の中で入れ子になった同じ定義を、2 つ目まで対象にします。たとえば、`Folder` の中の 2 つ目の `Folder` にはテストパターンがあります。一方、3 つ目の `Folder` にはありません。
+- このような定義を持つ項目の値は、配列とオブジェクトを 100 階層まで入れ子にできます。階層数は、スカラー値が 0、`[]` と `{}` が 1 です。バリデーションコードは、スキーマで判定する前に、階層数が 100 を超える値を理由 `depth:<name>` で拒否します。`<name>` は項目の名前です。
+- テストパターンの行 `value:<name>:levels-100` は、100 階層の値を受理します。また、行 `value:<name>:levels-101` は、101 階層の値を拒否します。
+
 ## パターン
 
 `pattern` には、次の表の構文で正規表現を記述します。apitool は、TypeScript、Python、Java のバリデーションコードが同じ判定をするように、このパターンを各言語の構文に変換します。
@@ -704,6 +756,7 @@ output:
 | `<keyword>:<name>` | そのキーワードへの違反。`minimum:age` や `type:plan` のようになります。 |
 | `additionalProperties:<name>` | `properties` にないプロパティを持つオブジェクト |
 | `uniqueItems:<name>` | 等しい要素が2つある配列 |
+| `depth:<name>` | 自分自身を参照する定義を持つ項目で、配列とオブジェクトの入れ子が 100 階層を超える値 |
 | `rule:<id>` | その条件への違反 |
 
 項目の中の名前は、プロパティを「.」、配列の要素を `[]` で表します。たとえば、`required:address.city`、`minLength:tags[]`、`enum:lines[].sku` と表記されます。
@@ -1163,6 +1216,8 @@ Python のテストは、次のリクエストも送信します。
 | `nullable: true` | `type: [<type>, "null"]`。`enum` がある場合は、その要素に `null` が追加されます。 |
 | `example` | `examples` の要素 |
 | `type: any` | `type` のないスキーマ |
+| `definitions` | `components.schemas`。名前ごとに 1 つのスキーマになります。 |
+| `$ref` | `$ref: "#/components/schemas/<Name>"`。文書用のキーは、同じ階層に出力されます。`nullable: true` がある場合は、この参照が `type: "null"` と並ぶ `anyOf` の要素になります。 |
 | 項目の `description` と `deprecated` | パラメーターの同じキー。`body` の項目では、プロパティの同じキーです。 |
 | `schema` のないレスポンス | `content` のないレスポンス |
 | レスポンスの `headers` | レスポンスの `headers`。各ヘッダーに `schema` が出力され、必須のヘッダーには `required: true` も出力されます。 |
