@@ -224,19 +224,23 @@ function formBody(body: Json, indexed = false): string | undefined {
 }
 
 /** A valid value of `schema` that holds each place the schema declares: every property, one key of a map and 2 elements where the bounds allow them. */
-function fullValue(schema: Schema): Json {
-  let value: Json = baseValue(schema);
+function fullValue(schema: Schema, way: Way = NO_WAY): Json {
+  const here = enter(way, schema);
+  // A part that would hold a definition above the bound is left out, and so is an array of such parts.
+  const stands = (part: Schema): boolean => fits(part, here) && (part.type !== "array" || fits(part.items, enter(here, part)));
+  let value: Json = baseValue(schema, way);
   if (schema.type === "object") {
     const judged = schema.additionalProperties;
+    const held = schema.properties.filter((property) => schema.required.includes(property.name) || stands(property.schema));
     value = Object.fromEntries([
-      ...schema.properties.map((property): [string, Json] => [property.name, fullValue(property.schema)]),
-      ...(judged === undefined || judged === false ? [] : [[undeclaredName(schema), fullValue(judged)] as [string, Json]]),
+      ...held.map((property): [string, Json] => [property.name, fullValue(property.schema, here)]),
+      ...(judged === undefined || judged === false || !stands(judged) ? [] : [[undeclaredName(schema), fullValue(judged, here)] as [string, Json]]),
     ]);
-  } else if (schema.type === "array" && !schema.uniqueItems) {
+  } else if (schema.type === "array" && !schema.uniqueItems && fits(schema.items, here)) {
     const size = Math.min(Math.max(2, schema.minItems ?? 0), schema.maxItems ?? 2);
-    value = Array.from({ length: size }, () => fullValue(schema.items));
+    value = Array.from({ length: size }, () => fullValue(schema.items, here));
   }
-  return findViolation(schema, value) === null ? value : baseValue(schema);
+  return findViolation(schema, value) === null ? value : baseValue(schema, way);
 }
 
 /**

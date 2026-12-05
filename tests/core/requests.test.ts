@@ -673,3 +673,22 @@ describe("requestsJson of a response with a definition that refers to itself", (
     expect(JSON.parse(requests.requestsJson(recursive(folder), [])).responses.accepted).toEqual(expected);
   });
 });
+
+describe("requestCases for a form body with a definition that refers to itself", () => {
+  const spec = parseSpec(`endpoint: sample.form
+method: POST
+path: /sample
+requestContentType: application/x-www-form-urlencoded
+definitions:
+  Folder: { type: object, properties: { name: { type: string }, children: { type: array, items: { $ref: "#/definitions/Folder" } } } }
+input:
+  body:
+    folder: { required: true, schema: { $ref: "#/definitions/Folder" } }
+${OUTPUT}`);
+  const accepted: Pattern = { id: "sample.form/P1", row: "base", input: { body: { folder: { name: "x" } } }, expected: "accept", response: { status: 200 } };
+
+  it("returns a case with each place of the definition down to the second folder", () => {
+    const body = "folder%5Bname%5D=a&folder%5Bchildren%5D%5B0%5D%5Bname%5D=a&folder%5Bchildren%5D%5B1%5D%5Bname%5D=a";
+    expect(requests.requestCases(spec, [accepted]).find((entry) => entry.request.body === body)?.status).toBe(200);
+  });
+});
