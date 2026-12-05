@@ -2,7 +2,7 @@ import { stringify } from "yaml";
 import { fail } from "../core/errors.js";
 import { type ItemNode, itemNode, type Row } from "../core/matrix.js";
 import { translatePattern } from "../core/regex.js";
-import { contentTypeOf, type Definition, definitionSchema, JSON_TYPE, type Json, type ResponseDef, responsesOf, type Schema, type SecurityScheme, type Spec, targetParts } from "../core/schema.js";
+import { contentTypeOf, type Definition, definitionSchema, type Item, JSON_TYPE, type Json, type ResponseDef, responsesOf, rootItem, type Schema, type SecurityScheme, type Spec, targetParts } from "../core/schema.js";
 import type { GeneratedFile } from "./code.js";
 
 export interface Endpoint {
@@ -247,24 +247,22 @@ function operation({ spec, rows }: Endpoint): JsonObject {
     const items = spec.items.filter((item) => item.location === "body");
     // The fields of a form body that hold an object or an array are written with brackets.
     const bracketed = spec.requestContentType === undefined ? [] : items.filter((item) => item.schema.type === "object" || item.schema.type === "array");
+    const described = (item: Item): Schema => {
+      const schema = { ...item.schema };
+      if (item.description !== undefined) schema.description = item.description;
+      if (item.deprecated !== undefined) schema.deprecated = item.deprecated;
+      return schema;
+    };
+    const root = rootItem(spec);
+    const whole: Schema = root ? described(root) : { type: "object", properties: items.map((item) => ({ name: item.name, schema: described(item) })), required: items.filter((item) => item.required).map((item) => item.name) };
+    // A row without the item `$root` is a request without a body, which has no example.
+    const shown = root ? rows.filter((row) => Object.hasOwn(row.input, "body")) : rows;
     out.requestBody = {
       required: items.some((item) => item.required),
       content: {
         [spec.requestContentType ?? JSON_TYPE]: {
-          schema: jsonSchema(
-            {
-              type: "object",
-              properties: items.map((item) => {
-                const schema = { ...item.schema };
-                if (item.description !== undefined) schema.description = item.description;
-                if (item.deprecated !== undefined) schema.deprecated = item.deprecated;
-                return { name: item.name, schema };
-              }),
-              required: items.filter((item) => item.required).map((item) => item.name),
-            },
-            spec.definitions,
-          ),
-          examples: Object.fromEntries(rows.map((row) => [`P${row.no}`, { summary: row.row, value: row.input.body ?? {} }])),
+          schema: jsonSchema(whole, spec.definitions),
+          examples: Object.fromEntries(shown.map((row) => [`P${row.no}`, { summary: row.row, value: row.input.body ?? {} }])),
           ...(bracketed.length === 0 ? {} : { encoding: Object.fromEntries(bracketed.map((item) => [item.name, { style: "deepObject", explode: true }])) }),
         },
       },

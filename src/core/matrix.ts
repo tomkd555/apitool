@@ -1,7 +1,7 @@
 import { edgeChoices } from "./edges.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, ruleHolds, ruleSatisfied, type State, stateToInput } from "./judge.js";
-import { type Item, type Json, propertySuffix, responsesOf, type Rule, type Schema, type Spec } from "./schema.js";
+import { type Item, type Json, propertySuffix, responsesOf, rootItem, type Rule, type Schema, type Spec } from "./schema.js";
 import { baseValue, choices, hasValidBase, levelValue, padded, selected, selects, validValues, withHead } from "./values.js";
 import { enter, fits, holds, LEVEL_LIMIT, NO_WAY, refersToItself, type Way } from "./depth.js";
 
@@ -512,6 +512,8 @@ export function edgeRows(spec: Spec): EdgeRow[] {
   if (valid) {
     const input = stateToInput(spec, valid);
     for (const location of spec.locations) {
+      // The rows of the item `$root` hold the values of its location.
+      if (location === rootItem(spec)?.location) continue;
       const { [location]: _left, ...rest } = input;
       const reason = `type:${location}`;
       out.push({ row: `location:${location}:missing`, input: rest, expected: "reject", reason, status: rejected });

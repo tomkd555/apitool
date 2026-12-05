@@ -1,6 +1,6 @@
 import { decIsMultiple, decOf, MAX_SAFE } from "./decimal.js";
 import { compilePattern } from "./regex.js";
-import { type Json, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
+import { type Json, propertySuffix, rootItem, type Rule, type Schema, type Spec } from "./schema.js";
 import { LEVEL_LIMIT, levelsOf, refersToItself } from "./depth.js";
 
 /** A violated constraint. `at` is the suffix after the item name: ``, `.city`, `["a.b"]` or `[]`. */
@@ -178,13 +178,15 @@ export function ruleSatisfied(rule: Rule, state: State): boolean {
 
 export function stateToInput(spec: Spec, state: State): { [location: string]: { [item: string]: Json } } {
   const input: { [location: string]: { [item: string]: Json } } = {};
+  const root = rootItem(spec);
   for (const location of spec.locations) {
-    input[location] = {};
+    if (location !== root?.location) input[location] = {};
   }
   for (const item of spec.items) {
-    if (state.has(item.name)) {
-      (input[item.location] as { [item: string]: Json })[item.name] = state.get(item.name) as Json;
-    }
+    if (!state.has(item.name)) continue;
+    // The value of the item `$root` stands in the place of the items of its location.
+    if (item === root) (input as { [location: string]: Json })[item.location] = state.get(item.name) as Json;
+    else (input[item.location] as { [item: string]: Json })[item.name] = state.get(item.name) as Json;
   }
   return input;
 }
@@ -196,21 +198,24 @@ export function judgeInput(spec: Spec, input: Json): string[] {
   if (!isPlainObject(input)) {
     return ["type:input"];
   }
+  const root = rootItem(spec);
   for (const location of spec.locations) {
-    if (!isPlainObject(input[location])) {
+    if (location !== root?.location && !isPlainObject(input[location])) {
       reasons.push(`type:${location}`);
     }
   }
   for (const item of spec.items) {
-    const container = input[item.location];
+    // The input holds the value of the item `$root` under its location, and the other items inside the object of theirs.
+    const container = item === root ? input : input[item.location];
+    const key = item === root ? item.location : item.name;
     if (!isPlainObject(container)) {
       continue;
     }
-    if (!Object.hasOwn(container, item.name)) {
+    if (!Object.hasOwn(container, key)) {
       if (item.required) reasons.push(`required:${item.name}`);
       continue;
     }
-    const value = container[item.name] as Json;
+    const value = container[key] as Json;
     state.set(item.name, value);
     if (refersToItself(item.schema) && levelsOf(value) > LEVEL_LIMIT) {
       reasons.push(`depth:${item.name}`);

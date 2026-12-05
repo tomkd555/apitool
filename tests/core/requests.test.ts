@@ -788,3 +788,26 @@ output:
     expect(cases().find((entry) => JSON.stringify(entry.request.header) === JSON.stringify(header))?.status).toBe(status);
   });
 });
+
+describe("decodeRequest for the item $root", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+input:
+  body:
+    $root: { required: true, schema: { type: array, items: { type: integer } } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+
+  it.each<{ name: string; body: string | null; expected: Json }>([
+    { name: "the JSON value of the body as the value of the location", body: "[1]", expected: { body: [1] } },
+    { name: "an object as the value of the location", body: '{"a":1}', expected: { body: { a: 1 } } },
+    { name: "no body for a request without a body", body: null, expected: {} },
+    { name: "no body for an empty body text", body: "", expected: {} },
+    { name: "no body for a text that is no JSON", body: "[", expected: {} },
+  ])("returns $name", ({ body, expected }) => {
+    expect(requests.decodeRequest(spec, { path: {}, query: {}, header: {}, body })).toEqual(expected);
+  });
+});

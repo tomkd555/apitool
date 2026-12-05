@@ -360,3 +360,19 @@ describe("judgeInput with not", () => {
     expect(judge.judgeInput(small, input)).toEqual(expected);
   });
 });
+
+describe("judgeInput with the item $root", () => {
+  const rooted = fixtureSpec("root.body");
+  const path = { group: "a" };
+
+  it.each([
+    { name: "no reason for a body that meets the schema of the item", input: { path, body: [{ name: "a" }] }, expected: [] },
+    { name: "required with the name of the item for an input without body", input: { path }, expected: ["required:$root"] },
+    { name: "type with the name of the item for an object as the body", input: { path, body: {} }, expected: ["type:$root"] },
+    { name: "type with the name of the item for null as the body", input: { path, body: null }, expected: ["type:$root"] },
+    { name: "the keyword of the schema with the name of the item", input: { path, body: [] }, expected: ["minItems:$root"] },
+    { name: "the place of a property under the name of the item", input: { path, body: [{}] }, expected: ["required:$root[].name"] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(rooted, input)).toEqual(expected);
+  });
+});

@@ -304,6 +304,21 @@ input:
       schema: { type: string, minLength: 1 }
 ```
 
+An item named `$root` under `body` stands for the whole body. Its schema judges the body value, whatever its JSON type, and the reasons use the name, as in `minItems:$root` and `required:$root[].name`.
+
+```yaml
+input:
+  body:
+    $root:
+      required: true
+      schema: { type: array, minItems: 1, items: { type: object } }
+```
+
+- `$root` is the one item under `body`, and its `required` is `true`.
+- The name `$root` is an error under another location, and so is a `$root` with the `requestContentType` of a form.
+- The validator input holds the value of the item under `body` itself, as in `{ "body": [{ "name": "a" }] }`. An input without `body` is rejected with `required:$root`.
+- `export-openapi` writes the schema of the item as the schema of the request body.
+
 ### Styles of a query item
 
 `style` chooses how a request writes a query item of the type array or object. The validation code is the same for every style.
@@ -485,6 +500,8 @@ agreed:
 
 With `nullable: true` beside a `const` of any type, `null` is valid too. `export-openapi` writes such a schema with an `enum` of the value and `null`.
 
+The generated code gives a `const` a literal type in TypeScript, and in Python for a string. A `const` of another type in Python, and each `const` in Java, keeps the type of its schema.
+
 ### `array`
 
 | Keyword | Required | Value |
@@ -588,6 +605,8 @@ attributes:
 - The validators judge the key `__proto__` as a name outside the patterns.
 - In a schema under `input`, a `pattern` of a schema under `patternProperties` has its `examples` inside that schema.
 - An item of the style `deepObject` and a field of a form body take a schema without `patternProperties`.
+- In TypeScript, the generated code holds the properties that matched a pattern as the remaining keys of the object, beside its other properties outside `properties`. Python holds a `dict` field for each pattern, named `pattern_1`, `pattern_2` and so on. Java holds one `Map` component named `patternProperties`, which also takes the properties that a schema of `additionalProperties` judged.
+- In Java, the validator of the input checks `patternProperties`, `minProperties` and `maxProperties`. A record of a response holds its properties as given, and the generated tests give it the values that meet these keywords.
 
 ### `any`
 
@@ -769,6 +788,7 @@ reference:
 - An item of the style `deepObject` and a field of a form body take a schema without `not`.
 - An item written as `not` is an error in the `when` of a rule.
 - `export-openapi` writes the schema with the keyword `not`.
+- The generated code holds the value as it holds a value of the type [`any`](#any). In Java, the validator of the input checks `not`, and a record of a response holds the value as given.
 
 ## Patterns
 
@@ -986,11 +1006,12 @@ A `platform` argument outside the two values fails with the `argument` error `Sp
 The handler builds the input object of [Input validation](#input-validation), with one key for each location the spec declares.
 
 - `path`, `query` and `header` each become an object with the declared items found in the request. The handler looks up a path or query item by its exact name. For a header item, the lookup ignores ASCII case, and the value is stored under the name the spec writes. An item missing from the request is left out of the object.
-- An item whose schema `type` is `string` takes the text as received. An item of any other type takes the text read as JSON: `limit=5` gives the number `5`, `dry_run=true` the boolean `true`, and `tags=["a","b"]` an array. When the text of such an item fails to parse as JSON, the validator rejects the item for `type`.
+- An item whose schema `type` is `string` takes the text as received. An item of any other type takes the text read as JSON: `limit=5` gives the number `5`, `dry_run=true` the boolean `true`, and `tags=["a","b"]` an array. When the text of such an item fails to parse as JSON, the item takes the text itself. The validator then rejects the item for `type`. An item of the type `any`, or one written as `not`, takes that text as a string value.
 - `cookie` becomes an object with the declared items found in the `Cookie` header. The handler splits the text of the header at each `;` and removes the spaces and tabs around each part. A part is split at its first `=` into a name and a text, and the handler skips a part without `=`. The handler looks up a cookie by its exact name, and a name that the header repeats takes its last text. Quotes and percent sequences in a text stay as they are.
 - The AWS Lambda handler takes the cookies from `cookies` in payload version 2.0 and from the header `Cookie` in version 1.0.
 - A query item with a [style](#styles-of-a-query-item) is read by its style. The styles `form` and `deepObject` read every pair of the query. The AWS Lambda handler takes the pairs from `rawQueryString` in payload version 2.0 and from `multiValueQueryStringParameters` in version 1.0. The Azure Functions handlers take them from the URL of the request.
 - `body`: a request whose body is absent, `null` or empty text gives `{}`. Other body text is read as JSON, and the value is used as it is. When the text fails to parse as JSON, the handler omits the `body` key. The validator then rejects the input with `type:body`.
+- `body` with the item `$root`: the JSON value of the body text becomes the value of `body`. The handler leaves the `body` key out for a request whose body is absent, `null` or empty text, and for text that fails to parse as JSON. The validator then rejects the input with `required:$root`.
 - `body` with the [`requestContentType`](#requestcontenttype) `application/x-www-form-urlencoded`: other body text is read by the decoding rule. A body that the rule cannot read counts as text that fails to parse as JSON.
 - AWS Lambda: when `isBase64Encoded` is `true`, the handler first decodes the body from Base64 and then decodes the bytes as UTF-8 text. The handler decodes text in the standard Base64 alphabet with padding, whose length is a multiple of 4. Any other text, and bytes that fail to decode as UTF-8, count as text that fails to parse as JSON.
 - Azure Functions: the TypeScript and Python handlers read the body as bytes and decode them as UTF-8 text. Bytes that fail to decode as UTF-8 count as text that fails to parse as JSON. The Java handler takes the body as the `String` that the Azure Functions host has decoded, and doesn't run a UTF-8 check of its own.

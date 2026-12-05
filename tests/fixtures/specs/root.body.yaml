@@ -1,0 +1,29 @@
+endpoint: root.body
+method: POST
+path: /things/{group}
+input:
+  path:
+    group:
+      required: true
+      schema: { type: string, minLength: 1 }
+  body:
+    $root:
+      required: true
+      description: The things to create
+      schema:
+        type: array
+        minItems: 1
+        maxItems: 3
+        items:
+          type: object
+          required: [name]
+          properties:
+            name: { type: string, minLength: 1 }
+            size: { type: integer, minimum: 0 }
+output:
+  accepted:
+    status: 201
+    schema: { type: array, items: { type: object, required: [id], properties: { id: { type: integer } } } }
+  rejected:
+    status: 400
+    schema: { type: object, properties: { message: { type: string } } }

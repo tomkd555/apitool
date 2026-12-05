@@ -3,7 +3,7 @@ import { fieldText, formPairs, formSteps, formText, INDEX, type Pair, readFields
 import { findViolation, isWellFormed, judgeInput } from "./judge.js";
 import { outputRows, validBase } from "./matrix.js";
 import type { Pattern } from "./patterns.js";
-import { hasReplies, type Item, type Json, type Platform, responsesOf, type Schema, type Spec, styleElement } from "./schema.js";
+import { hasReplies, type Item, type Json, type Platform, responsesOf, rootItem, type Schema, type Spec, styleElement } from "./schema.js";
 import { baseValue, undeclaredName } from "./values.js";
 import { enter, holds, NO_WAY, type Way } from "./depth.js";
 
@@ -164,7 +164,8 @@ export function decodeRequest(spec: Spec, request: WireRequest): Json {
   for (const location of spec.locations) {
     if (location === "body") {
       if (request.body === null || request.body === "") {
-        input.body = {};
+        // A request without a body holds no value for the item `$root`.
+        if (rootItem(spec) === undefined) input.body = {};
       } else if (spec.requestContentType === undefined) {
         const parsed = parseJson(request.body);
         if (parsed.ok) input.body = parsed.value;

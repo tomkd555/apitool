@@ -145,6 +145,12 @@ export interface Item {
   style?: Style;
 }
 
+/** The name of the item under `body` whose schema judges the whole body. It is the one item of its location. */
+export const ROOT = "$root";
+
+/** The item whose value is the whole body, where the spec has one. */
+export const rootItem = (spec: Spec): Item | undefined => spec.items.find((item) => item.location === "body" && item.name === ROOT);
+
 export type Scalar = string | number | boolean;
 
 export interface Rule {

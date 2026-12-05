@@ -1445,3 +1445,21 @@ describe("parseSpec cookie", () => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
 });
+
+describe("parseSpec of the item $root", () => {
+  const bodied = (items: string, more = ""): string => `endpoint: sample.check\nmethod: POST\npath: /sample\n${more}input:\n${items}\n${OUTPUT}`;
+  const ROOT = "    $root: { required: true, schema: { type: array, items: { type: string } } }";
+
+  it("returns the item $root under body", () => {
+    expect(load.parseSpec(bodied(`  body:\n${ROOT}`)).items).toEqual([{ name: "$root", location: "body", required: true, schema: { type: "array", items: { type: "string" } } }]);
+  });
+
+  it.each([
+    { name: "the item $root with required false", text: bodied("  body:\n    $root: { required: false, schema: { type: object } }"), error: formatError("input.body.$root.required") },
+    { name: "the item $root under query", text: bodied("  query:\n    $root: { required: true, schema: { type: string } }"), error: formatError("input.query.$root") },
+    { name: "an item beside the item $root", text: bodied(`  body:\n${ROOT}\n    a: { required: false, schema: { type: string } }`), error: formatError("input.body.a") },
+    { name: "the item $root in a form body", text: bodied(`  body:\n${ROOT}`, "requestContentType: application/x-www-form-urlencoded\n"), error: formatError("input.body.$root") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});

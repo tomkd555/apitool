@@ -518,3 +518,20 @@ output:
     expect(row(name)).toMatchObject(expected);
   });
 });
+
+describe("buildMatrix for the item $root", () => {
+  const spec = fixtureSpec("root.body");
+  const row = (name: string) => matrix.buildMatrix(spec).find((entry) => entry.row === name)?.input;
+
+  it.each([
+    { name: "the value of the item as the body", row: "base", expected: { path: { group: "a" }, body: [{ name: "a" }] } },
+    { name: "an input without body for the missing item", row: "missing:$root", expected: { path: { group: "a" } } },
+    { name: "a value of another type as the body", row: "value:$root:wrong-type", expected: { path: { group: "a" }, body: "x" } },
+  ])("returns $name", ({ row: name, expected }) => {
+    expect(row(name)).toEqual(expected);
+  });
+
+  it("returns no edge row for the location of the item", () => {
+    expect(matrix.edgeRows(spec).filter((edge) => edge.row.startsWith("location:body"))).toEqual([]);
+  });
+});

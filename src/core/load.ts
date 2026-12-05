@@ -34,6 +34,8 @@ import {
   type ResponseHeader,
   type Platform,
   PLATFORMS,
+  ROOT,
+  rootItem,
   type Rule,
   type Scalar,
   isScalarSchema,
@@ -1134,6 +1136,11 @@ class Loader {
           input: true,
           itemExamples: { value: lookup(itemDef, "examples"), path: [...path, "examples"] },
         });
+        if (name === ROOT && location !== "body") {
+          this.error(path, 'Write the item "$root" under body: its schema is the schema of the whole body.');
+        } else if (name === ROOT && required === false) {
+          this.error([...path, "required"], 'Write true for "required" of the item "$root".');
+        }
         if (schema && location === "cookie" && !isScalarSchema(schema)) {
           this.error([...path, "schema"], "Write a schema of the type string, integer, number or boolean for an item under cookie.");
         } else if (schema && typeof required === "boolean") {
@@ -1156,6 +1163,10 @@ class Loader {
           items.push(item);
         }
       }
+    }
+    const beside = items.filter((item) => item.location === "body" && item.name !== ROOT);
+    if (beside.length > 0 && items.some((item) => item.location === "body" && item.name === ROOT)) {
+      this.error(["input", "body", (beside[0] as Item).name], 'Write the item "$root" as the one item under body.');
     }
     // The handlers read the items of the location cookie from that header.
     const cookieHeader = locations.includes("cookie") ? items.find((item) => item.location === "header" && asciiLower(item.name) === "cookie") : undefined;
@@ -1423,7 +1434,8 @@ class Loader {
     if (servers !== undefined) spec.servers = servers;
     if (definitions.length > 0) spec.definitions = definitions;
     if (requestContentType === FORM_TYPE) {
-      if (locations.includes("body")) spec.requestContentType = FORM_TYPE;
+      if (rootItem(spec)) this.error(["input", "body", ROOT], 'Write the item "$root" for a body of JSON. A form body has its fields as items.');
+      else if (locations.includes("body")) spec.requestContentType = FORM_TYPE;
       else this.error(["requestContentType"], 'Write "requestContentType" for a spec with "body" under "input".');
     }
     // The decoding rule reads the text of a place by the one type of its schema.

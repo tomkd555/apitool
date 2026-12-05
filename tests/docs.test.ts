@@ -938,3 +938,18 @@ describe("openapiDocument for the location cookie", () => {
     expect(parameters.find((entry: { name: string }) => entry.name === "visits")).toEqual({ name: "visits", in: "cookie", required: false, schema: { type: "integer", minimum: 0 }, examples: {} });
   });
 });
+
+describe("openapiDocument for the item $root", () => {
+  const spec = fixtureSpec("root.body");
+  const requestBody = () => parse(docs.openapiDocument([{ spec, rows: buildMatrix(spec) }])).paths["/things/{group}"].post.requestBody;
+  const content = () => requestBody().content["application/json"];
+
+  it.each([
+    { name: "the schema of the item as the schema of the body", read: () => ({ type: content().schema.type, description: content().schema.description, minItems: content().schema.minItems }), expected: { type: "array", description: "The things to create", minItems: 1 } },
+    { name: "a required body", read: () => requestBody().required, expected: true },
+    { name: "the value of the item as the example of a row", read: () => content().examples.P1.value, expected: [{ name: "a" }] },
+    { name: "no example for the row without the item", read: () => Object.hasOwn(content().examples, "P3"), expected: false },
+  ])("writes $name", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+});

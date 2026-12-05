@@ -1,7 +1,7 @@
 import { PictRunner } from "@takeyaqa/pict-wasm";
 import { judgeInput, ruleSatisfied, type State, stateToInput } from "./judge.js";
 import { adjust, baseState, edgeRows, type Row } from "./matrix.js";
-import type { Item, Json, Spec } from "./schema.js";
+import { type Item, type Json, rootItem, type Spec } from "./schema.js";
 import { baseValue, validValues } from "./values.js";
 
 export interface Pattern {
@@ -225,8 +225,10 @@ function describeTuple(params: Parameter[], tuple: Tuple): Missing {
 function inputState(spec: Spec, input: Json): State {
   const state: State = new Map();
   if (typeof input !== "object" || input === null || Array.isArray(input)) return state;
+  const root = rootItem(spec);
+  if (root && Object.hasOwn(input, root.location)) state.set(root.name, input[root.location] as Json);
   for (const item of spec.items) {
-    const container = input[item.location];
+    const container = item === root ? undefined : input[item.location];
     if (typeof container === "object" && container !== null && !Array.isArray(container) && Object.hasOwn(container, item.name)) {
       state.set(item.name, container[item.name] as Json);
     }
