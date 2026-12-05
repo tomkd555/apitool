@@ -139,7 +139,8 @@ class Loader {
   /** The definitions whose schema is under way: a reference to one of them gets an object without keys so far. */
   private readonly underWay = new Set<string>();
   private readonly pending: Array<() => void> = [];
-  private readonly joins: Array<() => void> = [];
+  /** The step that gives a schema the keys it takes from other schemas, for each schema that waits for them. */
+  private readonly fills = new Map<Schema, () => void>();
   /** The definitions read since no definition was under way. */
   private readonly batch: string[] = [];
 
@@ -525,10 +526,21 @@ class Loader {
     else this.pending.push(step);
   }
 
-  /** Runs `step`, which gives a schema the keys of a definition, once no definition is under way: the schema of a reference back has its keys then. */
-  private join(step: () => void): void {
-    if (this.underWay.size === 0) step();
-    else this.joins.push(step);
+  /**
+   * Has `step` give `schema` the keys it takes from other schemas, once no definition is under way: the schema of a
+   * reference back has its keys then. A step calls `fill` for each schema it takes keys from.
+   */
+  private join(schema: Schema, step: () => void): void {
+    this.fills.set(schema, step);
+    if (this.underWay.size === 0) this.fill(schema);
+  }
+
+  /** Runs the step that `schema` waits for, where it has one. */
+  private fill(schema: Schema): void {
+    const step = this.fills.get(schema);
+    // A schema that takes keys from itself finds no step on the way back.
+    this.fills.delete(schema);
+    step?.();
   }
 
   /** The schema of the definition `name` on one side, or `undefined` for a definition with an error. */
@@ -542,11 +554,17 @@ class Loader {
     this.underWay.add(`${name}:${input}`);
     const schema = this.schema(this.sources.get(name), ["definitions", name], { input, inDefinition: true });
     this.underWay.delete(`${name}:${input}`);
-    if (schema) this.join(() => Object.assign(holder, schema, { definition: name }));
-    else side.set(name, null);
+    if (schema) {
+      this.fills.set(holder, () => {
+        this.fill(schema);
+        Object.assign(holder, schema, { definition: name });
+      });
+    } else {
+      side.set(name, null);
+    }
     this.batch.push(name);
     if (this.underWay.size === 0) {
-      this.joins.splice(0).forEach((step) => step());
+      for (const waiting of [...this.fills.keys()]) this.fill(waiting);
       // Before a step walks a schema: a definition that every one of its values holds once more has no end.
       const batch = this.batch.splice(0);
       for (const done of [...this.sources.keys()].filter((known) => batch.includes(known))) {
@@ -575,9 +593,56 @@ class Loader {
     // A copy holds the keys beside the reference; the keys of the definition arrive once it is read.
     const copy = {} as Schema;
     const own = this.annotations(raw, path, copy);
-    this.join(() => Object.assign(copy, target, own, target.nullable || own.nullable ? { nullable: true } : {}));
+    this.join(copy, () => {
+      this.fill(target);
+      Object.assign(copy, target, own, target.nullable || own.nullable ? { nullable: true } : {});
+    });
     this.later(() => this.values(raw, path, copy));
     return this.errors.length === before ? copy : undefined;
+  }
+
+  /**
+   * Reads a schema written as `allOf`: one object schema with the properties and the required names of every member.
+   * A value then has one verdict however a language judges the members.
+   */
+  private allOf(raw: YamlMap, path: Path, ctx: SchemaContext): Schema | undefined {
+    const before = this.errors.length;
+    this.map(raw, path, ["allOf", "nullable", ...ANNOTATION_KEYS]);
+    if (ctx.itemExamples?.value !== undefined) this.error(ctx.itemExamples.path, 'Write "examples" for an item that has a pattern.');
+    const list = lookup(raw, "allOf");
+    if (!Array.isArray(list) || list.length < 2) {
+      this.error([...path, "allOf"], 'Write "allOf" as a list of 2 or more object schemas.');
+      return undefined;
+    }
+    const members = list.map((member, index) => this.schema(member, [...path, "allOf", index], this.inner(ctx)));
+    const schema: ObjectSchema = { type: "object", properties: [], required: [] };
+    this.annotations(raw, path, schema);
+    if (this.errors.length > before) return undefined;
+    // The members that refer to a definition under way have their keys once it is read.
+    this.join(schema, () => {
+      const joined: ObjectSchema[] = [];
+      (members as Schema[]).forEach((member, index) => {
+        this.fill(member);
+        const at = [...path, "allOf", index];
+        if (member.type !== "object") this.error(at, 'Write an object schema, or a "$ref" to one, for a member of "allOf".');
+        else if (member.nullable) this.error(at, 'Write "nullable" beside "allOf". A member of "allOf" takes none.');
+        else if (member.additionalProperties !== undefined) this.error(at, 'Leave "additionalProperties" out of a member of "allOf".');
+        else joined.push(member);
+      });
+      for (const member of joined) {
+        for (const property of member.properties) {
+          if (schema.properties.some((known) => known.name === property.name)) {
+            this.error([...path, "allOf"], `Give the members of "allOf" property names that differ: ${property.name}`);
+          } else {
+            schema.properties.push(property);
+          }
+        }
+        schema.required.push(...member.required);
+      }
+      schema.allOf = joined;
+    });
+    this.later(() => this.values(raw, path, schema));
+    return this.errors.length === before ? schema : undefined;
   }
 
   /** Reads `title`, `description`, the marks and `nullable` of `raw`, and returns the ones the file holds. */
@@ -622,6 +687,7 @@ class Loader {
       return undefined;
     }
     if (lookup(raw, "$ref") !== undefined) return this.reference(raw, path, ctx);
+    if (lookup(raw, "allOf") !== undefined) return this.allOf(raw, path, ctx);
     const type = lookup(raw, "type");
     if (!TYPES.includes(type as never)) {
       this.error(

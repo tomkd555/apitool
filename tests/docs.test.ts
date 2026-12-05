@@ -697,3 +697,29 @@ describe("documents of definitions and references", () => {
     expect(docs.markdownDocument([{ spec: plain, rows: buildMatrix(plain) }])).not.toContain("### Definitions");
   });
 });
+
+describe("documents of a schema written as allOf", () => {
+  const spec = fixtureSpec("composition.forms");
+  const endpoints = [{ spec, rows: buildMatrix(spec) }];
+  const document = () => parse(docs.openapiDocument(endpoints));
+  const REF = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+  const named = { type: "object", required: ["name"], properties: { name: { type: "string", minLength: 1, maxLength: 20 }, owner: { anyOf: [REF("Dog"), { type: "null" }] } } };
+  const indoor = { type: "object", properties: { indoor: { type: "boolean" } } };
+
+  it.each([
+    { name: "the members of a definition in file order", read: () => document().components.schemas.Dog, expected: { allOf: [REF("Animal"), named] } },
+    {
+      name: "null as a choice beside the members, with the keys for the documents",
+      read: () => document().paths["/pets"].post.requestBody.content["application/json"].schema.properties.cat,
+      expected: { anyOf: [{ allOf: [REF("Animal"), indoor] }, { type: "null" }], description: "A cat" },
+    },
+  ])("writes $name in the OpenAPI document", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+
+  it("returns a document that passes the OpenAPI 3.1 schema", async () => {
+    const result = await new Validator().validate(parse(docs.openapiDocument(endpoints)));
+
+    expect(result.valid).toBe(true);
+  });
+});

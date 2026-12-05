@@ -323,7 +323,7 @@ A schema is a mapping with a `type` and the keywords of that type. The keywords 
 | `object` | `properties`, `required`, `additionalProperties` |
 | `any` | none |
 
-Schemas nest to any depth through `items` and `properties`. A schema is also written as a `$ref` to one of the [definitions](#definitions-and-ref) of the file.
+Schemas nest to any depth through `items` and `properties`. A schema is also written as a `$ref` to one of the [definitions](#definitions-and-ref) of the file, or as [`allOf`](#allof).
 
 ### `title`
 
@@ -572,6 +572,32 @@ A definition may refer to itself. `Folder` does so directly, and a definition ma
 - The test patterns follow a definition down to its second use on one way from an item. The second `Folder` inside a `Folder` has patterns of its own, and a third has none.
 - The value of an item whose schema holds such a definition has 100 levels of arrays and objects at most, where a scalar has 0 levels and `[]` and `{}` have 1. Before the schema judges a value, a validator rejects one of more levels with the reason `depth:<name>`, and `<name>` is the item.
 - The test patterns hold the row `value:<name>:levels-100` with an accepted value of 100 levels and the row `value:<name>:levels-101` with a rejected value of 101 levels.
+
+### `allOf`
+
+A schema written as `allOf` holds a list of 2 or more object schemas. It accepts a value that each member of the list accepts. `allOf` stands in place of `type`.
+
+```yaml
+definitions:
+  Animal:
+    type: object
+    required: [id]
+    properties:
+      id: { type: integer, minimum: 1 }
+  Dog:
+    allOf:
+      - { $ref: "#/definitions/Animal" }
+      - type: object
+        required: [name]
+        properties:
+          name: { type: string, minLength: 1 }
+```
+
+- A member is a schema of the type `object`, a `$ref` to such a schema, or a schema written as `allOf`.
+- The property names of the members differ from each other. A property name in 2 members is an error.
+- `nullable` and the [keys for the documents](#keys-for-the-documents) stand beside `allOf`. A member with `nullable` or with `additionalProperties` is an error.
+- apitool judges the value as one object with the properties and the required names of every member. A rejected value has the reason of the first member that rejects it, in the order of the list, such as `required:dog.name`.
+- The generated code has one data type with the properties of every member, and `export-openapi` writes the members under `allOf`.
 
 ## Patterns
 
@@ -1180,6 +1206,7 @@ The document is OpenAPI 3.1.0, and some keys of a spec take another form in it:
 | `example` | A member of `examples` |
 | `type: any` | A schema without `type` |
 | `definitions` | `components.schemas`, with one schema for each name |
+| `allOf` | `allOf` with the members. With `nullable: true`, the list is a member of `anyOf` beside `type: "null"`. |
 | `$ref` | `$ref: "#/components/schemas/<Name>"`, with the keys for the documents beside it. With `nullable: true`, the reference is a member of `anyOf` beside `type: "null"`. |
 | `description` and `deprecated` of an item | The same keys of the parameter, or of the property for an item under `body` |
 | A response without `schema` | A response without `content` |

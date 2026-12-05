@@ -202,3 +202,31 @@ output:
     expect(judge.judgeInput(spec, { body })).toEqual(expected);
   });
 });
+
+describe("judgeInput of a schema written as allOf", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+input:
+  body:
+    pet:
+      required: false
+      schema:
+        allOf:
+          - { type: object, required: [id], properties: { id: { type: integer }, tag: { type: string } } }
+          - { type: object, required: [name], properties: { name: { type: string } } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+
+  it.each([
+    { name: "no reason for a value that every member accepts", pet: { id: 1, name: "a" }, expected: [] },
+    { name: "the reason of the second member for a value that the first accepts", pet: { id: 1 }, expected: ["required:pet.name"] },
+    { name: "the reason of the first member for a value that both reject", pet: { tag: 1, name: 1 }, expected: ["required:pet.id"] },
+    { name: "type for null", pet: null, expected: ["type:pet"] },
+    { name: "no reason for a property outside the members", pet: { id: 1, name: "a", aaa: 1 }, expected: [] },
+  ])("returns $name", ({ pet, expected }) => {
+    expect(judge.judgeInput(spec, { body: { pet } })).toEqual(expected);
+  });
+});

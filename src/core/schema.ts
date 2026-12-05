@@ -82,6 +82,8 @@ export interface ObjectSchema extends Common {
   required: string[];
   /** `false` refuses a property outside `properties`, and a schema judges it. Without the key such a property is ignored. */
   additionalProperties?: false | Schema;
+  /** The members of a schema written as `allOf`, in file order. `properties` and `required` hold theirs together. */
+  allOf?: ObjectSchema[];
 }
 
 /** A JSON value of any type, `null` included. It takes the keys for the documents alone. */

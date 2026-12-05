@@ -47,6 +47,11 @@ function writtenSchema(schema: Schema, definitions: Definition[]): JsonObject {
   }
   if (!schema.nullable) return out;
   delete out.nullable;
+  if (schema.type === "object" && schema.allOf !== undefined) {
+    // Without a type of its own, the schema takes null as one more choice beside its members.
+    const { allOf, ...beside } = out;
+    return { anyOf: [{ allOf: allOf as Json }, { type: "null" }], ...beside };
+  }
   // OpenAPI 3.1 writes a nullable value as a second type, and a closed list of values names null itself.
   out.type = [schema.type, "null"];
   if (Array.isArray(out.enum)) out.enum = [...out.enum, null];
@@ -83,11 +88,13 @@ function typedSchema(schema: Schema, definitions: Definition[]): JsonObject {
       return withExamples({ ...rest, items: jsonSchema(items, definitions) }, [example]);
     }
     case "object": {
-      const out: JsonObject = { type: "object" };
+      const out: JsonObject = schema.allOf === undefined ? { type: "object" } : { allOf: schema.allOf.map((member) => jsonSchema(member, definitions)) };
       for (const key of DOCUMENT_KEYS) {
         if (schema[key] !== undefined) out[key] = schema[key] as Json;
       }
       withExamples(out, [schema.example]);
+      // The members hold the properties of a schema written as `allOf`.
+      if (schema.allOf !== undefined) return out;
       if (schema.properties.length > 0) {
         out.properties = Object.fromEntries(schema.properties.map((property) => [property.name, jsonSchema(property.schema, definitions)]));
       }

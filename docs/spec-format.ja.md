@@ -323,7 +323,7 @@ __defineGetter__  __defineSetter__  __lookupGetter__  __lookupSetter__
 | `object` | `properties`、`required`、`additionalProperties` |
 | `any` | なし |
 
-また、スキーマは、`items` と `properties` を通して、何階層でも入れ子にできます。ファイルの[定義](#定義と-ref)への `$ref` としても記述できます。
+また、スキーマは、`items` と `properties` を通して、何階層でも入れ子にできます。ファイルの[定義](#定義と-ref)への `$ref`、または [`allOf`](#allof) としても記述できます。
 
 ### `title`
 
@@ -572,6 +572,32 @@ input:
 - テストパターンは、1 つの項目の中で入れ子になった同じ定義を、2 つ目まで対象にします。たとえば、`Folder` の中の 2 つ目の `Folder` にはテストパターンがあります。一方、3 つ目の `Folder` にはありません。
 - このような定義を持つ項目の値は、配列とオブジェクトを 100 階層まで入れ子にできます。階層数は、スカラー値が 0、`[]` と `{}` が 1 です。バリデーションコードは、スキーマで判定する前に、階層数が 100 を超える値を理由 `depth:<name>` で拒否します。`<name>` は項目の名前です。
 - テストパターンの行 `value:<name>:levels-100` は、100 階層の値を受理します。また、行 `value:<name>:levels-101` は、101 階層の値を拒否します。
+
+### `allOf`
+
+`allOf` を記述したスキーマは、2 つ以上のオブジェクトのスキーマのリストを持ちます。このスキーマは、リストのすべてのメンバーが受理する値を受理します。`allOf` は、`type` の代わりに記述します。
+
+```yaml
+definitions:
+  Animal:
+    type: object
+    required: [id]
+    properties:
+      id: { type: integer, minimum: 1 }
+  Dog:
+    allOf:
+      - { $ref: "#/definitions/Animal" }
+      - type: object
+        required: [name]
+        properties:
+          name: { type: string, minLength: 1 }
+```
+
+- メンバーには、データ型が `object` のスキーマ、そのスキーマへの `$ref`、`allOf` を記述したスキーマを指定できます。
+- プロパティ名は、メンバーの間で重複しないように指定します。2 つのメンバーに同じプロパティ名があると、エラーになります。
+- `nullable` と[文書用のキー](#文書用のキー)は、`allOf` と同じ階層に記述します。メンバーに `nullable` または `additionalProperties` を記述すると、エラーになります。
+- apitool は、すべてのメンバーのプロパティと必須の名前を持つ 1 つのオブジェクトとして、値を判定します。拒否する値の理由は、リストの順で最初に拒否するメンバーの理由で、`required:dog.name` のようになります。
+- 生成されるコードは、すべてのメンバーのプロパティを持つ 1 つのデータ型になります。また、`export-openapi` は、メンバーを `allOf` に出力します。
 
 ## パターン
 
@@ -1217,6 +1243,7 @@ Python のテストは、次のリクエストも送信します。
 | `example` | `examples` の要素 |
 | `type: any` | `type` のないスキーマ |
 | `definitions` | `components.schemas`。名前ごとに 1 つのスキーマになります。 |
+| `allOf` | メンバーを持つ `allOf`。`nullable: true` がある場合は、このリストが `type: "null"` と並ぶ `anyOf` の要素になります。 |
 | `$ref` | `$ref: "#/components/schemas/<Name>"`。文書用のキーは、同じ階層に出力されます。`nullable: true` がある場合は、この参照が `type: "null"` と並ぶ `anyOf` の要素になります。 |
 | 項目の `description` と `deprecated` | パラメーターの同じキー。`body` の項目では、プロパティの同じキーです。 |
 | `schema` のないレスポンス | `content` のないレスポンス |

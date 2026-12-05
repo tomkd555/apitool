@@ -1081,3 +1081,56 @@ describe("parseSpec of a definition that refers to itself", () => {
     );
   });
 });
+
+describe("parseSpec allOf", () => {
+  /** A spec with the definitions `Base` and `Closed` and the body item `a`. */
+  const using = (a: string, more = ""): string =>
+    `endpoint: sample.check\nmethod: POST\npath: /sample\ndefinitions:\n  Base: { type: object, required: [id], properties: { id: { type: integer } } }\n  Closed: { type: object, additionalProperties: false, properties: { x: { type: string } } }\n${more}` +
+    `input:\n  body:\n    a:\n      required: false\n      schema: ${a}\n${OUTPUT}`;
+  const BASE = '{ $ref: "#/definitions/Base" }';
+  const NAMED = "{ type: object, required: [name], properties: { name: { type: string }, note: { type: string } } }";
+  const schemaOfItem = (text: string) => load.parseSpec(text).items[0]?.schema as ObjectSchema;
+  const id = { name: "id", schema: { type: "integer" } };
+  const name = { name: "name", schema: { type: "string" } };
+  const note = { name: "note", schema: { type: "string" } };
+
+  it("returns one object schema with the properties and the required names of the members in file order", () => {
+    expect(schemaOfItem(using(`{ allOf: [${BASE}, ${NAMED}] }`))).toMatchObject({ type: "object", properties: [id, name, note], required: ["id", "name"] });
+  });
+
+  it("returns the members in file order", () => {
+    expect(schemaOfItem(using(`{ allOf: [${BASE}, ${NAMED}] }`)).allOf).toEqual([
+      { type: "object", definition: "Base", properties: [id], required: ["id"] },
+      { type: "object", properties: [name, note], required: ["name"] },
+    ]);
+  });
+
+  it("returns nullable and the keys for the documents beside the list", () => {
+    expect(schemaOfItem(using(`{ allOf: [${BASE}, ${NAMED}], nullable: true, description: aaa }`))).toMatchObject({ nullable: true, description: "aaa", properties: [id, name, note] });
+  });
+
+  it("returns the properties of a member that is written as allOf itself", () => {
+    expect(schemaOfItem(using(`{ allOf: [{ allOf: [${BASE}, ${NAMED}] }, { type: object, properties: { more: { type: boolean } } }] }`)).properties.map((property) => property.name)).toEqual(["id", "name", "note", "more"]);
+  });
+
+  it("returns the properties of a member that refers to a definition written below the one that holds the list", () => {
+    const text = using('{ $ref: "#/definitions/Dog" }', `  Dog: { allOf: [{ $ref: "#/definitions/Tail" }, ${NAMED}] }\n  Tail: { type: object, properties: { owner: { $ref: "#/definitions/Dog" } } }\n`);
+
+    expect(schemaOfItem(text).properties.map((property) => property.name)).toEqual(["owner", "name", "note"]);
+  });
+
+  it.each([
+    { name: "a list of 1 member", a: `{ allOf: [${BASE}] }`, location: "input.body.a.schema.allOf" },
+    { name: "a value that is no list", a: `{ allOf: ${BASE} }`, location: "input.body.a.schema.allOf" },
+    { name: "a member of a scalar type", a: `{ allOf: [${BASE}, { type: string }] }`, location: "input.body.a.schema.allOf[1]" },
+    { name: "a member with nullable", a: `{ allOf: [${BASE}, { type: object, nullable: true }] }`, location: "input.body.a.schema.allOf[1]" },
+    { name: "a member that refuses other properties", a: `{ allOf: [${BASE}, { $ref: "#/definitions/Closed" }] }`, location: "input.body.a.schema.allOf[1]" },
+    { name: "a member with a schema for its other properties", a: `{ allOf: [${BASE}, { type: object, additionalProperties: { type: string } }] }`, location: "input.body.a.schema.allOf[1]" },
+    { name: "2 members with one property name", a: `{ allOf: [${BASE}, { type: object, properties: { id: { type: string } } }] }`, location: "input.body.a.schema.allOf" },
+    { name: "a type beside the list", a: `{ allOf: [${BASE}, ${NAMED}], type: object }`, location: "input.body.a.schema.type" },
+    { name: "a default that a member rejects", a: `{ allOf: [${BASE}, ${NAMED}], default: { id: 1 } }`, location: "input.body.a.schema.default" },
+    { name: "an error inside a member", a: `{ allOf: [${BASE}, { type: object, properties: { name: { type: text } } }] }`, location: "input.body.a.schema.allOf[1].properties.name.type" },
+  ])("raises $name", ({ a, location }) => {
+    expect(() => load.parseSpec(using(a))).toThrow(formatError(location));
+  });
+});

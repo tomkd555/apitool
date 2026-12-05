@@ -1,0 +1,45 @@
+endpoint: composition.forms
+method: POST
+path: /pets
+definitions:
+  Animal:
+    type: object
+    required: [id]
+    properties:
+      id: { type: integer, minimum: 1 }
+      tag: { type: string, minLength: 1 }
+  Dog:
+    allOf:
+      - { $ref: "#/definitions/Animal" }
+      - type: object
+        required: [name]
+        properties:
+          name: { type: string, minLength: 1, maxLength: 20 }
+          owner: { $ref: "#/definitions/Dog", nullable: true }
+input:
+  body:
+    dog:
+      required: true
+      schema: { $ref: "#/definitions/Dog" }
+    cat:
+      required: false
+      schema:
+        allOf:
+          - { $ref: "#/definitions/Animal" }
+          - type: object
+            properties:
+              indoor: { type: boolean }
+        nullable: true
+        description: A cat
+output:
+  accepted:
+    status: 201
+    schema: { $ref: "#/definitions/Dog" }
+  rejected:
+    status: 400
+    schema:
+      type: object
+      properties:
+        errors:
+          type: array
+          items: { type: string }
