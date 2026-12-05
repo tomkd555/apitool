@@ -1,3 +1,4 @@
+import { toText } from "./json.js";
 import { PictRunner } from "@takeyaqa/pict-wasm";
 import { judgeInput, ruleSatisfied, type State, stateToInput } from "./judge.js";
 import { adjust, baseState, edgeRows, type Row } from "./matrix.js";
@@ -52,7 +53,7 @@ function parameters(spec: Spec): Parameter[] {
 
 function sameSlot(a: Slot, b: Slot): boolean {
   if (a === UNSPECIFIED || b === UNSPECIFIED) return a === b;
-  return JSON.stringify(a) === JSON.stringify(b);
+  return toText(a) === toText(b);
 }
 
 function slotOf(state: State, item: Item): Slot {
@@ -306,5 +307,5 @@ export function checkCoverage(spec: Spec, rows: Row[], patterns: Pattern[]): Che
 
 /** The content of a `<endpoint>.patterns.json` file. */
 export function patternsJson(patterns: Pattern[]): string {
-  return `${JSON.stringify(patterns, null, 2)}\n`;
+  return `${toText(patterns, 2)}\n`;
 }

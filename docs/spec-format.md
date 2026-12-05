@@ -523,7 +523,7 @@ A string value with a surrogate outside a pair violates `type` under every strin
 
 ### `integer` and `number`
 
-An `integer` value is a number with no fraction whose absolute value is at most 9007199254740991. A `number` value is any finite number.
+An `integer` value is a number with no fraction whose absolute value is at most 9007199254740991. With `format: int64`, it is an integer from -9223372036854775808 to 9223372036854775807. A `number` value is any finite number.
 
 | Keyword | Value |
 | --- | --- |
@@ -531,12 +531,13 @@ An `integer` value is a number with no fraction whose absolute value is at most 
 | `exclusiveMinimum`, `exclusiveMaximum` | The bound; the bound itself is rejected |
 | `multipleOf` | A value above 0. The value under test must be a multiple of it. |
 | `enum` | A list of one or more distinct numbers. The value must equal one member. `2` and `2.0` are the same number. |
-| `format` | A string of one or more characters, such as `int64` or `double`. It is a note for the documents. |
+| `format` | A string of one or more characters, such as `int32` or `double`. It is a note for the documents. The one exception is `int64` on an `integer`, which widens the range of the value. |
 | `const` | A number. The value must equal it. `2` and `2.0` are the same number. |
 
 - A schema takes one lower bound and one upper bound: `minimum` and `exclusiveMinimum` exclude each other, and so do `maximum` and `exclusiveMaximum`. The lower bound is at most the upper bound.
 - Write bounds and `multipleOf` in decimal notation, such as `18`, `-1.5` and `1e3`. `0x10`, `.inf` and `.nan` are errors.
 - For `integer`, each bound and `multipleOf` is an integer with an absolute value of at most 9007199254740991.
+- With `format: int64`, a bound, a member of `enum` and the `const` are integers from -9223372036854775808 to 9223372036854775807. `multipleOf` keeps the limit of 9007199254740991.
 - For `number`, each bound and `multipleOf` is written with at most 15 digits, counted from its first non-zero digit to its last one, and `multipleOf` has at most 6 decimal places.
 - With `multipleOf`, every bound is itself a multiple of it: `{ type: integer, minimum: 1, multipleOf: 5 }` is an error.
 - A schema under `input` leaves at least one valid value: `{ type: integer, exclusiveMinimum: 0, exclusiveMaximum: 1 }` is an error.

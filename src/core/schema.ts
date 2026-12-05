@@ -12,7 +12,10 @@ export type Lang = (typeof LANGS)[number];
 export const PLATFORMS = ["aws-lambda", "azure-functions"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
-export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+/** A number of a JSON text. An integer whose digits the JSON text of a double would change is a bigint; `numOf` in `json.ts` gives that form. */
+export type Num = number | bigint;
+
+export type Json = null | boolean | Num | string | Json[] | { [key: string]: Json };
 
 /** Keys that go to the documents. They leave the verdict of a value as it is. */
 export interface Annotations {
@@ -55,16 +58,22 @@ export interface StringSchema extends Common {
 
 export interface NumericSchema extends Common {
   type: "integer" | "number";
-  minimum?: number;
-  maximum?: number;
-  exclusiveMinimum?: number;
-  exclusiveMaximum?: number;
+  minimum?: Num;
+  maximum?: Num;
+  exclusiveMinimum?: Num;
+  exclusiveMaximum?: Num;
   multipleOf?: number;
   /** One or more distinct members, each valid under the other keywords. */
-  enum?: number[];
+  enum?: Num[];
   /** The one value of the schema. It meets the other keywords. */
-  const?: number;
+  const?: Num;
 }
+
+export const INT64_MAX = 9223372036854775807n;
+export const INT64_MIN = -9223372036854775808n;
+
+/** Whether `schema` is an integer of 64 bits, whose values reach past the integers that a double holds exactly. */
+export const isInt64 = (schema: Schema): boolean => schema.type === "integer" && schema.formatHint === "int64";
 
 export interface BooleanSchema extends Common {
   type: "boolean";
@@ -151,7 +160,7 @@ export const ROOT = "$root";
 /** The item whose value is the whole body, where the spec has one. */
 export const rootItem = (spec: Spec): Item | undefined => spec.items.find((item) => item.location === "body" && item.name === ROOT);
 
-export type Scalar = string | number | boolean;
+export type Scalar = string | Num | boolean;
 
 /** One condition of a rule: the item has `value`, or the input holds the item (`present` true) or lacks it (false). */
 export type When = { item: string; value: Scalar; present?: undefined } | { item: string; present: boolean; value?: undefined };

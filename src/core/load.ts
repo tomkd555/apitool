@@ -1,5 +1,6 @@
 import { type Document, isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 import { decCmp, decIsMultiple, decOf, decParse, decSignificantDigits, MAX_SAFE } from "./decimal.js";
+import { numOf } from "./json.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, isWellFormed } from "./judge.js";
 import { asciiLower, handlerProblems, HEADER_NAME } from "./requests.js";
@@ -27,8 +28,12 @@ import {
   OAUTH_FLOWS,
   type OAuthFlow,
   type ObjectSchema,
+  INT64_MAX,
+  INT64_MIN,
+  isInt64,
   JSON_TYPE,
   MULTIPART_TYPE,
+  type Num,
   isBinary,
   partSchema,
   TEXT_TYPE,
@@ -301,6 +306,7 @@ class Loader {
     const before = this.errors.length;
     this.formatHint(schema, lookup(map, "format"), path);
     const keys = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "const"] as const;
+    const wide = isInt64(schema);
     for (const key of keys) {
       const value = lookup(map, key);
       if (value === undefined) continue;
@@ -309,6 +315,10 @@ class Loader {
       const exact = text !== undefined && DECIMAL.test(text) ? written(text) : undefined;
       if (typeof value !== "number" || !Number.isFinite(value)) {
         this.error([...path, key], `Write a number for "${key}".`);
+      } else if (wide && key !== "multipleOf") {
+        // The text gives the integer itself, where the double of YAML holds the nearest one.
+        if (exact === undefined || exact.s !== 0 || exact.m < INT64_MIN || exact.m > INT64_MAX) this.error([...path, key], `Write "${key}" of an integer of the format int64 as a decimal integer from ${INT64_MIN} to ${INT64_MAX}.`);
+        else schema[key] = numOf(exact.m);
       } else if (type === "integer" && (!Number.isInteger(value) || Math.abs(value) > MAX_SAFE || exact === undefined || decCmp(exact, decOf(value)) !== 0)) {
         this.error([...path, key], `Write "${key}" of an integer as a decimal integer with an absolute value of at most ${MAX_SAFE}.`);
       } else if (type === "number" && (exact === undefined || decCmp(exact, decOf(value)) !== 0 || decSignificantDigits(exact) > 15)) {
@@ -342,15 +352,24 @@ class Loader {
     }
     const lower = schema.minimum ?? schema.exclusiveMinimum;
     const upper = schema.maximum ?? schema.exclusiveMaximum;
-    const members = lookup(map, "enum");
+    const listed = lookup(map, "enum");
+    // A member of an integer of the format int64 is the integer that the file writes.
+    const members =
+      wide && Array.isArray(listed)
+        ? listed.map((member: unknown, index): unknown => {
+            const text = this.source([...path, "enum", index]);
+            const exact = typeof member === "number" && text !== undefined && DECIMAL.test(text) ? written(text) : undefined;
+            return exact !== undefined && exact.s === 0 ? numOf(exact.m) : member;
+          })
+        : listed;
     if (members !== undefined) {
-      if (!Array.isArray(members) || members.length === 0 || members.some((member) => typeof member !== "number") || new Set(members).size !== members.length) {
+      if (!Array.isArray(members) || members.length === 0 || members.some((member) => typeof member !== "number" && typeof member !== "bigint") || new Set(members).size !== members.length) {
         this.error([...path, "enum"], `Write "enum" as a list of one or more distinct ${type === "integer" ? "integers" : "numbers"}.`);
       } else if (this.errors.length === before && schema.const === undefined && !(lower !== undefined && upper !== undefined && lower > upper)) {
-        (members as number[]).forEach((member, index) => {
+        (members as Num[]).forEach((member, index) => {
           if (findViolation(schema, member) !== null) this.error([...path, "enum", index], 'Write members of "enum" that meet the other keywords of the schema.');
         });
-        schema.enum = members as number[];
+        schema.enum = members as Num[];
       }
     }
     if (schema.const !== undefined && members !== undefined) {

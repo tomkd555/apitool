@@ -1,6 +1,7 @@
 import { decOf, decQuotient, MAX_SAFE, nextDouble } from "./decimal.js";
 import { type ItemNode, itemNode } from "./matrix.js";
-import { type Item, type Json, type NumericSchema, type ObjectSchema, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
+import { numOf } from "./json.js";
+import { INT64_MAX, INT64_MIN, isInt64, type Item, type Json, type Num, type NumericSchema, type ObjectSchema, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
 import { ANY_VALUES, baseValue, choices, duplicated, keyOf, nonMember, objectOf, otherThanConst, padded, selects, undeclaredName, validValues } from "./values.js";
 import { enter, fits, holds, NO_WAY, type Way } from "./depth.js";
 
@@ -10,7 +11,7 @@ import { enter, fits, holds, NO_WAY, type Way } from "./depth.js";
  */
 export type Gen =
   /** `k` * `times` + `r`, with integers `k` in [min, max] and `r` in `plus` (0 without it). */
-  | { g: "int"; min: number; max: number; times: number; plus?: [number, number] }
+  | { g: "int"; min: Num; max: Num; times: number; plus?: [number, number] }
   /** A double in the range, bounds included. A missing bound is the largest finite magnitude. */
   | { g: "double"; min?: number; max?: number }
   /** `k` * mantissa * 10^-scale, with integer `k` in [min, max]; with `odd`, 2`k`+1 takes the place of `k`. */
@@ -77,13 +78,17 @@ function integerRange(schema: NumericSchema): { min: bigint; max: bigint; step: 
       ? BigInt(schema.minimum)
       : schema.exclusiveMinimum !== undefined
         ? BigInt(schema.exclusiveMinimum) + 1n
-        : -BigInt(MAX_SAFE);
+        : isInt64(schema)
+          ? INT64_MIN
+          : -BigInt(MAX_SAFE);
   const high =
     schema.maximum !== undefined
       ? BigInt(schema.maximum)
       : schema.exclusiveMaximum !== undefined
         ? BigInt(schema.exclusiveMaximum) - 1n
-        : BigInt(MAX_SAFE);
+        : isInt64(schema)
+          ? INT64_MAX
+          : BigInt(MAX_SAFE);
   return { min: ceilDiv(low, step), max: floorDiv(high, step), step };
 }
 
@@ -95,7 +100,7 @@ function integerRange(schema: NumericSchema): { min: bigint; max: bigint; step: 
 function decimalRange(schema: NumericSchema): { min: bigint; max: bigint; mantissa: bigint; scale: number; limit: bigint } {
   const unit = decOf(schema.multipleOf as number);
   const limit = DECIMAL_LIMIT / unit.m;
-  const quotient = (bound: number): bigint => decQuotient(decOf(bound), unit);
+  const quotient = (bound: Num): bigint => decQuotient(decOf(bound), unit);
   const min =
     schema.minimum !== undefined ? quotient(schema.minimum) : schema.exclusiveMinimum !== undefined ? quotient(schema.exclusiveMinimum) + 1n : -limit;
   const max =
@@ -105,7 +110,7 @@ function decimalRange(schema: NumericSchema): { min: bigint; max: bigint; mantis
 
 function intGen(min: bigint, max: bigint, times: bigint, plus?: [number, number]): Gen | null {
   if (min > max) return null;
-  const gen: Gen = { g: "int", min: Number(min), max: Number(max), times: Number(times) };
+  const gen: Gen = { g: "int", min: numOf(min), max: numOf(max), times: Number(times) };
   if (plus) gen.plus = plus;
   return gen;
 }
@@ -129,10 +134,10 @@ function validNumeric(schema: NumericSchema): Gen {
   if (schema.multipleOf === undefined) {
     // An exclusive bound becomes the neighbouring double, so that -0 never stands in for a value below 0.
     const gen: Gen = { g: "double" };
-    if (schema.minimum !== undefined) gen.min = schema.minimum;
-    if (schema.exclusiveMinimum !== undefined) gen.min = nextDouble(schema.exclusiveMinimum, true);
-    if (schema.maximum !== undefined) gen.max = schema.maximum;
-    if (schema.exclusiveMaximum !== undefined) gen.max = nextDouble(schema.exclusiveMaximum, false);
+    if (schema.minimum !== undefined) gen.min = schema.minimum as number;
+    if (schema.exclusiveMinimum !== undefined) gen.min = nextDouble(schema.exclusiveMinimum as number, true);
+    if (schema.maximum !== undefined) gen.max = schema.maximum as number;
+    if (schema.exclusiveMaximum !== undefined) gen.max = nextDouble(schema.exclusiveMaximum as number, false);
     return gen;
   }
   const { min, max, mantissa, scale, limit } = decimalRange(schema);
@@ -216,7 +221,7 @@ function numericViolation(schema: NumericSchema, keyword: string): Gen | null {
   const inclusive = keyword === "exclusiveMinimum" || keyword === "exclusiveMaximum";
   if (schema.type === "integer") {
     const { min, max, step } = integerRange(schema);
-    const edge = BigInt(MAX_SAFE) / step;
+    const edge = (isInt64(schema) ? INT64_MAX : BigInt(MAX_SAFE)) / step;
     if (keyword === "multipleOf") {
       if (step === 1n) return null;
       return intGen(clamp(min, -edge, edge), clamp(max, -edge, edge) - 1n, step, [1, Number(step) - 1]);

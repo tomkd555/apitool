@@ -2,7 +2,7 @@ import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { findViolation } from "../core/judge.js";
 import { outputRows, whenValue } from "../core/matrix.js";
 import { compilePattern, translatePattern } from "../core/regex.js";
-import { bodyForm, camelName, className, type Definition, definitionSchema, type Json, type ObjectSchema, ROOT, rootItem, type ResponseDef, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
+import { bodyForm, camelName, className, type Definition, definitionSchema, type Json, type Num, type ObjectSchema, ROOT, rootItem, type ResponseDef, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 import { handlerFiles, handlerTestFiles } from "./java-handler.js";
@@ -1493,9 +1493,9 @@ function validatorFile(spec: Spec): GeneratedFile {
   return w.file(`main/java/${PACKAGE_PATH}/${owner}.java`);
 }
 
-const long = (value: number): string => `${value}L`;
+const long = (value: Num): string => `${value}L`;
 
-function double(value: number): string {
+function double(value: Num): string {
   const text = String(value);
   return /^-?[0-9]+$/.test(text) ? `${text}.0` : text;
 }

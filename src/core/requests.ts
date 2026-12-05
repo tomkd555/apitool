@@ -1,3 +1,4 @@
+import { fromText, toText } from "./json.js";
 import type { ErrorItem } from "./errors.js";
 import { fieldText, formPairs, formSteps, formText, INDEX, type Pair, type Read, readFields, readText, writePairs } from "./forms.js";
 import { findViolation, isWellFormed, judgeInput } from "./judge.js";
@@ -103,7 +104,7 @@ export function handlerProblems(spec: Spec, platform: Platform): ErrorItem[] {
 
 function parseJson(text: string): { ok: true; value: Json } | { ok: false } {
   try {
-    return { ok: true, value: JSON.parse(text) as Json };
+    return { ok: true, value: fromText(text) as Json };
   } catch {
     return { ok: false };
   }
@@ -239,7 +240,7 @@ function fieldParts(spec: Spec, body: Json): Part[] | undefined {
     if (!isWellFormed(name) || /["\r\n;]/.test(name)) return undefined;
     for (const element of item?.schema.type === "array" && Array.isArray(value) ? value : [value]) {
       const bytes = schema && isBinary(schema) && typeof element === "string" ? fromBase64(element) : undefined;
-      const text = schema?.type === "string" && typeof element === "string" ? element : JSON.stringify(element);
+      const text = schema?.type === "string" && typeof element === "string" ? element : toText(element);
       if (bytes === undefined && !isWellFormed(text)) return undefined;
       const content = bytes ?? toBytes(text);
       if (`\r\n${content}`.includes(`\r\n--${BOUNDARY}`)) return undefined;
@@ -390,7 +391,7 @@ function buildRequest(spec: Spec, input: Json): WireRequest | undefined {
         for (const [pairName, text] of pairs) addQuery(request.query, pairName, text, item.style === "form");
         continue;
       }
-      const text = item?.schema.type === "string" && typeof value === "string" ? value : JSON.stringify(value);
+      const text = item?.schema.type === "string" && typeof value === "string" ? value : toText(value);
       if (!isWellFormed(name) || !isWellFormed(text)) return undefined;
       if (location === "header" && !(HEADER_NAME.test(name) && HEADER_TEXT.test(text))) return undefined;
       request[location][name] = text;
@@ -400,14 +401,14 @@ function buildRequest(spec: Spec, input: Json): WireRequest | undefined {
     if (!isObject(input.cookie)) return undefined;
     const pairs = Object.entries(input.cookie).map(([name, value]): Pair => {
       const item = spec.items.find((candidate) => candidate.location === "cookie" && candidate.name === name);
-      return [name, item?.schema.type === "string" && typeof value === "string" ? value : JSON.stringify(value)];
+      return [name, item?.schema.type === "string" && typeof value === "string" ? value : toText(value)];
     });
     if (pairs.some(([name, text]) => !HEADER_NAME.test(name) || !COOKIE_TEXT.test(text))) return undefined;
     if (pairs.length > 0) request.header[COOKIE] = pairs.map((pair) => pair.join("=")).join("; ");
   }
   if (spec.locations.includes("body") && Object.hasOwn(input, "body")) {
     if (spec.requestContentType === BINARY_TYPE) {
-      const text = typeof input.body === "string" ? input.body : JSON.stringify(input.body);
+      const text = typeof input.body === "string" ? input.body : toText(input.body);
       if (!isWellFormed(text)) return undefined;
       putBytes(request, (typeof input.body === "string" ? fromBase64(input.body) : undefined) ?? toBytes(text));
     } else if (spec.requestContentType === MULTIPART_TYPE) {
@@ -416,7 +417,7 @@ function buildRequest(spec: Spec, input: Json): WireRequest | undefined {
       putBytes(request, multipartBody(parts));
       request.header[CONTENT_TYPE] = `${MULTIPART_TYPE}; boundary=${BOUNDARY}`;
     } else if (spec.requestContentType === undefined) {
-      request.body = JSON.stringify(input.body);
+      request.body = toText(input.body);
     } else {
       const text = formBody(input.body as Json);
       if (text === undefined) return undefined;
@@ -516,7 +517,7 @@ function ruleVariants(pairs: Pair[], indexed: Pair[], root: boolean, values: { [
       value = (value as { [step: string]: Json })[steps[at] as string] as Json;
     }
   }
-  for (const [name, value] of whole) out.push([...indexed.filter(([other]) => !other.startsWith(`${name}[`)), [name, JSON.stringify(value)]]);
+  for (const [name, value] of whole) out.push([...indexed.filter(([other]) => !other.startsWith(`${name}[`)), [name, toText(value)]]);
   if (arrayPlace !== undefined) {
     // Under an array, a property asks for an object, and an index after a gap has no element before it.
     more([`${arrayPlace}[apitool_x]`, "1"]);
@@ -528,7 +529,7 @@ function ruleVariants(pairs: Pair[], indexed: Pair[], root: boolean, values: { [
     if (last === undefined && Array.isArray(elements)) {
       // The last element of an array of objects or arrays takes `[]` as one JSON text.
       const own = `${arrayPlace}[${elements.length - 1}][`;
-      out.push([...indexed.filter(([name]) => !name.startsWith(own)), [`${arrayPlace}[]`, JSON.stringify(elements.at(-1))]]);
+      out.push([...indexed.filter(([name]) => !name.startsWith(own)), [`${arrayPlace}[]`, toText(elements.at(-1))]]);
     }
   }
   if (root) {
@@ -554,7 +555,7 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
   const cases: RequestCase[] = [];
   const seen = new Set<string>();
   const add = (request: WireRequest, base64 = false): void => {
-    const key = JSON.stringify([request, base64]);
+    const key = toText([request, base64]);
     if (seen.has(key)) return;
     seen.add(key);
     const input = decodeRequest(spec, request);
@@ -628,12 +629,12 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
       const carried = (request: WireRequest): string | string[] | undefined =>
         location === "cookie" ? cookieTexts(request).get(item.name) : Object.hasOwn(request[location], item.name) ? request[location][item.name] : undefined;
       const sample = cases.map((entry) => (entry.response === "accepted" ? carried(entry.request) : undefined)).find((text) => text !== undefined);
-      for (const candidate of [sample === undefined ? undefined : JSON.stringify(sample), "1"]) {
+      for (const candidate of [sample === undefined ? undefined : toText(sample), "1"]) {
         if (candidate === undefined) continue;
         const request = wire(item, candidate);
         const input = decodeRequest(spec, request) as { [location: string]: { [name: string]: Json } };
         const asJson = structuredClone(input);
-        (asJson[location] as { [name: string]: Json })[item.name] = JSON.parse(candidate) as Json;
+        (asJson[location] as { [name: string]: Json })[item.name] = fromText(candidate) as Json;
         if (responseOf(spec, asJson).response !== responseOf(spec, input).response) add(request);
       }
     }
@@ -1070,5 +1071,5 @@ function sampleHeaders(spec: Spec): { [name: string]: { [header: string]: Json }
 export function requestsJson(spec: Spec, patterns: Pattern[]): string {
   const headers = sampleHeaders(spec);
   const file = { responses: sampleResponses(spec), ...(Object.keys(headers).length > 0 ? { headers } : {}), cases: requestCases(spec, patterns) };
-  return `${JSON.stringify(file, null, 2)}\n`;
+  return `${toText(file, 2)}\n`;
 }

@@ -1,3 +1,4 @@
+import { toText } from "./json.js";
 import { edgeChoices } from "./edges.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, ruleHolds, ruleSatisfied, type State, stateToInput } from "./judge.js";
@@ -303,7 +304,7 @@ function candidates(item: Item, state: State): Slot[] {
   list.push(baseValue(item.schema), ...validValues(item.schema));
   const seen = new Set<string>();
   return list.filter((slot) => {
-    const key = slot === ABSENT ? "absent" : JSON.stringify(slot);
+    const key = slot === ABSENT ? "absent" : toText(slot);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -360,7 +361,7 @@ function options(item: Item, state: State, rules: Rule[]): Option[] {
   const seen = new Set<string>();
   const out: Option[] = [];
   candidates(item, state).forEach((slot, pick) => {
-    const kind = slot === ABSENT ? "absent" : named.includes(slot) ? JSON.stringify(slot) : "other";
+    const kind = slot === ABSENT ? "absent" : named.includes(slot) ? toText(slot) : "other";
     if (!seen.has(kind)) {
       seen.add(kind);
       out.push({ slot, pick });
@@ -637,7 +638,7 @@ export function outputRows(spec: Spec): OutputRow[] {
       const seen = new Set<string>();
       const add = (row: string, value: Slot | undefined): void => {
         if (value === ABSENT || !isJson(value)) return;
-        const key = JSON.stringify(value);
+        const key = toText(value);
         if (seen.has(key)) return;
         seen.add(key);
         const violation = findViolation(schema, value);

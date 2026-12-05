@@ -948,3 +948,21 @@ describe("requestCases for bodies of parts and of bytes", () => {
     expect(read(await casesOf(fixture))).toEqual(expected);
   });
 });
+
+describe("decodeRequest and requestsJson for integers with the format int64", () => {
+  const spec = fixtureSpec("numbers.int64");
+  const sent = (after: string, body: string): requests.WireRequest => ({ path: { account: "1" }, query: { after }, header: {}, body });
+
+  it.each<{ name: string; request: requests.WireRequest; expected: Json }>([
+    { name: "every digit of an integer in the text of a query item", request: sent("9223372036854775807", "{}"), expected: { path: { account: 1 }, query: { after: 9223372036854775807n }, body: {} } },
+    { name: "every digit of an integer in a JSON body", request: sent("0", '{"amount":9007199254740993}'), expected: { path: { account: 1 }, query: { after: 0 }, body: { amount: 9007199254740993n } } },
+  ])("returns $name", ({ request, expected }) => {
+    expect(requests.decodeRequest(spec, request)).toEqual(expected);
+  });
+
+  it("writes every digit of the integers into the request case file", async () => {
+    const text = requests.requestsJson(spec, await buildPatterns(spec, buildMatrix(spec)));
+
+    expect(text).toContain('"amount": -9223372036854775808');
+  });
+});

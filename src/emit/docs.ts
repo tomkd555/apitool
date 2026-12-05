@@ -1,8 +1,9 @@
+import { toText } from "../core/json.js";
 import { stringify } from "yaml";
 import { fail } from "../core/errors.js";
 import { type ItemNode, itemNode, type Row } from "../core/matrix.js";
 import { translatePattern } from "../core/regex.js";
-import { contentTypeOf, type Definition, definitionSchema, hasFormBody, isBinary, type Item, JSON_TYPE, partSchema, type Json, type ResponseDef, responsesOf, rootItem, type Schema, type SecurityScheme, type Spec, targetParts } from "../core/schema.js";
+import { contentTypeOf, type Definition, definitionSchema, hasFormBody, isBinary, isInt64, type Item, JSON_TYPE, partSchema, type Json, type ResponseDef, responsesOf, rootItem, type Schema, type SecurityScheme, type Spec, targetParts } from "../core/schema.js";
 import type { GeneratedFile } from "./code.js";
 
 export interface Endpoint {
@@ -14,7 +15,7 @@ type JsonObject = { [key: string]: Json };
 
 /** `out` with the distinct values of `samples` under `examples`, the keyword of JSON Schema 2020-12. */
 function withExamples(out: JsonObject, samples: Array<Json | undefined>): JsonObject {
-  const texts = samples.map((sample) => JSON.stringify(sample));
+  const texts = samples.map((sample) => toText(sample));
   const distinct = samples.filter((sample, index) => sample !== undefined && texts.indexOf(texts[index] as string) === index) as Json[];
   if (distinct.length > 0) out.examples = distinct;
   return out;
@@ -38,9 +39,9 @@ function reference(schema: Schema, target: Schema): JsonObject {
   const ref = { $ref: `#/components/schemas/${schema.definition}` };
   const out: JsonObject = schema.nullable && !target.nullable ? { anyOf: [ref, { type: "null" }] } : ref;
   for (const key of DOCUMENT_KEYS) {
-    if (schema[key] !== undefined && JSON.stringify(schema[key]) !== JSON.stringify(target[key])) out[key] = schema[key] as Json;
+    if (schema[key] !== undefined && toText(schema[key]) !== toText(target[key])) out[key] = schema[key] as Json;
   }
-  return schema.example !== undefined && JSON.stringify(schema.example) !== JSON.stringify(target.example) ? withExamples(out, [schema.example]) : out;
+  return schema.example !== undefined && toText(schema.example) !== toText(target.example) ? withExamples(out, [schema.example]) : out;
 }
 
 /** The JSON Schema of `schema` with its own keys, as a definition holds it. */
@@ -155,7 +156,7 @@ export function patternTable(rows: Row[]): string[] {
     rows.map((row) => [
       `P${row.no}`,
       code(row.row),
-      code(JSON.stringify(row.input)),
+      code(toText(row.input)),
       row.expected === "accept" ? "Accepted" : `Rejected (${code(row.reason as string)})`,
       String(row.status),
     ]),
@@ -192,7 +193,7 @@ function responses(spec: Spec): JsonObject {
       const type = contentTypeOf(def);
       const schema = jsonSchema(def.schema, spec.definitions);
       const known = entry.schemas.get(type) ?? [];
-      if (!known.some((other) => JSON.stringify(other) === JSON.stringify(schema))) known.push(schema);
+      if (!known.some((other) => toText(other) === toText(schema))) known.push(schema);
       entry.schemas.set(type, known);
     }
     for (const header of def.headers ?? []) {
@@ -294,7 +295,7 @@ type Shared = Map<string, { owner: string; object: JsonObject; text: string }>;
 
 /** Keeps `object` under `name` for the first endpoint that writes it. Returns the endpoint that wrote another object under the name, where one did. */
 function claim(shared: Shared, name: string, owner: string, object: JsonObject): string | undefined {
-  const text = JSON.stringify(object);
+  const text = toText(object);
   const first = shared.get(name);
   if (first === undefined) shared.set(name, { owner, object, text });
   return first !== undefined && first.text !== text ? first.owner : undefined;
@@ -347,19 +348,19 @@ function constraints(schema: Schema): string {
       if (schema.maximum !== undefined) parts.push(`at most ${schema.maximum}`);
       if (schema.exclusiveMaximum !== undefined) parts.push(`less than ${schema.exclusiveMaximum}`);
       if (schema.multipleOf !== undefined) parts.push(`a multiple of ${schema.multipleOf}`);
-      if (schema.enum !== undefined) parts.push(`one of ${schema.enum.map((member) => code(JSON.stringify(member))).join(", ")}`);
-      if (schema.const !== undefined) parts.push(`always ${code(JSON.stringify(schema.const))}`);
+      if (schema.enum !== undefined) parts.push(`one of ${schema.enum.map((member) => code(toText(member))).join(", ")}`);
+      if (schema.const !== undefined) parts.push(`always ${code(toText(schema.const))}`);
       break;
     case "boolean":
-      if (schema.const !== undefined) parts.push(`always ${code(JSON.stringify(schema.const))}`);
+      if (schema.const !== undefined) parts.push(`always ${code(toText(schema.const))}`);
       break;
     case "string":
       if (schema.minLength !== undefined) parts.push(`length at least ${schema.minLength}`);
       if (schema.maxLength !== undefined) parts.push(`length at most ${schema.maxLength}`);
-      if (schema.enum !== undefined) parts.push(`one of ${schema.enum.map((member) => code(JSON.stringify(member))).join(", ")}`);
+      if (schema.enum !== undefined) parts.push(`one of ${schema.enum.map((member) => code(toText(member))).join(", ")}`);
       if (schema.pattern !== undefined) parts.push(`pattern ${code(schema.pattern)}`);
       if (schema.format !== undefined) parts.push(`format ${code(schema.format)}`);
-      if (schema.const !== undefined) parts.push(`always ${code(JSON.stringify(schema.const))}`);
+      if (schema.const !== undefined) parts.push(`always ${code(toText(schema.const))}`);
       break;
     case "array":
       if (schema.minItems !== undefined) parts.push(`at least ${schema.minItems} items`);
@@ -374,15 +375,15 @@ function constraints(schema: Schema): string {
       else if (schema.additionalProperties !== undefined) parts.push(`other properties of type ${schema.additionalProperties.type}`);
       break;
     case "any":
-      if (schema.not !== undefined) parts.push(`no value of ${code(JSON.stringify(jsonSchema(schema.not)))}`);
+      if (schema.not !== undefined) parts.push(`no value of ${code(toText(jsonSchema(schema.not)))}`);
       break;
     default:
       break;
   }
-  if (schema.formatHint !== undefined) parts.push(`format ${code(schema.formatHint)} (not validated)`);
+  if (schema.formatHint !== undefined) parts.push(isInt64(schema) ? `format ${code(schema.formatHint)}` : `format ${code(schema.formatHint)} (not validated)`);
   if (schema.nullable) parts.push("nullable");
-  if (schema.default !== undefined) parts.push(`default ${code(JSON.stringify(schema.default))}`);
-  if (schema.example !== undefined) parts.push(`example ${code(JSON.stringify(schema.example))}`);
+  if (schema.default !== undefined) parts.push(`default ${code(toText(schema.default))}`);
+  if (schema.example !== undefined) parts.push(`example ${code(toText(schema.example))}`);
   if (schema.readOnly) parts.push("read-only");
   if (schema.writeOnly) parts.push("write-only");
   return parts.join(", ");
@@ -414,7 +415,7 @@ function itemRows(spec: Spec): string[][] {
 function ruleRows(spec: Spec): string[][] {
   return spec.rules.map((rule) => [
     code(rule.id),
-    rule.when.map((entry) => `${code(entry.item)} is ${entry.present === undefined ? code(JSON.stringify(entry.value)) : entry.present ? "present" : "absent"}`).join(", "),
+    rule.when.map((entry) => `${code(entry.item)} is ${entry.present === undefined ? code(toText(entry.value)) : entry.present ? "present" : "absent"}`).join(", "),
     rule.require.map((name) => code(name)).join(", "),
     rule.forbid.map((name) => code(name)).join(", "),
     String(rule.response?.status ?? spec.output.rejected.status),
@@ -430,7 +431,7 @@ function outputSection(title: string, def: ResponseDef, status: number | "defaul
     const rows = def.headers.map((header) => [code(header.name), header.required ? "required" : "optional", header.schema.type, constraints(header.schema)]);
     lines.push(...table(["Header", "Required", "Type", "Values"], rows), "");
   }
-  if (def.schema) lines.push("```json", JSON.stringify(jsonSchema(def.schema, definitions), null, 2), "```", "");
+  if (def.schema) lines.push("```json", toText(jsonSchema(def.schema, definitions), 2), "```", "");
   else lines.push("No body.", "");
   return lines;
 }
@@ -476,7 +477,7 @@ export function markdownDocument(endpoints: Endpoint[]): string {
     for (const { target, def, status } of responsesOf(spec)) lines.push(...outputSection(responseTitle(target, code), def, status, spec.definitions));
     if (spec.definitions !== undefined) {
       lines.push("### Definitions", "");
-      for (const [name, schema] of definitionSchemas(spec)) lines.push(code(name), "", "```json", JSON.stringify(schema, null, 2), "```", "");
+      for (const [name, schema] of definitionSchemas(spec)) lines.push(code(name), "", "```json", toText(schema, 2), "```", "");
     }
     lines.push("### Pattern table", "");
     lines.push(...patternTable(rows), "");

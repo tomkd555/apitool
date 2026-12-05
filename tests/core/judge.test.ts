@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as judge from "../../src/core/judge.js";
 import { parseSpec } from "../../src/core/load.js";
+import type { Json, Schema } from "../../src/core/schema.js";
 import { fixtureSpec } from "../helpers.js";
 
 const conformance = fixtureSpec("conformance.cases");
@@ -389,5 +390,34 @@ describe("judgeInput with present in when", () => {
     { name: "no reason when the input lacks the item of present true", input: input({}, { beta: false }), expected: [] },
   ])("returns $name", ({ input, expected }) => {
     expect(judge.judgeInput(cookies, input)).toEqual(expected);
+  });
+});
+
+describe("findViolation for an integer with the format int64", () => {
+  const wide: Schema = { type: "integer", formatHint: "int64" };
+  const bounded: Schema = { type: "integer", formatHint: "int64", minimum: 9007199254740993n, maximum: 9223372036854775806n };
+
+  it.each<{ name: string; schema: Schema; value: Json; expected: string | null }>([
+    { name: "null for the largest integer of 64 bits", schema: wide, value: 9223372036854775807n, expected: null },
+    { name: "null for the smallest integer of 64 bits", schema: wide, value: -9223372036854775808n, expected: null },
+    { name: "type above the largest integer of 64 bits", schema: wide, value: 9223372036854775808n, expected: "type" },
+    { name: "type below the smallest integer of 64 bits", schema: wide, value: -9223372036854775809n, expected: "type" },
+    { name: "null for a number above the integers of a double", schema: wide, value: 9007199254740992, expected: null },
+    { name: "type for a number with a fraction", schema: wide, value: 0.5, expected: "type" },
+    { name: "type for a number above the range", schema: wide, value: 1e300, expected: "type" },
+    { name: "type for a bigint under an integer without the format", schema: { type: "integer" }, value: 9007199254740993n, expected: "type" },
+    { name: "null for a bigint under the type number", schema: { type: "number" }, value: 9007199254740993n, expected: null },
+    { name: "maximum for a bigint above the bound of a number", schema: { type: "number", maximum: 1e15 }, value: 9007199254740993n, expected: "maximum" },
+    { name: "null at a lower bound above the integers of a double", schema: bounded, value: 9007199254740993n, expected: null },
+    { name: "minimum one below that bound", schema: bounded, value: 9007199254740992, expected: "minimum" },
+    { name: "null at the upper bound", schema: bounded, value: 9223372036854775806n, expected: null },
+    { name: "maximum one above the upper bound", schema: bounded, value: 9223372036854775807n, expected: "maximum" },
+    { name: "enum for an integer beside a member", schema: { type: "integer", formatHint: "int64", enum: [9007199254740993n] }, value: 9007199254740992, expected: "enum" },
+    { name: "null for a member above the integers of a double", schema: { type: "integer", formatHint: "int64", enum: [9007199254740993n] }, value: 9007199254740993n, expected: null },
+    { name: "const for another integer", schema: { type: "integer", formatHint: "int64", const: 9007199254740993n }, value: 9007199254740995n, expected: "const" },
+    { name: "multipleOf for an integer that is no multiple", schema: { type: "integer", formatHint: "int64", multipleOf: 5 }, value: 9007199254740993n, expected: "multipleOf" },
+    { name: "null for a multiple above the integers of a double", schema: { type: "integer", formatHint: "int64", multipleOf: 5 }, value: 9007199254740995n, expected: null },
+  ])("returns $name", ({ schema, value, expected }) => {
+    expect(judge.findViolation(schema, value)?.keyword ?? null).toBe(expected);
   });
 });

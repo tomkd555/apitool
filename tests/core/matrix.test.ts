@@ -560,3 +560,29 @@ describe("outputRows of responses with text and bytes", () => {
     expect(targets(fixture)).toEqual(expected);
   });
 });
+
+describe("buildMatrix and edgeRows for integers with the format int64", () => {
+  const spec = fixtureSpec("numbers.int64");
+  const body = (name: string) => (matrix.buildMatrix(spec).find((entry) => entry.row === name)?.input as { body: object }).body;
+  const edge = (name: string) => matrix.edgeRows(spec).find((entry) => entry.row === name);
+
+  it.each([
+    { name: "the upper bound of 64 bits as a bigint", row: "value:amount:max", expected: { amount: 9223372036854775807n } },
+    { name: "the integer below it", row: "value:amount:max-1", expected: { amount: 9223372036854775806n } },
+    { name: "the integer above the lower bound of 64 bits", row: "value:amount:min+1", expected: { amount: -9223372036854775807n } },
+    { name: "the integer above a bound past the integers of a double", row: "value:limit:max+1", expected: { amount: -9223372036854775808n, limit: 9007199254740994 } },
+    { name: "the next multiple above an exclusive bound", row: "value:step:min+1", expected: { amount: -9223372036854775808n, step: 9007199254740995n } },
+    { name: "a member above the integers of a double", row: "value:kind:member-2", expected: { amount: -9223372036854775808n, kind: 9223372036854775807n } },
+  ])("returns $name", ({ row, expected }) => {
+    expect(body(row)).toEqual(expected);
+  });
+
+  it.each([
+    { name: "the largest integer of 64 bits as an accepted edge", row: "edge:after:largest-integer", value: 9223372036854775807n, expected: "accept" },
+    { name: "the integer above it as a rejected edge", row: "edge:after:above-largest-integer", value: 9223372036854775808n, expected: "reject" },
+    { name: "the smallest integer of 64 bits as an accepted edge", row: "edge:after:smallest-integer", value: -9223372036854775808n, expected: "accept" },
+    { name: "the integer below it as a rejected edge", row: "edge:after:below-smallest-integer", value: -9223372036854775809n, expected: "reject" },
+  ])("returns $name", ({ row, value, expected }) => {
+    expect([(edge(row)?.input as { query: { after: unknown } }).query.after, edge(row)?.expected]).toEqual([value, expected]);
+  });
+});

@@ -1,0 +1,42 @@
+endpoint: numbers.int64
+method: POST
+path: /ledgers/{account}
+input:
+  path:
+    account:
+      required: true
+      schema: { type: integer, format: int64, minimum: 1 }
+  query:
+    after:
+      required: false
+      schema: { type: integer, format: int64 }
+  body:
+    amount:
+      required: true
+      schema: { type: integer, format: int64, minimum: -9223372036854775808, maximum: 9223372036854775807 }
+    limit:
+      required: false
+      schema: { type: integer, format: int64, maximum: 9007199254740993 }
+    kind:
+      required: false
+      schema: { type: integer, format: int64, enum: [1, 9223372036854775807] }
+    step:
+      required: false
+      schema: { type: integer, format: int64, multipleOf: 5, exclusiveMinimum: 9007199254740990 }
+    marker:
+      required: false
+      schema: { type: integer, format: int64, const: 9007199254740993 }
+output:
+  accepted:
+    status: 200
+    schema:
+      type: object
+      required: [balance]
+      properties:
+        balance: { type: integer, format: int64 }
+  rejected:
+    status: 400
+    schema:
+      type: object
+      properties:
+        message: { type: string }

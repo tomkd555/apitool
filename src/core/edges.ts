@@ -1,7 +1,8 @@
 import { decOf, MAX_SAFE } from "./decimal.js";
 import { findViolation } from "./judge.js";
 import { parsePattern, type RegexAlt, type RegexNode } from "./regex.js";
-import type { Json, NumericSchema, Schema, StringSchema } from "./schema.js";
+import { numOf, toText } from "./json.js";
+import { INT64_MAX, INT64_MIN, isInt64, type Json, type NumericSchema, type Schema, type StringSchema } from "./schema.js";
 import { baseValue, type Choice, choices } from "./values.js";
 
 type Candidate = [kind: string, value: Json];
@@ -284,13 +285,14 @@ function surrogateCandidates(schema: StringSchema): Candidate[] {
 function numericCandidates(schema: NumericSchema): Candidate[] {
   const out: Candidate[] = [["boolean", true]];
   if (schema.type === "integer") {
+    const [low, high] = isInt64(schema) ? [INT64_MIN, INT64_MAX] : [-BigInt(MAX_SAFE), BigInt(MAX_SAFE)];
     out.push(
       // Beside the base value where a double holds the half, else a fixed fraction.
-      ["fraction", Number.isInteger((baseValue(schema) as number) + 0.5) ? 0.5 : (baseValue(schema) as number) + 0.5],
-      ["largest-integer", MAX_SAFE],
-      ["above-largest-integer", MAX_SAFE + 1],
-      ["smallest-integer", -MAX_SAFE],
-      ["below-smallest-integer", -MAX_SAFE - 1],
+      ["fraction", Number.isInteger(Number(baseValue(schema)) + 0.5) ? 0.5 : Number(baseValue(schema)) + 0.5],
+      ["largest-integer", numOf(high)],
+      ["above-largest-integer", numOf(high + 1n)],
+      ["smallest-integer", numOf(low)],
+      ["below-smallest-integer", numOf(low - 1n)],
       ["power-of-ten", 1e300],
     );
     return out;
@@ -358,10 +360,10 @@ function probed(schema: Schema): string[] {
  * valid values leave them out.
  */
 export function edgeChoices(schema: Schema): Choice[] {
-  const seen = new Set(choices(schema).map((choice) => JSON.stringify(choice.value)));
+  const seen = new Set(choices(schema).map((choice) => toText(choice.value)));
   const out: Choice[] = [];
   for (const [kind, value] of [...candidates(schema), ["null", null] as Candidate]) {
-    const key = JSON.stringify(value);
+    const key = toText(value);
     if (seen.has(key)) continue;
     seen.add(key);
     const violation = findViolation(schema, value);

@@ -1,6 +1,7 @@
 import { decIsMultiple, decOf, MAX_SAFE } from "./decimal.js";
 import { compilePattern } from "./regex.js";
-import { type Json, propertySuffix, rootItem, type Rule, type Schema, type Spec } from "./schema.js";
+import { numOf, toText } from "./json.js";
+import { INT64_MAX, INT64_MIN, isInt64, type Json, type Num, type NumericSchema, propertySuffix, rootItem, type Rule, type Schema, type Spec } from "./schema.js";
 import { LEVEL_LIMIT, levelsOf, refersToItself } from "./depth.js";
 
 /** A violated constraint. `at` is the suffix after the item name: ``, `.city`, `["a.b"]` or `[]`. */
@@ -61,6 +62,18 @@ function isPlainObject(value: Json | undefined): value is { [key: string]: Json 
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** The keyword of a numeric schema that `value`, a number of the type of the schema, breaks. A bigint and a number compare by their exact values. */
+function numericViolation(schema: NumericSchema, value: Num, here: (keyword: string) => Violation): Violation | null {
+  if (schema.minimum !== undefined && value < schema.minimum) return here("minimum");
+  if (schema.exclusiveMinimum !== undefined && value <= schema.exclusiveMinimum) return here("exclusiveMinimum");
+  if (schema.maximum !== undefined && value > schema.maximum) return here("maximum");
+  if (schema.exclusiveMaximum !== undefined && value >= schema.exclusiveMaximum) return here("exclusiveMaximum");
+  if (schema.multipleOf !== undefined && !decIsMultiple(decOf(value), decOf(schema.multipleOf))) return here("multipleOf");
+  if (schema.enum !== undefined && !schema.enum.includes(value)) return here("enum");
+  if (schema.const !== undefined && value !== schema.const) return here("const");
+  return null;
+}
+
 export function findViolation(schema: Schema, value: Json): Violation | null {
   const here = (keyword: string): Violation => ({ keyword, at: "" });
   if (value === null && schema.nullable) return null;
@@ -83,18 +96,15 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
     }
     case "integer":
     case "number": {
-      if (typeof value !== "number" || !Number.isFinite(value)) return here("type");
-      if (schema.type === "integer" && (!Number.isInteger(value) || Math.abs(value) > MAX_SAFE)) return here("type");
-      if (schema.minimum !== undefined && value < schema.minimum) return here("minimum");
-      if (schema.exclusiveMinimum !== undefined && value <= schema.exclusiveMinimum) return here("exclusiveMinimum");
-      if (schema.maximum !== undefined && value > schema.maximum) return here("maximum");
-      if (schema.exclusiveMaximum !== undefined && value >= schema.exclusiveMaximum) return here("exclusiveMaximum");
-      if (schema.multipleOf !== undefined && !decIsMultiple(decOf(value), decOf(schema.multipleOf))) {
-        return here("multipleOf");
+      if (typeof value !== "number" && typeof value !== "bigint") return here("type");
+      if (typeof value === "number" && !Number.isFinite(value)) return here("type");
+      if (schema.type === "integer") {
+        if (typeof value === "number" && !Number.isInteger(value)) return here("type");
+        const exact = BigInt(value);
+        const limit = isInt64(schema) ? [INT64_MIN, INT64_MAX] : [-BigInt(MAX_SAFE), BigInt(MAX_SAFE)];
+        if (exact < (limit[0] as bigint) || exact > (limit[1] as bigint)) return here("type");
       }
-      if (schema.enum !== undefined && !schema.enum.includes(value)) return here("enum");
-      if (schema.const !== undefined && value !== schema.const) return here("const");
-      return null;
+      return numericViolation(schema, schema.type === "number" ? Number(value) : numOf(BigInt(value)), here);
     }
     case "boolean":
       if (typeof value !== "boolean") return here("type");
@@ -108,7 +118,7 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
         if (inner) return { keyword: inner.keyword, at: `[]${inner.at}` };
       }
       // The JSON text of a scalar tells equal values: 1 and 1.0 have one text, and so have 0 and -0.
-      if (schema.uniqueItems && new Set(value.map((element) => JSON.stringify(element))).size !== value.length) return here("uniqueItems");
+      if (schema.uniqueItems && new Set(value.map((element) => toText(element))).size !== value.length) return here("uniqueItems");
       return null;
     }
     case "object": {

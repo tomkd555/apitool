@@ -1594,3 +1594,35 @@ describe("parseSpec with a body of parts or of bytes", () => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
 });
+
+describe("parseSpec of an integer with the format int64", () => {
+  const numeric = (schema: string) => load.parseSpec(schemaOf(schema)).items[0]?.schema;
+
+  it.each([
+    { name: "the largest bound as a bigint", schema: "{ type: integer, format: int64, maximum: 9223372036854775807 }", expected: { type: "integer", formatHint: "int64", maximum: 9223372036854775807n } },
+    { name: "the smallest bound as a bigint", schema: "{ type: integer, format: int64, minimum: -9223372036854775808 }", expected: { type: "integer", formatHint: "int64", minimum: -9223372036854775808n } },
+    { name: "the integer that the file writes where the nearest double is another one", schema: "{ type: integer, format: int64, exclusiveMinimum: 9007199254740993 }", expected: { type: "integer", formatHint: "int64", exclusiveMinimum: 9007199254740993n } },
+    { name: "a bound that a double holds as a number", schema: "{ type: integer, format: int64, minimum: 9007199254740992 }", expected: { type: "integer", formatHint: "int64", minimum: 9007199254740992 } },
+    { name: "a const above the integers of a double", schema: "{ type: integer, format: int64, const: 9007199254740993 }", expected: { type: "integer", formatHint: "int64", const: 9007199254740993n } },
+    { name: "the members of an enum as the integers written", schema: "{ type: integer, format: int64, enum: [1, 9007199254740993, 9007199254740992] }", expected: { type: "integer", formatHint: "int64", enum: [1, 9007199254740993n, 9007199254740992] } },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(numeric(schema)).toStrictEqual(expected);
+  });
+
+  it.each([
+    { name: "a bound above the largest integer of 64 bits", schema: "{ type: integer, format: int64, maximum: 9223372036854775808 }", error: formatError("input.body.target.schema.maximum") },
+    { name: "a bound below the smallest integer of 64 bits", schema: "{ type: integer, format: int64, minimum: -9223372036854775809 }", error: formatError("input.body.target.schema.minimum") },
+    { name: "a fractional bound", schema: "{ type: integer, format: int64, minimum: 1.5 }", error: formatError("input.body.target.schema.minimum") },
+    { name: "a multipleOf above the integers of a double", schema: "{ type: integer, format: int64, multipleOf: 9007199254740992 }", error: formatError("input.body.target.schema.multipleOf") },
+    { name: "two members that are one integer", schema: "{ type: integer, format: int64, enum: [9007199254740993, 9007199254740993] }", error: formatError("input.body.target.schema.enum") },
+    { name: "a member above the largest integer of 64 bits", schema: "{ type: integer, format: int64, enum: [1, 9223372036854775808] }", error: formatError("input.body.target.schema.enum[1]") },
+    { name: "a bound above the integers of a double under another format", schema: "{ type: integer, format: int32, maximum: 9007199254740992 }", error: formatError("input.body.target.schema.maximum") },
+    { name: "a lower bound above the upper bound past the integers of a double", schema: "{ type: integer, format: int64, minimum: 9007199254740994, maximum: 9007199254740993 }", error: formatError("input.body.target.schema") },
+  ])("raises $name", ({ schema, error }) => {
+    expect(() => load.parseSpec(schemaOf(schema))).toThrow(error);
+  });
+
+  it("returns two members whose nearest doubles are one number", () => {
+    expect(numeric("{ type: integer, format: int64, enum: [9007199254740993, 9007199254740992] }")).toHaveProperty("enum", [9007199254740993n, 9007199254740992]);
+  });
+});

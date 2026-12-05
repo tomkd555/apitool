@@ -1,3 +1,4 @@
+import { fromText, toText } from "./json.js";
 import type { Json, Schema } from "./schema.js";
 
 /** A name and a value of a query or of a form body, after decoding. */
@@ -56,7 +57,7 @@ function place(holder: Map<string, Node>, inArray: boolean, steps: string[], tex
 export function readText(text: string, schema: Schema | undefined): Json {
   if (schema === undefined || schema.type === "string") return text;
   try {
-    return JSON.parse(text) as Json;
+    return fromText(text) as Json;
   } catch {
     return text;
   }
@@ -112,7 +113,7 @@ export function readFields(pairs: Pair[], schemaOf: (field: string) => Schema | 
 }
 
 /** The text of an element or a field: a string as it is, another value as JSON text. */
-export const fieldText = (value: Json): string => (typeof value === "string" ? value : JSON.stringify(value));
+export const fieldText = (value: Json): string => (typeof value === "string" ? value : toText(value));
 
 /**
  * The pairs that write `value` under the name `name`, or `undefined` for a value without a form text: null, an
