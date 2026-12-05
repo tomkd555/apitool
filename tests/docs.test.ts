@@ -624,3 +624,72 @@ describe("documents of the query styles and of a form body", () => {
     expect(docs.markdownDocument(endpointsOf(given))).toContain(expected);
   });
 });
+
+describe("documents of definitions and references", () => {
+  const spec = fixtureSpec("definitions.reuse");
+  const endpoints = [{ spec, rows: buildMatrix(spec) }];
+  const document = () => parse(docs.openapiDocument(endpoints));
+  const operation = () => document().paths["/folders"].post;
+  const body = () => operation().requestBody.content["application/json"].schema.properties;
+  const REF = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+  /** A spec with the one definition `Code`, written as `code`. */
+  const withCode = (endpoint: string, path: string, code: string) => {
+    const other = parseSpec(`endpoint: ${endpoint}\nmethod: GET\npath: ${path}\ndefinitions:\n  Code: ${code}\ninput: {}\noutput:\n  accepted: { status: 200, schema: { $ref: "#/definitions/Code" } }\n  rejected: { status: 400, schema: { type: object } }\n`);
+    return { spec: other, rows: buildMatrix(other) };
+  };
+
+  it.each([
+    { name: "a reference for a query item", read: () => operation().parameters[0].schema, expected: REF("Code") },
+    { name: "a reference for a body item", read: () => body().card, expected: REF("Card") },
+    { name: "the keys beside a reference", read: () => body().backup, expected: { anyOf: [REF("Card"), { type: "null" }], description: "A second card" } },
+    { name: "a reference in a response body", read: () => operation().responses["200"].content["application/json"].schema.properties.folder, expected: REF("Folder") },
+    { name: "a definition of a scalar type with its example", read: () => document().components.schemas.Code, expected: { type: "string", pattern: "^[A-Z]{3}$", examples: ["ABC"] } },
+    { name: "a reference inside a definition", read: () => document().components.schemas.Card.properties.code, expected: REF("Code") },
+    { name: "the reference of a definition to itself", read: () => document().components.schemas.Folder.properties.children.items, expected: REF("Folder") },
+    { name: "a nullable reference of a definition to itself", read: () => document().components.schemas.Folder.properties.parent, expected: { anyOf: [REF("Folder"), { type: "null" }] } },
+  ])("writes $name in the OpenAPI document", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+
+  it("returns a document that passes the OpenAPI 3.1 schema", async () => {
+    const result = await new Validator().validate(parse(docs.openapiDocument(endpoints)));
+
+    expect(result.valid).toBe(true);
+  });
+
+  it("writes the definitions in file order in the OpenAPI document", () => {
+    expect(Object.keys(document().components.schemas)).toEqual(["Code", "Card", "Folder"]);
+  });
+
+  it("writes one schema for a definition that 2 endpoints write in one way", () => {
+    const both = [withCode("sample.a", "/a", "{ type: string, minLength: 3 }"), withCode("sample.b", "/b", "{ type: string, minLength: 3 }")];
+
+    expect(parse(docs.openapiDocument(both)).components.schemas).toEqual({ Code: { type: "string", minLength: 3 } });
+  });
+
+  it("raises a definition that 2 endpoints write in different ways", () => {
+    const both = [withCode("sample.a", "/a", "{ type: string, minLength: 3 }"), withCode("sample.b", "/b", "{ type: string, minLength: 4 }")];
+
+    expect(() => docs.openapiDocument(both)).toThrow(expect.objectContaining({ errors: [expect.objectContaining({ code: "spec_format", location: "definitions" })] }));
+  });
+
+  it("writes no schemas for specs without definitions", () => {
+    const plain = fixtureSpec("users.create");
+
+    expect(parse(docs.openapiDocument([{ spec: plain, rows: buildMatrix(plain) }])).components).toBeUndefined();
+  });
+
+  it.each([
+    { name: "the heading of the definitions", expected: "### Definitions" },
+    { name: "the name of a definition", expected: "`Folder`" },
+    { name: "a reference in the schema of a definition", expected: '"$ref": "#/components/schemas/Code"' },
+  ])("writes $name in the Markdown document", ({ expected }) => {
+    expect(docs.markdownDocument(endpoints)).toContain(expected);
+  });
+
+  it("writes no heading of definitions for a spec without them", () => {
+    const plain = fixtureSpec("users.create");
+
+    expect(docs.markdownDocument([{ spec: plain, rows: buildMatrix(plain) }])).not.toContain("### Definitions");
+  });
+});
