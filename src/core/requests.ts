@@ -34,6 +34,10 @@ export interface RequestCase {
 }
 
 const PATH_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** The header that carries the items of the location `cookie`. */
+const COOKIE = "Cookie";
+/** A text that a pair of the `Cookie` header carries as it is: visible ASCII without ";", and spaces inside. */
+const COOKIE_TEXT = /^(?:[!-:<-~](?:[ !-:<-~]*[!-:<-~])?)?$/;
 export const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const HEADER_TEXT = /^[!-~](?:[!-~ ]*[!-~])?$/;
 
@@ -63,6 +67,9 @@ export function handlerProblems(spec: Spec, platform: Platform): ErrorItem[] {
   for (const item of spec.items) {
     if (item.location === "path" && !PATH_NAME.test(item.name)) {
       add(item, `Name a path item with letters, digits and "_" for a handler: ${item.name}`);
+    }
+    if (item.location === "cookie" && !HEADER_NAME.test(item.name)) {
+      add(item, `Name a cookie item with the characters of a cookie name for a handler: ${item.name}`);
     }
     if (item.location !== "header") continue;
     if (!HEADER_NAME.test(item.name)) {
@@ -97,6 +104,36 @@ function addQuery(query: WireRequest["query"], name: string, text: string, liste
 /** Removes the pairs of the item `item` from `query`. */
 function dropItem(query: WireRequest["query"], item: string): void {
   for (const name of Object.keys(query)) if (formSteps(name)[0] === item) delete query[name];
+}
+
+/**
+ * The pairs of the text of a `Cookie` header: the parts between ";" without the spaces and tabs around them, each
+ * split at its first "=". A part without "=" holds no pair.
+ */
+export function cookiePairs(text: string): Pair[] {
+  return text.split(";").flatMap((part): Pair[] => {
+    const pair = part.replace(/^[ \t]+|[ \t]+$/g, "");
+    const at = pair.indexOf("=");
+    return at < 0 ? [] : [[pair.slice(0, at), pair.slice(at + 1)]];
+  });
+}
+
+/** The text of each cookie of `request` by name. A name that the header repeats has its last text. */
+function cookieTexts(request: WireRequest): Map<string, string> {
+  const key = Object.keys(request.header).find((name) => asciiLower(name) === asciiLower(COOKIE));
+  return new Map(key === undefined ? [] : cookiePairs(request.header[key] as string));
+}
+
+/** `request` with `text` as the text of the item `item`, which stands outside the body. */
+function withText(request: WireRequest, item: Item, text: string): WireRequest {
+  const out = structuredClone(request);
+  if (item.location === "cookie") {
+    const pairs = [...cookieTexts(request)].filter(([name]) => name !== item.name);
+    out.header[COOKIE] = [...pairs, [item.name, text]].map((pair) => pair.join("=")).join("; ");
+  } else {
+    out[item.location as "path" | "query" | "header"][item.name] = text;
+  }
+  return out;
 }
 
 /** The value of a query item with a style, or `undefined` when the query has no text for the item. */
@@ -146,7 +183,7 @@ export function decodeRequest(spec: Spec, request: WireRequest): Json {
         if (value !== undefined) container[item.name] = value;
         continue;
       }
-      const received = request[location];
+      const received = location === "cookie" ? Object.fromEntries(cookieTexts(request)) : request[location];
       const key = location === "header" ? Object.keys(received).find((name) => asciiLower(name) === asciiLower(item.name)) : item.name;
       if (key === undefined || !Object.hasOwn(received, key)) continue;
       const texts = received[key] as string | string[];
@@ -190,6 +227,15 @@ function buildRequest(spec: Spec, input: Json): WireRequest | undefined {
       if (location === "header" && !(HEADER_NAME.test(name) && HEADER_TEXT.test(text))) return undefined;
       request[location][name] = text;
     }
+  }
+  if (spec.locations.includes("cookie") && input.cookie !== undefined) {
+    if (!isObject(input.cookie)) return undefined;
+    const pairs = Object.entries(input.cookie).map(([name, value]): Pair => {
+      const item = spec.items.find((candidate) => candidate.location === "cookie" && candidate.name === name);
+      return [name, item?.schema.type === "string" && typeof value === "string" ? value : JSON.stringify(value)];
+    });
+    if (pairs.some(([name, text]) => !HEADER_NAME.test(name) || !COOKIE_TEXT.test(text))) return undefined;
+    if (pairs.length > 0) request.header[COOKIE] = pairs.map((pair) => pair.join("=")).join("; ");
   }
   if (spec.locations.includes("body") && Object.hasOwn(input, "body")) {
     if (spec.requestContentType === undefined) {
@@ -386,7 +432,7 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
       }
     }
 
-    const wire = (item: Item, text: string): WireRequest => derive(base, (request) => void (request[item.location as "path" | "query" | "header"][item.name] = text));
+    const wire = (item: Item, text: string): WireRequest => withText(base, item, text);
     const outsideBody = spec.items.filter((item) => item.location !== "body");
     const typed = outsideBody.find((item) => item.schema.type !== "string");
     if (typed) {
@@ -401,9 +447,10 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
     // The text of a string item that a reader of JSON would turn into another value: kept only where that gives another response.
     for (const item of outsideBody) {
       if (item.schema.type !== "string") continue;
-      const location = item.location as "path" | "query" | "header";
-      const accepted = cases.find((entry) => entry.response === "accepted" && Object.hasOwn(entry.request[location], item.name));
-      const sample = accepted?.request[location][item.name];
+      const location = item.location as "path" | "query" | "header" | "cookie";
+      const carried = (request: WireRequest): string | string[] | undefined =>
+        location === "cookie" ? cookieTexts(request).get(item.name) : Object.hasOwn(request[location], item.name) ? request[location][item.name] : undefined;
+      const sample = cases.map((entry) => (entry.response === "accepted" ? carried(entry.request) : undefined)).find((text) => text !== undefined);
       for (const candidate of [sample === undefined ? undefined : JSON.stringify(sample), "1"]) {
         if (candidate === undefined) continue;
         const request = wire(item, candidate);
@@ -418,6 +465,46 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
     }
     if (spec.locations.includes("header")) {
       add(derive(base, (request) => void (request.header[unusedName(spec, "header", "X-Apitool-Unknown")] = "abc")));
+    }
+    // The forms of the `Cookie` header, on the first of the accepted requests that carry the most cookies.
+    const sent = cases.filter((entry) => entry.response === "accepted").map((entry) => entry.request);
+    const most = Math.max(...sent.map((request) => cookieTexts(request).size));
+    const cookied = spec.locations.includes("cookie") ? sent.find((request) => cookieTexts(request).size === most) : undefined;
+    if (cookied) {
+      const put = (text: string | undefined, name = COOKIE): WireRequest =>
+        derive(cookied, (request) => {
+          delete request.header[COOKIE];
+          if (text !== undefined) request.header[name] = text;
+        });
+      const parts = [...cookieTexts(cookied)].map((pair) => pair.join("="));
+      const [first] = [...cookieTexts(cookied)];
+      if (first !== undefined) {
+        const [name, text] = first;
+        const others = parts.slice(1);
+        add(put(parts.join("; "), asciiLower(COOKIE)));
+        // No space after ";", spaces and tabs around the parts, and empty parts.
+        add(put(parts.join(";")));
+        add(put(` ${parts.join(" ;\t")}\t`));
+        add(put(`;${parts.join(";;")};`));
+        // A part without "=" holds no cookie.
+        add(put([...parts, "apitool"].join("; ")));
+        add(put([name, ...others].join("; ")));
+        // The last text of a name that the header repeats.
+        add(put([`${name}=apitool_x`, ...parts].join("; ")));
+        add(put([...parts, `${name}=apitool_x`].join("; ")));
+        // The text after the first "=", with quotes and a percent sequence as they are.
+        add(put([`${name}=${text}=`, ...others].join("; ")));
+        add(put([`${name}="${text}"`, ...others].join("; ")));
+        add(put([`${name}=${text}%41`, ...others].join("; ")));
+        // A name in another case is another cookie.
+        const recased = [asciiUpper(name), asciiLower(name)].find((other) => other !== name);
+        if (recased !== undefined) add(put([`${recased}=${text}`, ...others].join("; ")));
+      }
+      add(put(undefined));
+      add(put(""));
+      // A text that is no JSON for a cookie of another type than string.
+      const typedCookie = spec.items.find((item) => item.location === "cookie" && item.schema.type !== "string");
+      if (typedCookie) add(withText(cookied, typedCookie, "abc"));
     }
     if (spec.locations.includes("body")) {
       for (const body of [null, "", "{", "[]"]) add(derive(base, (request) => void (request.body = body)));

@@ -486,7 +486,7 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   const lambda = platform === "aws-lambda";
   const hasBody = spec.locations.includes("body");
   const plain = (location: Location): Spec["items"] => itemsOf(spec, location).filter((item) => item.style === undefined);
-  const filled = (["path", "query", "header"] as const).filter((location) => spec.locations.includes(location) && plain(location).length > 0);
+  const filled: Location[] = (["path", "query", "header"] as const).filter((location) => spec.locations.includes(location) && plain(location).length > 0);
   // The pairs of the query serve the styles form and deepObject; the style csv reads the one text of its item.
   const { items: styled, paired, deep, form, read: readsText } = stylesOf(spec);
   const reads = filled.length > 0 || readsText;

@@ -267,7 +267,7 @@ platform: aws-lambda
 
 ## `input`
 
-`input` には場所ごとに項目を記述し、場所には `path`、`query`、`header`、`body` の4つがあります。各場所には項目名と項目の定義の組を記述しますが、項目のない場所は `{}` と記述します。
+`input` には場所ごとに項目を記述し、場所には `path`、`query`、`header`、`cookie`、`body` の5つがあります。各場所には項目名と項目の定義の組を記述しますが、項目のない場所は `{}` と記述します。
 
 ```yaml
 input:
@@ -293,6 +293,16 @@ input:
 | `style` | 任意 | `query` の項目で、配列またはオブジェクトの値の表記を指定します。[クエリ項目のスタイル](#クエリ項目のスタイル)を参照してください。 |
 
 `description` と `deprecated` は、スキーマの[文書用のキー](#文書用のキー)と同じく、文書に出力されます。`export-openapi` は、`body` 以外の項目ではパラメーターに、`body` の項目ではボディのスキーマのプロパティに出力します。そのため、`body` の項目では、この2つのキーをそれぞれ、項目とスキーマのどちらか一方に記述します。
+
+`cookie` の項目は、リクエストの Cookie 1つを表し、スキーマのデータ型は `string`、`integer`、`number`、`boolean` のいずれかです。場所 `cookie` のある仕様では、Cookie をこの場所の項目として記述します。そのため、`header` に `Cookie` という名前の項目を記述するとエラーになります。
+
+```yaml
+input:
+  cookie:
+    session:
+      required: true
+      schema: { type: string, minLength: 1 }
+```
 
 ### クエリ項目のスタイル
 
@@ -977,6 +987,8 @@ apitool generate-stubs --endpoint users.create --lang python --platform azure-fu
 
 - `path`、`query`、`header` は、リクエストに含まれる宣言済みの項目を持つオブジェクトになります。パスとクエリの項目は、大文字と小文字も含めて名前が同じ項目を探しますが、ヘッダーの項目は ASCII の大文字と小文字を区別せずに探し、仕様に記述した名前で格納します。リクエストにない項目は、オブジェクトに含まれません。
 - スキーマの `type` が `string` の項目は、受け取った文字列をそのまま値にし、ほかのデータ型の項目は、文字列を JSON として読み込んだ値にします。たとえば、`limit=5` は数値の `5`、`dry_run=true` は真偽値の `true`、`tags=["a","b"]` は配列になります。これらの項目の文字列を JSON として読み込めない場合は、バリデーションコードがその項目を `type` の違反として拒否します。
+- `cookie` は、`Cookie` ヘッダーに含まれる宣言済みの項目を持つオブジェクトになります。ハンドラーは、ヘッダーの文字列を `;` で分割し、各部分の前後にある空白とタブを取り除きます。各部分は、最初の `=` で名前と文字列に分割され、`=` のない部分は Cookie として扱われません。Cookie は大文字と小文字も含めて名前が同じ項目に対応し、ヘッダーに同じ名前が複数ある場合は、最後の文字列が使用されます。文字列の引用符とパーセントエンコードは、変換されません。
+- AWS Lambda のハンドラーは、ペイロードバージョン 2.0 では `cookies` から Cookie を取得します。バージョン 1.0 では、`Cookie` ヘッダーから取得します。
 - [スタイル](#クエリ項目のスタイル)のあるクエリ項目は、そのスタイルに従って読み取ります。このうち `form` と `deepObject` は、クエリのすべての組を読み取ります。AWS Lambda のハンドラーは、ペイロードバージョン 2.0 では `rawQueryString` から組を取得します。バージョン 1.0 では、`multiValueQueryStringParameters` から取得します。一方、Azure Functions のハンドラーは、リクエストの URL から取得します。
 - ボディがない場合と、ボディが `null` または空の文字列の場合、`body` は `{}` です。それ以外のボディは JSON として読み込み、その値をそのまま使用します。読み込めない場合は `body` キーが省略されるので、バリデーションコードが `type:body` で拒否します。
 - [`requestContentType`](#requestcontenttype) が `application/x-www-form-urlencoded` の仕様では、それ以外のボディを読み取り規則で読み取ります。この規則で読み取れないボディは、JSON として読み込めない場合と同じ扱いになります。
@@ -1043,6 +1055,7 @@ Python と Java では、ボディのプロパティのうち、値が `None` �
 | `path` の項目名が `^[A-Za-z_][A-Za-z0-9_]*$` に一致すること | `Name a path item with letters, digits and "_" for a handler: <name>` |
 | `header` の項目名が、HTTP のヘッダー名に使用できる文字（英字、数字、``!#$%&'*+-.^_`\|~``）で構成されていること | `Name a header item with the characters of an HTTP header name for a handler: <name>` |
 | `header` の項目名が、ASCII の大文字と小文字を区別しない比較でも互いに異なること | `Give header items names that differ without regard to case for a handler: <name>` |
+| `cookie` の項目名が、Cookie の名前に使用できる文字（HTTP のヘッダー名と同じ文字）で構成されていること | `Name a cookie item with the characters of a cookie name for a handler: <name>` |
 
 Azure Functions のハンドラーを生成するには、メソッドとボディも次の条件を満たす必要があります。仕様が違反した条件ごとに、`spec_format` のエラーが1件返ります。
 
@@ -1312,7 +1325,7 @@ protected Reply accepted(JobsStartValidator.Input input, JsonNode event, Context
 
 - `responses` には、ボディのあるレスポンスごとに1つ、ボディの見本が記録されます。キーは `accepted`、`rejected`、`response` のある条件ごとの `rule:<id>`、任意の名前のレスポンスの名前です。
 - `headers` は、レスポンスのヘッダーがある仕様に記録され、レスポンスの各ヘッダーの値の見本を、`responses` と同じキーで保持します。
-- 各ケースの `request` には、パス、クエリ、ヘッダーの項目の文字列が名前ごとに記録されます。スタイルのあるクエリ項目を持つ仕様では、リクエストに複数回現れるクエリの名前に、文字列の配列が記録されます。`body` は、ボディの文字列か、ボディがないことを表す `null` です。
+- 各ケースの `request` には、パス、クエリ、ヘッダーの項目の文字列が名前ごとに記録されます。リクエストの Cookie は、`Cookie` ヘッダーの文字列として記録されます。スタイルのあるクエリ項目を持つ仕様では、リクエストに複数回現れるクエリの名前に、文字列の配列が記録されます。`body` は、ボディの文字列か、ボディがないことを表す `null` です。
 - `base64: true` は、ボディを Base64 の文字列で送信するケースを表します。
 - `status` はハンドラーが返す必要のあるステータスで、`response` は応答する必要のあるコールバックを表します。受理するケースの `input` は、リクエストから作成される必要のある入力です。
 - `select` は、コールバックがリプライを返す仕様に記録され、そのケースで `accepted` が返す `output` のレスポンスの名前を表します。
@@ -1323,6 +1336,14 @@ protected Reply accepted(JobsStartValidator.Input input, JsonNode event, Context
   - ボディ以外で、データ型が `string` の最初の項目に、文字列 `1` を指定したケース
   - ボディ以外で、データ型が `string` の各項目に、受理するケースでの値を引用符付きの JSON の文字列にして指定したケースと、文字列 `1` を指定したケース。どちらのケースも、項目を JSON として読み込むとレスポンスが変わる場合に作成されます。
   - 仕様にないクエリパラメーターとヘッダーを追加したケース
+  - 場所 `cookie` のある仕様では、`Cookie` ヘッダーの次の書式のケース
+    - ヘッダー名を小文字にしたケース
+    - 各部分の間に空白がないケースと、各部分の前後に空白とタブがあるケース
+    - 空の部分があるケースと、`=` のない部分があるケース
+    - 同じ名前を2回記述したケース
+    - 文字列に `=`、引用符、パーセントエンコードを含むケース
+    - 名前の大文字と小文字を変えたケースと、ヘッダーが空のケース
+    - データ型が `string` 以外の Cookie に、JSON として読み込めない文字列を指定したケース
   - ボディが `null`、空の文字列、`{`、`[]` のケースと、ボディを Base64 で送信するケース
   - スタイルが `csv` のクエリ項目ごとに、空の文字列を指定したケース。また、スタイルが `deepObject` のクエリ項目ごとに、同じ位置を2回記述したケース
   - スタイルが `deepObject` で、スキーマに `nullable: true` があるクエリ項目ごとに、項目名に文字列 `null` を指定したケース

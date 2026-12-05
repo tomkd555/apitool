@@ -267,7 +267,7 @@ Any other value is a `spec_format` error with the message `Write one of aws-lamb
 
 ## `input`
 
-`input` maps a location to its items. The locations are `path`, `query`, `header` and `body`. A location maps an item name to an item definition, and a location with no items is written as `{}`.
+`input` maps a location to its items. The locations are `path`, `query`, `header`, `cookie` and `body`. A location maps an item name to an item definition, and a location with no items is written as `{}`.
 
 ```yaml
 input:
@@ -293,6 +293,16 @@ An item definition has these keys:
 | `style` | no | For an item under `query`: the written form of an array or an object. See [Styles of a query item](#styles-of-a-query-item). |
 
 `description` and `deprecated` go to the documents, as the [keys for the documents](#keys-for-the-documents) of a schema do. For an item outside `body`, `export-openapi` writes them on the parameter. For an item under `body`, it writes them on the property of the body schema. Such an item therefore takes each of the two keys in one place, either on the item or on its schema.
+
+An item under `cookie` is one cookie of the request. Its schema has the type `string`, `integer`, `number` or `boolean`. A spec with the location `cookie` writes the cookies as items of that location, and a `header` item named `Cookie` is an error in it.
+
+```yaml
+input:
+  cookie:
+    session:
+      required: true
+      schema: { type: string, minLength: 1 }
+```
 
 ### Styles of a query item
 
@@ -977,6 +987,8 @@ The handler builds the input object of [Input validation](#input-validation), wi
 
 - `path`, `query` and `header` each become an object with the declared items found in the request. The handler looks up a path or query item by its exact name. For a header item, the lookup ignores ASCII case, and the value is stored under the name the spec writes. An item missing from the request is left out of the object.
 - An item whose schema `type` is `string` takes the text as received. An item of any other type takes the text read as JSON: `limit=5` gives the number `5`, `dry_run=true` the boolean `true`, and `tags=["a","b"]` an array. When the text of such an item fails to parse as JSON, the validator rejects the item for `type`.
+- `cookie` becomes an object with the declared items found in the `Cookie` header. The handler splits the text of the header at each `;` and removes the spaces and tabs around each part. A part is split at its first `=` into a name and a text, and the handler skips a part without `=`. The handler looks up a cookie by its exact name, and a name that the header repeats takes its last text. Quotes and percent sequences in a text stay as they are.
+- The AWS Lambda handler takes the cookies from `cookies` in payload version 2.0 and from the header `Cookie` in version 1.0.
 - A query item with a [style](#styles-of-a-query-item) is read by its style. The styles `form` and `deepObject` read every pair of the query. The AWS Lambda handler takes the pairs from `rawQueryString` in payload version 2.0 and from `multiValueQueryStringParameters` in version 1.0. The Azure Functions handlers take them from the URL of the request.
 - `body`: a request whose body is absent, `null` or empty text gives `{}`. Other body text is read as JSON, and the value is used as it is. When the text fails to parse as JSON, the handler omits the `body` key. The validator then rejects the input with `type:body`.
 - `body` with the [`requestContentType`](#requestcontenttype) `application/x-www-form-urlencoded`: other body text is read by the decoding rule. A body that the rule cannot read counts as text that fails to parse as JSON.
@@ -1037,6 +1049,7 @@ A handler requires item names that the platform accepts in a URL path or a heade
 | A `path` item name matches `^[A-Za-z_][A-Za-z0-9_]*$` | `Name a path item with letters, digits and "_" for a handler: <name>` |
 | A `header` item name holds only the characters of an HTTP header name: letters, digits and ``!#$%&'*+-.^_`\|~`` | `Name a header item with the characters of an HTTP header name for a handler: <name>` |
 | Two `header` item names differ without regard to ASCII case | `Give header items names that differ without regard to case for a handler: <name>` |
+| A `cookie` item name holds only the characters of a cookie name, which are the ones of an HTTP header name | `Name a cookie item with the characters of a cookie name for a handler: <name>` |
 
 An Azure Functions handler also requires a method and a body that the platform accepts. Each condition that the spec breaks gives one `spec_format` error:
 
@@ -1278,7 +1291,7 @@ A project that uses a handler needs the library of its platform, besides the lib
 
 - `responses` holds one sample body for each response of the spec that has a body: `accepted`, `rejected`, `rule:<id>` for each rule with a `response`, and each response under a name of your own by that name.
 - `headers`, present for a spec with response headers, holds one sample value for each header of each response, under the same names as `responses`.
-- In each case, `request` holds the text of the path, query and header items by name, and `body` holds the body text or `null` for no body. In a spec with a styled query item, a query name that the request repeats has a list of texts. `base64: true` marks a case whose body is sent as Base64 text. `status` is the status that the handler must give, and `response` names the callback that must answer. `input`, present on accepted cases, is the validator input the request must produce.
+- In each case, `request` holds the text of the path, query and header items by name, and `body` holds the body text or `null` for no body. The cookies of a request are the text of its header `Cookie`. In a spec with a styled query item, a query name that the request repeats has a list of texts. `base64: true` marks a case whose body is sent as Base64 text. `status` is the status that the handler must give, and `response` names the callback that must answer. `input`, present on accepted cases, is the validator input the request must produce.
 - `select`, present where the callbacks return a reply, names the response of `output` that `accepted` returns in the case.
 - The cases start with the test patterns that can be sent as an HTTP request. The cases built for the handler follow in this order:
   - the first case rejected for header items alone, with the header name in upper case and in lower case
@@ -1287,6 +1300,14 @@ A project that uses a handler needs the library of its platform, besides the lib
   - the text `1` for the first item outside the body whose type is `string`
   - for each item outside the body whose type is `string`, its value in an accepted case written as a JSON string with its quotes, and the text `1`; each of them is kept when a handler that read the item as JSON would give another response
   - an unknown query parameter and an unknown header
+  - for a spec with the location `cookie`, these forms of the `Cookie` header:
+    - the header name in lower case
+    - parts without spaces between them, and parts with spaces and tabs around them
+    - empty parts, and a part without `=`
+    - a name written twice
+    - a text with `=`, with quotes and with a percent sequence
+    - a name in another case, and the empty header
+    - a text that is no JSON for a cookie of another type than `string`
   - the bodies `null`, empty text, `{` and `[]`, and a body in Base64
   - the empty text for each query item of the style `csv`, and a place written twice for each query item of the style `deepObject`
   - the text `null` under the item name for each query item of the style `deepObject` whose schema has `nullable: true`

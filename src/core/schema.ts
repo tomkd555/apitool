@@ -1,4 +1,4 @@
-export const LOCATIONS = ["path", "query", "header", "body"] as const;
+export const LOCATIONS = ["path", "query", "header", "cookie", "body"] as const;
 export type Location = (typeof LOCATIONS)[number];
 
 export const FORMATS = ["date", "date-time", "uuid"] as const;

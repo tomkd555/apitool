@@ -929,3 +929,12 @@ ${servers}output:
     expect(docs.markdownDocument(posting)).toContain(expected);
   });
 });
+
+describe("openapiDocument for the location cookie", () => {
+  it("writes a cookie item as a parameter in cookie", () => {
+    const spec = fixtureSpec("request.cookies");
+    const parameters = parse(docs.openapiDocument([{ spec, rows: [] }])).paths["/cookies"].get.parameters;
+
+    expect(parameters.find((entry: { name: string }) => entry.name === "visits")).toEqual({ name: "visits", in: "cookie", required: false, schema: { type: "integer", minimum: 0 }, examples: {} });
+  });
+});

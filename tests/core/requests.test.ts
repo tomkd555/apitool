@@ -706,3 +706,85 @@ output:
     expect(JSON.parse(requests.requestsJson(spec, [])).responses.accepted).toEqual({ "x-": 3 });
   });
 });
+
+const COOKIED = parseSpec(`endpoint: sample.check
+method: GET
+path: /sample
+input:
+  cookie:
+    count: { required: false, schema: { type: integer } }
+    name: { required: false, schema: { type: string } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+
+describe("decodeRequest for the location cookie", () => {
+  const cookie = (text: string, header = "Cookie"): requests.WireRequest => ({ path: {}, query: {}, header: { [header]: text }, body: null });
+
+  it.each<{ name: string; request: requests.WireRequest; expected: Json }>([
+    { name: "an integer cookie read as JSON and a string cookie as received", request: cookie("count=1; name=1"), expected: { count: 1, name: "1" } },
+    { name: "no item for a request without the header", request: { path: {}, query: {}, header: {}, body: null }, expected: {} },
+    { name: "the cookies of a header named in lower case", request: cookie("count=1", "cookie"), expected: { count: 1 } },
+    { name: "the cookies between semicolons without spaces", request: cookie("count=1;name=a"), expected: { count: 1, name: "a" } },
+    { name: "the cookies without the spaces and tabs around them", request: cookie(" count=1 ;\tname=a\t"), expected: { count: 1, name: "a" } },
+    { name: "a space inside a text as received", request: cookie("name=a b"), expected: { name: "a b" } },
+    { name: "the last text of a name written twice", request: cookie("count=1; count=2"), expected: { count: 2 } },
+    { name: "no item for a part without an equals sign", request: cookie("count; name"), expected: {} },
+    { name: "the empty text for a part that ends with its equals sign", request: cookie("name="), expected: { name: "" } },
+    { name: "the text after the first equals sign", request: cookie("name=a=b"), expected: { name: "a=b" } },
+    { name: "the quotes around a text as received", request: cookie('name="a"'), expected: { name: '"a"' } },
+    { name: "a percent sequence as received", request: cookie("name=%41"), expected: { name: "%41" } },
+    { name: "no item for a name in another case", request: cookie("COUNT=1; Name=a"), expected: {} },
+    { name: "an integer cookie that is no JSON as a string", request: cookie("count=abc"), expected: { count: "abc" } },
+  ])("returns $name", ({ request, expected }) => {
+    expect(requests.decodeRequest(COOKIED, request)).toEqual({ cookie: expected });
+  });
+});
+
+describe("requestCases for the location cookie", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: GET
+path: /sample
+input:
+  cookie:
+    a: { required: true, schema: { type: string, minLength: 1 } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const base: Pattern = { id: "sample.check/P1", row: "base", input: { cookie: { a: "a" } }, expected: "accept", response: { status: 200 } };
+  const cases = () => requests.requestCases(spec, [base]);
+
+  it("returns the cookies of a pattern as one Cookie header", () => {
+    const [first] = requests.requestCases(spec, [{ ...base, input: { cookie: { a: "a", b: 1 } } }]);
+
+    expect(first?.request.header).toEqual({ Cookie: "a=a; b=1" });
+  });
+
+  it.each([
+    { name: "a text with a semicolon", value: "a;b" },
+    { name: "a text that starts with a space", value: " a" },
+    { name: "a text with a character outside ASCII", value: "\u3042" },
+  ])("returns no case for a pattern with $name in a cookie", ({ value }) => {
+    expect(requests.requestCases(spec, [{ ...base, input: { cookie: { a: value } } }])).toEqual([]);
+  });
+
+  it.each([
+    { name: "spaces and tabs around the part", header: { Cookie: " a=a\t" }, status: 200 },
+    { name: "empty parts around the cookie", header: { Cookie: ";a=a;" }, status: 200 },
+    { name: "a part without an equals sign after the cookie", header: { Cookie: "a=a; apitool" }, status: 200 },
+    { name: "the name alone", header: { Cookie: "a" }, status: 422 },
+    { name: "another text before the text of the cookie", header: { Cookie: "a=apitool_x; a=a" }, status: 200 },
+    { name: "another text after the text of the cookie", header: { Cookie: "a=a; a=apitool_x" }, status: 200 },
+    { name: "an equals sign at the end of the text", header: { Cookie: "a=a=" }, status: 200 },
+    { name: "quotes around the text", header: { Cookie: 'a="a"' }, status: 200 },
+    { name: "a percent sequence after the text", header: { Cookie: "a=a%41" }, status: 200 },
+    { name: "the name in upper case", header: { Cookie: "A=a" }, status: 422 },
+    { name: "the header named in lower case", header: { cookie: "a=a" }, status: 200 },
+    { name: "the empty header", header: { Cookie: "" }, status: 422 },
+    { name: "no header", header: {}, status: 422 },
+  ])("returns a case with $name", ({ header, status }) => {
+    expect(cases().find((entry) => JSON.stringify(entry.request.header) === JSON.stringify(header))?.status).toBe(status);
+  });
+});

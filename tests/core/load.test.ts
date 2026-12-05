@@ -1413,3 +1413,35 @@ describe("parseSpec servers", () => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
 });
+
+describe("parseSpec cookie", () => {
+  const cookied = (item: string, more = ""): string => `endpoint: sample.check\nmethod: GET\npath: /sample\n${more}input:\n  cookie:\n    ${item}\n${OUTPUT}`;
+
+  it.each([
+    { name: "a string item", text: cookied("a: { required: true, schema: { type: string } }"), expected: { name: "a", location: "cookie", required: true, schema: { type: "string" } } },
+    { name: "a nullable boolean item", text: cookied("a: { required: false, schema: { type: boolean, nullable: true } }"), expected: { name: "a", location: "cookie", required: false, schema: { type: "boolean", nullable: true } } },
+    { name: "an item whose name holds a space, without a platform", text: cookied('"a b": { required: false, schema: { type: integer } }'), expected: { name: "a b", location: "cookie", required: false, schema: { type: "integer" } } },
+  ])("returns $name under the location cookie", ({ text, expected }) => {
+    const spec = load.parseSpec(text);
+
+    expect({ locations: spec.locations, item: spec.items[0] }).toEqual({ locations: ["cookie"], item: expected });
+  });
+
+  it.each([
+    { name: "an array item under cookie", text: cookied("a: { required: false, schema: { type: array, items: { type: string } } }"), error: formatError("input.cookie.a.schema") },
+    { name: "an object item under cookie", text: cookied("a: { required: false, schema: { type: object } }"), error: formatError("input.cookie.a.schema") },
+    { name: "an item of the type any under cookie", text: cookied("a: { required: false, schema: { type: any } }"), error: formatError("input.cookie.a.schema") },
+    {
+      name: "a header item named Cookie beside the location cookie",
+      text: cookied("a: { required: false, schema: { type: string } }\n  header:\n    Cookie: { required: false, schema: { type: string } }"),
+      error: formatError("input.header.Cookie"),
+    },
+    {
+      name: "an item whose name holds a space, for a handler",
+      text: cookied('"a b": { required: false, schema: { type: integer } }', "language: typescript\nplatform: aws-lambda\n"),
+      error: formatError("input.cookie.a b"),
+    },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});

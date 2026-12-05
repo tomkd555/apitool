@@ -1134,7 +1134,9 @@ class Loader {
           input: true,
           itemExamples: { value: lookup(itemDef, "examples"), path: [...path, "examples"] },
         });
-        if (schema && typeof required === "boolean") {
+        if (schema && location === "cookie" && !isScalarSchema(schema)) {
+          this.error([...path, "schema"], "Write a schema of the type string, integer, number or boolean for an item under cookie.");
+        } else if (schema && typeof required === "boolean") {
           const item: Item = { name, location: location as Location, required, schema };
           if (typeof description === "string") item.description = description;
           if (typeof deprecated === "boolean") item.deprecated = deprecated;
@@ -1155,6 +1157,9 @@ class Loader {
         }
       }
     }
+    // The handlers read the items of the location cookie from that header.
+    const cookieHeader = locations.includes("cookie") ? items.find((item) => item.location === "header" && asciiLower(item.name) === "cookie") : undefined;
+    if (cookieHeader) this.error(["input", "header", cookieHeader.name], 'Write the cookies of the header "Cookie" as items under "cookie".');
     if (pathTemplate !== undefined && this.errors.length === 0) {
       for (const match of pathTemplate.matchAll(/\{([^{}]*)\}/g)) {
         if (!items.some((item) => item.location === "path" && item.name === match[1])) {
