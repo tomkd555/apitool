@@ -213,7 +213,7 @@ test.describe('input', () => {
     await expect(yamlPane()).toContainText('format: date')
   })
 
-  test('offers the nine data types', async () => {
+  test('offers the ten data types', async () => {
     const row = await addBodyItem()
     await row.getByRole('combobox', { name: 'データ型' }).click()
 
@@ -227,7 +227,8 @@ test.describe('input', () => {
       'boolean',
       'uuid',
       'array',
-      'object'
+      'object',
+      'any'
     ])
   })
 
@@ -294,6 +295,34 @@ test.describe('input', () => {
     await expect(yamlPane()).toContainText('properties:')
     await expect(yamlPane()).toContainText('def:')
     await expect(yamlPane()).toContainText('title: あああ')
+  })
+
+  test('writes the description, the format and nullable set in the detail of a string', async () => {
+    const row = await addBodyItem()
+    await row.getByRole('textbox', { name: '物理名' }).fill('abc')
+    await chooseType(row, 'string')
+    await row.getByRole('button', { name: '詳細' }).click()
+    await row.getByRole('textbox', { name: 'description', exact: true }).fill('あああ')
+    await row.getByRole('textbox', { name: 'format', exact: true }).fill('email')
+    await row.getByRole('checkbox', { name: 'nullable' }).click()
+
+    await expect(yamlPane()).toContainText('description: あああ')
+    await expect(yamlPane()).toContainText('format: email')
+    await expect(yamlPane()).toContainText('nullable: true')
+  })
+
+  test('writes the schema of the other properties of an object', async () => {
+    const row = await addBodyItem()
+    await row.getByRole('textbox', { name: '物理名' }).fill('abc')
+    await chooseType(row, 'object')
+    await row.getByRole('button', { name: '詳細' }).click()
+    await row.getByRole('combobox', { name: 'additionalProperties' }).click()
+    await page.getByRole('option', { name: 'schema', exact: true }).click()
+    await row.getByRole('combobox', { name: 'データ型' }).nth(1).click()
+    await page.getByRole('option', { name: 'integer', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('additionalProperties:')
+    await expect(yamlPane()).toContainText('type: integer')
   })
 
   test('takes the body out of the file once its last item is removed', async () => {

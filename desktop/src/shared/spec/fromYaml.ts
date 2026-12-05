@@ -1,8 +1,7 @@
-import { CST, type Document, isAlias, isMap, isScalar, isSeq, Lexer, LineCounter, parseDocument, type Scalar } from 'yaml'
+import { CST, type Document, isAlias, isMap, isNode, isScalar, isSeq, Lexer, LineCounter, parseDocument, type Scalar } from 'yaml'
 import {
   emptyResponse,
   emptySchema,
-  FORMATS,
   LOCATIONS,
   METHODS,
   PLATFORMS,
@@ -36,19 +35,31 @@ const unknownKey = (key: string): string => `The form has no field for the key "
 const duplicateKey = (key: string): string => `The key "${key}" is written twice.`
 const yamlError = (detail: string): string => `Could not read the file as YAML. ${detail}`
 
+const NUMERIC_KEYWORDS = ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'enum', 'format']
 const KEYWORDS: Record<TypeName, readonly string[]> = {
-  string: ['minLength', 'maxLength', 'enum', 'pattern', 'format'],
-  integer: ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'],
-  number: ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'],
-  boolean: [],
-  array: ['items', 'minItems', 'maxItems'],
-  object: ['properties', 'required']
+  string: ['minLength', 'maxLength', 'enum', 'pattern', 'format', 'nullable'],
+  integer: [...NUMERIC_KEYWORDS, 'nullable'],
+  number: [...NUMERIC_KEYWORDS, 'nullable'],
+  boolean: ['nullable'],
+  array: ['items', 'minItems', 'maxItems', 'uniqueItems', 'nullable'],
+  object: ['properties', 'required', 'additionalProperties', 'nullable'],
+  any: []
 }
+/** The keys of every type. */
+const COMMON = ['title', 'description', 'default', 'example', 'deprecated', 'readOnly', 'writeOnly']
 
 const MAX_DEPTH = 100
 const MAX_ALIASES = 100
 
 class AliasLimitError extends Error {}
+
+/** Whether JSON can write the value: null, a boolean, a finite number, a string, and lists and maps of those. */
+function isJson(value: unknown): boolean {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return true
+  if (typeof value === 'number') return Number.isFinite(value)
+  if (Array.isArray(value)) return value.every(isJson)
+  return typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype && Object.values(value as object).every(isJson)
+}
 
 /** The source text of a number scalar when it is a decimal number, else the decimal form of its value. */
 function numberText(scalar: Scalar): string {
@@ -195,6 +206,55 @@ class Reader {
     return ''
   }
 
+  /** A string that the form writes a key for: a string of at least one character. */
+  private filled(node: unknown, location: string): string {
+    const value = this.string(node, location)
+    if (value === '') this.bad(location, node)
+    return value ?? ''
+  }
+
+  private flag(node: unknown, location: string): boolean | null {
+    const scalar = this.res(node)
+    if (isScalar(scalar) && typeof scalar.value === 'boolean') return scalar.value
+    this.bad(location, node)
+    return null
+  }
+
+  /** A value as JSON: its text in the file where that is one line of JSON, else the JSON of what YAML reads. */
+  private json(node: unknown, location: string): string | null {
+    const value = this.res(node)
+    let read: unknown
+    try {
+      read = isNode(value) ? value.toJS(this.doc, { maxAliasCount: MAX_ALIASES }) : undefined
+    } catch {
+      read = undefined
+    }
+    if (!isJson(read)) {
+      this.bad(location, node)
+      return null
+    }
+    const written = JSON.stringify(read)
+    const range = isNode(value) ? value.range : null
+    const source = range ? this.source.slice(range[0], range[1]).trim() : ''
+    try {
+      if (!source.includes('\n') && JSON.stringify(JSON.parse(source)) === written) return source
+    } catch {
+      // The text in the file is no JSON.
+    }
+    return written
+  }
+
+  /** `default` or `example`, in the form the draft holds for the type. */
+  private value(node: unknown, location: string, type: TypeName): string | null {
+    if (type === 'string') return this.string(node, location) ?? null
+    if (type === 'integer' || type === 'number') {
+      const before = this.problems.length
+      const text = this.number(node, location)
+      return this.problems.length === before ? text : null
+    }
+    return this.json(node, location)
+  }
+
   private examples(node: unknown, location: string): ExamplesDraft {
     const before = this.problems.length
     const map = this.formatMap(node, location, ['valid', 'invalid'])
@@ -219,7 +279,7 @@ class Reader {
     }
     const allowed = [
       'type',
-      ...(out.type === '' ? [] : ['title', ...KEYWORDS[out.type]]),
+      ...(out.type === '' ? [] : [...COMMON, ...KEYWORDS[out.type]]),
       ...(out.type === 'string' && nested ? ['examples'] : [])
     ]
     const map = this.formatMap(node, location, allowed)
@@ -227,22 +287,33 @@ class Reader {
     const numeric = (key: 'minLength' | 'maxLength' | 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum' | 'multipleOf' | 'minItems' | 'maxItems'): void => {
       if (map.has(key)) out[key] = this.number(map.get(key), at(key))
     }
-    if (map.has('title')) {
-      const title = this.string(map.get('title'), at('title'))
-      // The form writes no key for an empty title, so a file that holds one cannot be shown.
-      if (title === '') this.bad(at('title'), map.get('title'))
-      out.title = title ?? ''
+    // The form writes no key for an empty title, description or format, so a file that holds one cannot be shown.
+    if (map.has('title')) out.title = this.filled(map.get('title'), at('title'))
+    if (map.has('description')) out.description = this.filled(map.get('description'), at('description'))
+    if (map.has('format')) out.format = this.filled(map.get('format'), at('format'))
+    for (const key of ['deprecated', 'readOnly', 'writeOnly', 'nullable', 'uniqueItems'] as const) {
+      if (map.has(key)) out[key] = this.flag(map.get(key), at(key))
+    }
+    if (out.type !== '') {
+      const type = out.type
+      for (const key of ['default', 'example'] as const) {
+        if (map.has(key)) out[key] = this.value(map.get(key), at(key), type)
+      }
+    }
+    if (map.has('enum')) {
+      const list = this.res(map.get('enum'))
+      const members = this.list(list, at('enum'))
+      if (isSeq(list) && members.length === 0) this.bad(at('enum'), map.get('enum'))
+      members.forEach((member, index) => {
+        const value = out.type === 'string' ? this.string(member, join(at('enum'), index)) : this.number(member, join(at('enum'), index))
+        // A member that is no string has no text, and a member that is no number reads as the empty text.
+        if (value !== undefined && (out.type === 'string' || value !== '')) out.enum.push(value)
+      })
     }
     if (out.type === 'string') {
       numeric('minLength')
       numeric('maxLength')
-      if (map.has('enum')) {
-        out.enum = this.strings(map.get('enum'), at('enum'))
-        const members = this.res(map.get('enum'))
-        if (isSeq(members) && members.items.length === 0) this.bad(at('enum'), map.get('enum'))
-      }
       if (map.has('pattern')) out.pattern = this.string(map.get('pattern'), at('pattern')) ?? null
-      if (map.has('format')) out.format = this.select(map.get('format'), at('format'), FORMATS, false)
       if (map.has('examples')) out.examples = this.examples(map.get('examples'), at('examples'))
     } else if (out.type === 'integer' || out.type === 'number') {
       numeric('minimum')
@@ -255,6 +326,12 @@ class Reader {
       numeric('minItems')
       numeric('maxItems')
     } else if (out.type === 'object') {
+      if (map.has('additionalProperties')) {
+        const additional = this.res(map.get('additionalProperties'))
+        out.additionalProperties = isMap(additional)
+          ? this.schema(additional, at('additionalProperties'), true, depth + 1)
+          : this.flag(additional, at('additionalProperties'))
+      }
       if (map.has('properties')) {
         const propertiesAt = at('properties')
         out.properties = this.names(map.get('properties'), propertiesAt).map(
@@ -290,11 +367,16 @@ class Reader {
 
   private item(entry: Named, location: string): ItemDraft {
     const out: ItemDraft = { name: entry.name, required: null, schema: emptySchema(), examples: null }
-    const map = this.formatMap(entry.value, location, ['required', 'schema', 'examples'])
+    const map = this.formatMap(entry.value, location, ['required', 'description', 'deprecated', 'schema', 'examples'])
     if (map.has('required')) {
       const scalar = this.res(map.get('required'))
       if (isScalar(scalar) && typeof scalar.value === 'boolean') out.required = scalar.value
       else this.bad(join(location, 'required'), map.get('required'))
+    }
+    if (map.has('description')) out.description = this.filled(map.get('description'), join(location, 'description'))
+    if (map.has('deprecated')) {
+      const deprecated = this.flag(map.get('deprecated'), join(location, 'deprecated'))
+      if (deprecated !== null) out.deprecated = deprecated
     }
     if (map.has('schema')) out.schema = this.schema(map.get('schema'), join(location, 'schema'), false, 0)
     if (map.has('examples')) out.examples = this.examples(map.get('examples'), join(location, 'examples'))

@@ -56,6 +56,23 @@ function number(value: string): string {
   return NUMBER_TEXT.test(value) ? value : text(value)
 }
 
+/** One line of JSON that YAML reads as the same value, or the text as a string. */
+function json(value: string): string {
+  const line = value.trim()
+  try {
+    const written = JSON.stringify(JSON.parse(line))
+    const read = parseDocument(`a: ${line}`, { uniqueKeys: false })
+    if (!/[\r\n]/.test(line) && read.errors.length === 0 && JSON.stringify((read.toJS() as { a: unknown }).a) === written) return line
+  } catch {
+    // The text is no JSON.
+  }
+  return text(value)
+}
+
+function flag(value: boolean): string {
+  return value ? 'true' : 'false'
+}
+
 function examplesNode(examples: ExamplesDraft): MapNode {
   return { map: [['valid', text(examples.valid)], ['invalid', text(examples.invalid)]] }
 }
@@ -64,6 +81,9 @@ function schemaNode(schema: SchemaDraft, nested: boolean): MapNode {
   if (schema.type === '') return { map: [] }
   const map: Entry[] = [['type', schema.type]]
   if (schema.title !== '') map.push(['title', text(schema.title)])
+  if (schema.description !== '') map.push(['description', text(schema.description)])
+  const members = schema.type === 'string' ? text : number
+  const value = schema.type === 'string' ? text : schema.type === 'integer' || schema.type === 'number' ? number : json
   const numeric = (key: 'minLength' | 'maxLength' | 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum' | 'multipleOf' | 'minItems' | 'maxItems'): void => {
     if (schema[key] !== '') map.push([key, number(schema[key])])
   }
@@ -71,9 +91,9 @@ function schemaNode(schema: SchemaDraft, nested: boolean): MapNode {
     case 'string':
       numeric('minLength')
       numeric('maxLength')
-      if (schema.enum.length > 0) map.push(['enum', { seq: schema.enum.map(text) }])
+      if (schema.enum.length > 0) map.push(['enum', { seq: schema.enum.map(members) }])
       if (schema.pattern !== null) map.push(['pattern', text(schema.pattern)])
-      if (schema.format !== '') map.push(['format', schema.format])
+      if (schema.format !== '') map.push(['format', text(schema.format)])
       if (nested && schema.examples !== null) map.push(['examples', examplesNode(schema.examples)])
       break
     case 'integer':
@@ -83,27 +103,43 @@ function schemaNode(schema: SchemaDraft, nested: boolean): MapNode {
       numeric('exclusiveMinimum')
       numeric('exclusiveMaximum')
       numeric('multipleOf')
+      if (schema.enum.length > 0) map.push(['enum', { seq: schema.enum.map(members) }])
+      if (schema.format !== '') map.push(['format', text(schema.format)])
       break
     case 'array':
       map.push(['items', schemaNode(schema.items ?? emptySchema(), true)])
       numeric('minItems')
       numeric('maxItems')
+      if (schema.uniqueItems !== null) map.push(['uniqueItems', flag(schema.uniqueItems)])
       break
     case 'object':
       if (schema.properties.length > 0) {
         map.push(['properties', { map: schema.properties.map((p): Entry => [p.name, schemaNode(p.schema, true)]) }])
       }
       if (schema.required.length > 0) map.push(['required', { seq: schema.required.map(text) }])
+      if (schema.additionalProperties !== null) {
+        const additional = schema.additionalProperties
+        map.push(['additionalProperties', typeof additional === 'boolean' ? flag(additional) : schemaNode(additional, true)])
+      }
       break
     default:
       break
+  }
+  if (schema.nullable !== null) map.push(['nullable', flag(schema.nullable)])
+  if (schema.default !== null) map.push(['default', value(schema.default)])
+  if (schema.example !== null) map.push(['example', value(schema.example)])
+  for (const key of ['deprecated', 'readOnly', 'writeOnly'] as const) {
+    const held = schema[key]
+    if (held !== null) map.push([key, flag(held)])
   }
   return { map }
 }
 
 function itemNode(item: ItemDraft): MapNode {
   const map: Entry[] = []
-  if (item.required !== null) map.push(['required', item.required ? 'true' : 'false'])
+  if (item.required !== null) map.push(['required', flag(item.required)])
+  if (item.description !== undefined) map.push(['description', text(item.description)])
+  if (item.deprecated !== undefined) map.push(['deprecated', flag(item.deprecated)])
   map.push(['schema', schemaNode(item.schema, false)])
   if (item.examples !== null) map.push(['examples', examplesNode(item.examples)])
   return { map }

@@ -7,7 +7,7 @@ import type { Lang } from '../api'
  * empty is an empty string. `toYaml` writes a draft as a spec file and `fromYaml` reads one back.
  */
 
-export const TYPES = ['string', 'integer', 'number', 'boolean', 'array', 'object'] as const
+export const TYPES = ['string', 'integer', 'number', 'boolean', 'array', 'object', 'any'] as const
 export type TypeName = (typeof TYPES)[number]
 
 export const LOCATIONS = ['path', 'query', 'header', 'body'] as const
@@ -39,13 +39,27 @@ export interface SchemaDraft {
   type: TypeName | ''
   /** The logical name; '' stands for no `title`. */
   title: string
+  /** '' stands for no `description`. */
+  description: string
+  /**
+   * `default` and `example` as text, and null for no key. A string schema holds the string itself and a numeric schema
+   * the number as typed. Every other type holds the value as JSON; a text that is no JSON is written as a string.
+   */
+  default: string | null
+  example: string | null
+  /** A flag is null where the file has no key for it. */
+  deprecated: boolean | null
+  readOnly: boolean | null
+  writeOnly: boolean | null
+  nullable: boolean | null
   minLength: string
   maxLength: string
-  /** The members in order; an empty list stands for no `enum`. */
+  /** The members of a string or a numeric schema in order, a number as typed; an empty list stands for no `enum`. */
   enum: string[]
   /** null stands for no `pattern`; '' is the empty pattern. */
   pattern: string | null
-  format: (typeof FORMATS)[number] | ''
+  /** Any format name of a string or a numeric schema; the names of `FORMATS` are the ones a validator checks. */
+  format: string
   /** Inside the schema of a property or an array element under `input`; null where the file has none. */
   examples: ExamplesDraft | null
   minimum: string
@@ -55,11 +69,14 @@ export interface SchemaDraft {
   multipleOf: string
   minItems: string
   maxItems: string
+  uniqueItems: boolean | null
   /** The element schema of an `array`, and null for every other type. */
   items: SchemaDraft | null
   properties: PropertyDraft[]
   /** The names under `required` of an `object`, in the file's order. */
   required: string[]
+  /** true, false or the schema of the other properties of an `object`; null stands for no key. */
+  additionalProperties: SchemaDraft | boolean | null
 }
 
 export interface ItemDraft {
@@ -69,6 +86,10 @@ export interface ItemDraft {
   schema: SchemaDraft
   /** Beside `schema`, for an item directly under a location; null where the file has none. */
   examples: ExamplesDraft | null
+  /** Beside `schema`; absent where the file has no `description` key. */
+  description?: string
+  /** Beside `schema`; absent where the file has no `deprecated` key. */
+  deprecated?: boolean
 }
 
 export interface LocationDraft {
@@ -120,6 +141,13 @@ export function emptySchema(): SchemaDraft {
   return {
     type: '',
     title: '',
+    description: '',
+    default: null,
+    example: null,
+    deprecated: null,
+    readOnly: null,
+    writeOnly: null,
+    nullable: null,
     minLength: '',
     maxLength: '',
     enum: [],
@@ -133,9 +161,11 @@ export function emptySchema(): SchemaDraft {
     multipleOf: '',
     minItems: '',
     maxItems: '',
+    uniqueItems: null,
     items: null,
     properties: [],
-    required: []
+    required: [],
+    additionalProperties: null
   }
 }
 

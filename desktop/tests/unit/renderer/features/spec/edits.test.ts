@@ -20,6 +20,8 @@ import {
   toggleName,
   whenItemNames,
   whenKind,
+  withDeprecated,
+  withDescription,
   withInput
 } from '../../../../../src/renderer/src/features/spec/edits'
 import { emptySchema, type LocationDraft, type SchemaDraft } from '../../../../../src/shared/spec/draft'
@@ -559,5 +561,87 @@ describe('itemTitleOf', () => {
     { name: 'unknown_item', item: 'def', expected: '' }
   ])('returns the title for $name', ({ item: name, expected }) => {
     expect(itemTitleOf(draft, name)).toEqual(expected)
+  })
+})
+
+describe('kindOf of a schema with a format outside the data types', () => {
+  it.each([
+    { name: 'string_with_email', from: schema({ type: 'string', format: 'email' }), expected: 'string' },
+    { name: 'integer_with_int64', from: schema({ type: 'integer', format: 'int64' }), expected: 'integer' },
+    { name: 'any', from: schema({ type: 'any' }), expected: 'any' }
+  ])('returns $expected for $name', ({ from, expected }) => {
+    expect(kindOf(from)).toEqual(expected)
+  })
+})
+
+describe('changeKind of a schema with keys for documents', () => {
+  const from = schema({
+    type: 'string',
+    title: 'あああ',
+    description: 'いいい',
+    deprecated: true,
+    readOnly: false,
+    writeOnly: true,
+    nullable: true,
+    default: 'abc',
+    example: 'def',
+    format: 'email'
+  })
+  const kept = { title: 'あああ', description: 'いいい', deprecated: true, readOnly: false, writeOnly: true }
+
+  it.each([
+    { name: 'integer', kind: 'integer' as const, expected: schema({ ...kept, type: 'integer' }) },
+    { name: 'any', kind: 'any' as const, expected: schema({ ...kept, type: 'any' }) },
+    { name: 'not_selected', kind: '' as const, expected: schema(kept) }
+  ])('keeps the description and the marks for $name', ({ kind, expected }) => {
+    expect(changeKind(from, kind)).toEqual(expected)
+  })
+})
+
+describe('checklistNames of nullable items', () => {
+  const draft = validDraft({
+    input: [
+      {
+        location: 'body',
+        items: [
+          item('abc', { required: false, schema: schema({ type: 'string', nullable: true }) }),
+          item('def', { required: false, schema: schema({ type: 'string', nullable: false }) }),
+          item('ghi', { required: false })
+        ]
+      }
+    ]
+  })
+
+  it.each([
+    { name: 'nothing_held', held: [] as string[], expected: ['def', 'ghi'] },
+    { name: 'held_nullable_item', held: ['abc'], expected: ['def', 'ghi', 'abc'] }
+  ])('lists the optional items without nullable for $name', ({ held, expected }) => {
+    expect(checklistNames(draft, held)).toEqual(expected)
+  })
+})
+
+describe('withDescription', () => {
+  it.each([
+    { name: 'a_text', from: item('abc'), text: 'あああ', expected: item('abc', { description: 'あああ' }) },
+    { name: 'a_new_text', from: item('abc', { description: 'あああ' }), text: 'いいい', expected: item('abc', { description: 'いいい' }) }
+  ])('returns the item with the description for $name', ({ from, text, expected }) => {
+    expect(withDescription(from, text)).toEqual(expected)
+  })
+
+  it('returns the item without the key for an empty text', () => {
+    expect(withDescription(item('abc', { description: 'あああ', deprecated: true }), '')).toStrictEqual(item('abc', { deprecated: true }))
+  })
+})
+
+describe('withDeprecated', () => {
+  it('returns the item with the mark', () => {
+    expect(withDeprecated(item('abc', { deprecated: false }), true)).toEqual(item('abc', { deprecated: true }))
+  })
+
+  it.each([
+    { name: 'true', from: item('abc', { description: 'あああ', deprecated: true }) },
+    { name: 'false', from: item('abc', { description: 'あああ', deprecated: false }) }
+  ])('returns the item without the key once the mark is taken away from $name', ({ from }) => {
+    expect(withDeprecated(from, false)).toStrictEqual(item('abc', { description: 'あああ' }))
   })
 })

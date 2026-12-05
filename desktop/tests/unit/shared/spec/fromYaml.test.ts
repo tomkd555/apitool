@@ -74,11 +74,6 @@ describe('fromYaml', () => {
       expected: [{ location: 'input.body.abc.schema.type', line: 9, message: BAD }]
     },
     {
-      name: 'unknown_format',
-      text: bodyItem('type: string', 'format: foo'),
-      expected: [{ location: 'input.body.abc.schema.format', line: 10, message: BAD }]
-    },
-    {
       name: 'boolean_for_numeric_field',
       text: bodyItem('type: integer', 'minimum: true'),
       expected: [{ location: 'input.body.abc.schema.minimum', line: 10, message: BAD }]
@@ -559,5 +554,110 @@ describe('fromYaml of a title', () => {
     }
   ])('returns a problem at the title for $name', ({ text, expected }) => {
     expect(fromYaml(text)).toEqual({ ok: false, problems: expected })
+  })
+})
+
+describe('fromYaml of the keys for documents, values and other properties', () => {
+  const body = (fields: Parameters<typeof schema>[0]) =>
+    validDraft({ input: [{ location: 'body', items: [item('abc', { schema: schema(fields) })] }] })
+
+  it.each([
+    {
+      name: 'the_keys_of_every_type',
+      text: bodyItem(
+        'type: string',
+        'description: あああ',
+        'format: email',
+        'nullable: true',
+        'default: abc',
+        'example: "5"',
+        'deprecated: false',
+        'readOnly: true',
+        'writeOnly: false'
+      ),
+      expected: body({
+        type: 'string',
+        description: 'あああ',
+        format: 'email',
+        nullable: true,
+        default: 'abc',
+        example: '5',
+        deprecated: false,
+        readOnly: true,
+        writeOnly: false
+      })
+    },
+    {
+      name: 'a_number_with_members_and_a_format',
+      text: bodyItem('type: number', 'enum: [1, 2.50]', 'format: double', 'default: 2.50'),
+      expected: body({ type: 'number', enum: ['1', '2.50'], format: 'double', default: '2.50' })
+    },
+    {
+      name: 'a_list_value_outside_json',
+      text: bodyItem('type: array', 'items: { type: string }', 'uniqueItems: true', 'default: [a, b]'),
+      expected: body({ type: 'array', items: schema({ type: 'string' }), uniqueItems: true, default: '["a","b"]' })
+    },
+    {
+      name: 'a_list_value_of_one_json_line',
+      text: bodyItem('type: array', 'items: { type: integer }', 'example: [1, 2]'),
+      expected: body({ type: 'array', items: schema({ type: 'integer' }), example: '[1, 2]' })
+    },
+    {
+      name: 'a_closed_object',
+      text: bodyItem('type: object', 'additionalProperties: false'),
+      expected: body({ type: 'object', additionalProperties: false })
+    },
+    {
+      name: 'a_map_with_a_value_of_several_lines',
+      text: bodyItem('type: object', 'additionalProperties: { type: integer, minimum: 0 }', 'default:', '  a: 1'),
+      expected: body({ type: 'object', additionalProperties: schema({ type: 'integer', minimum: '0' }), default: '{"a":1}' })
+    },
+    {
+      name: 'a_plain_text_for_any_type',
+      text: bodyItem('type: any', 'example: abc', 'default: null'),
+      expected: body({ type: 'any', example: '"abc"', default: 'null' })
+    },
+    {
+      name: 'a_boolean_value',
+      text: bodyItem('type: boolean', 'default: false'),
+      expected: body({ type: 'boolean', default: 'false' })
+    },
+    {
+      name: 'the_keys_of_an_item',
+      text: doc('input:', '  query:', '    abc:', '      description: あああ', '      deprecated: false', '      schema: { type: string }'),
+      expected: validDraft({
+        input: [{ location: 'query', items: [item('abc', { required: null, description: 'あああ', deprecated: false })] }]
+      })
+    }
+  ])('returns the draft for $name', ({ text, expected }) => {
+    expect(fromYaml(text)).toEqual({ ok: true, draft: expected, comments: false })
+  })
+
+  it.each([
+    { name: 'an_empty_description', rows: ['type: string', 'description: ""'], key: 'description', message: BAD },
+    { name: 'an_empty_format', rows: ['type: integer', 'format: ""'], key: 'format', message: BAD },
+    { name: 'a_mark_outside_true_and_false', rows: ['type: string', 'nullable: "yes"'], key: 'nullable', message: BAD },
+    { name: 'nullable_for_any_type', rows: ['type: any', 'nullable: true'], key: 'nullable', message: unknown('nullable') },
+    { name: 'uniqueItems_outside_an_array', rows: ['type: string', 'uniqueItems: true'], key: 'uniqueItems', message: unknown('uniqueItems') },
+    { name: 'a_format_for_a_boolean', rows: ['type: boolean', 'format: abc'], key: 'format', message: unknown('format') },
+    { name: 'a_quoted_number_as_a_member', rows: ['type: integer', 'enum: [1, "2"]'], key: 'enum[1]', message: BAD },
+    { name: 'a_number_as_the_value_of_a_string', rows: ['type: string', 'default: 5'], key: 'default', message: BAD },
+    { name: 'a_value_outside_json', rows: ['type: any', 'example: .nan'], key: 'example', message: BAD },
+    { name: 'a_text_for_other_properties', rows: ['type: object', 'additionalProperties: abc'], key: 'additionalProperties', message: BAD }
+  ])('returns a problem for $name', ({ rows, key, message }) => {
+    expect(fromYaml(bodyItem(...rows))).toEqual({
+      ok: false,
+      problems: [{ location: `input.body.abc.schema.${key}`, line: 10, message }]
+    })
+  })
+
+  it.each([
+    { name: 'an_empty_description', row: 'description: ""', key: 'description' },
+    { name: 'a_mark_outside_true_and_false', row: 'deprecated: 1', key: 'deprecated' }
+  ])('returns a problem at the item for $name', ({ row, key }) => {
+    expect(fromYaml(doc('input:', '  body:', '    abc:', `      ${row}`))).toEqual({
+      ok: false,
+      problems: [{ location: `input.body.abc.${key}`, line: 7, message: BAD }]
+    })
   })
 })

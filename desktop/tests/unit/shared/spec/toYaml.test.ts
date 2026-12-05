@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { parseDocument } from 'yaml'
 import { emptyDraft } from '../../../../src/shared/spec/draft'
 import { toYaml } from '../../../../src/shared/spec/toYaml'
 import { item, response, rule, schema, validDraft } from './helpers'
@@ -431,5 +432,104 @@ describe('toYaml of a title', () => {
     }
   ])('writes $name', ({ fields, expected }) => {
     expect(body(fields)).toContain(expected)
+  })
+})
+
+describe('toYaml of the keys for documents, values and other properties', () => {
+  const body = (fields: Parameters<typeof schema>[0]): string =>
+    toYaml(validDraft({ input: [{ location: 'body', items: [item('abc', { schema: schema(fields) })] }] }))
+
+  it.each([
+    {
+      name: 'a description after the title',
+      fields: { type: 'string' as const, title: 'あああ', description: 'いいい', minLength: '1' },
+      expected: lines('        type: string', '        title: あああ', '        description: いいい', '        minLength: 1')
+    },
+    {
+      name: 'the members and the format of a number after its bounds',
+      fields: { type: 'integer' as const, minimum: '1', enum: ['1', '2'], format: 'int32' },
+      expected: lines('        type: integer', '        minimum: 1', '        enum:', '          - 1', '          - 2', '        format: int32')
+    },
+    {
+      name: 'a format outside the validators',
+      fields: { type: 'string' as const, format: 'email' },
+      expected: lines('        type: string', '        format: email')
+    },
+    {
+      name: 'uniqueItems after the counts',
+      fields: { type: 'array' as const, items: schema({ type: 'string' }), maxItems: '3', uniqueItems: true },
+      expected: lines('        type: array', '        items:', '          type: string', '        maxItems: 3', '        uniqueItems: true')
+    },
+    {
+      name: 'false for other properties',
+      fields: { type: 'object' as const, additionalProperties: false },
+      expected: lines('        type: object', '        additionalProperties: false')
+    },
+    {
+      name: 'the schema of other properties',
+      fields: { type: 'object' as const, additionalProperties: schema({ type: 'string', minLength: '1' }) },
+      expected: lines('        type: object', '        additionalProperties:', '          type: string', '          minLength: 1')
+    },
+    {
+      name: 'nullable, the values and the marks after the keywords of the type',
+      fields: {
+        type: 'string' as const,
+        maxLength: '5',
+        nullable: true,
+        default: 'abc',
+        example: 'def',
+        deprecated: true,
+        readOnly: false,
+        writeOnly: true
+      },
+      expected: lines(
+        '        maxLength: 5',
+        '        nullable: true',
+        '        default: abc',
+        '        example: def',
+        '        deprecated: true',
+        '        readOnly: false',
+        '        writeOnly: true'
+      )
+    },
+    {
+      name: 'the value of a string that reads as a number in quotes',
+      fields: { type: 'string' as const, default: '5' },
+      expected: lines('        type: string', '        default: "5"')
+    },
+    {
+      name: 'the value of a number as typed',
+      fields: { type: 'number' as const, default: '1.50' },
+      expected: lines('        type: number', '        default: 1.50')
+    },
+    {
+      name: 'the value of an object as its JSON',
+      fields: { type: 'object' as const, default: '{"a":[1,null]}' },
+      expected: lines('        type: object', '        default: {"a":[1,null]}')
+    },
+    {
+      name: 'the value of a boolean',
+      fields: { type: 'boolean' as const, example: 'true' },
+      expected: lines('        type: boolean', '        example: true')
+    },
+    {
+      name: 'a JSON string for any type',
+      fields: { type: 'any' as const, example: '"abc"' },
+      expected: lines('        type: any', '        example: "abc"')
+    }
+  ])('writes $name', ({ fields, expected }) => {
+    expect(body(fields)).toContain(expected)
+  })
+
+  it('writes a text that is no JSON as a string', () => {
+    const text = body({ type: 'array', items: schema({ type: 'string' }), default: '[1,' })
+
+    expect(parseDocument(text).toJS().input.body.abc.schema.default).toBe('[1,')
+  })
+
+  it('writes the description and the mark of an item before its schema', () => {
+    const text = toYaml(validDraft({ input: [{ location: 'query', items: [item('abc', { description: 'あああ', deprecated: true })] }] }))
+
+    expect(text).toContain(lines('    abc:', '      required: true', '      description: あああ', '      deprecated: true', '      schema:'))
   })
 })

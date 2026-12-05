@@ -1,7 +1,7 @@
 import { useId } from 'react'
 import { useStrings } from '@/i18n'
 import { LOCATIONS, type ItemDraft, type LocationDraft, type Location, type SpecDraft } from '../../../../shared/spec/draft'
-import { examplesFor, newItem, withInput } from './edits'
+import { examplesFor, newItem, withDeprecated, withDescription, withInput } from './edits'
 import { ActionButton, BlockErrors, EmptyText, Section, useNewRow, type Change } from './fields'
 import { SchemaHeader, SchemaRow } from './SchemaRows'
 
@@ -37,6 +37,13 @@ function ItemRow({
           value: item.examples,
           onChange: (examples, key) => onChange({ ...item, examples }, key),
           location: `${at}.examples`
+        }}
+        itemNotes={{
+          description: item.description,
+          deprecated: item.deprecated,
+          location: at,
+          setDescription: (text, key) => onChange(withDescription(item, text), key),
+          setDeprecated: (deprecated) => onChange(withDeprecated(item, deprecated))
         }}
         depth={0}
         lead={{
