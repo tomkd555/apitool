@@ -12,6 +12,7 @@ import {
 } from "./decimal.js";
 import { findViolation } from "./judge.js";
 import type { ArraySchema, Json, NumericSchema, ObjectSchema, Schema, StringSchema } from "./schema.js";
+import { enter, fits, NO_WAY, type Way } from "./depth.js";
 
 /** One value a pattern-table row tries for an item. */
 export interface Choice {
@@ -166,9 +167,9 @@ function distinctValues(schema: Schema, count: number): Json[] {
 }
 
 /** An array of `size` elements. Under `uniqueItems` the elements differ, and the array is shorter where the items have fewer values. */
-function arrayOf(schema: ArraySchema, size: number): Json[] {
+function arrayOf(schema: ArraySchema, size: number, way: Way = NO_WAY): Json[] {
   if (schema.uniqueItems) return distinctValues(schema.items, size);
-  const element = baseValue(schema.items);
+  const element = baseValue(schema.items, way);
   return Array.from({ length: size }, () => structuredClone(element));
 }
 
@@ -205,7 +206,9 @@ export const ANY_VALUES: Array<[string, Json]> = [
   ["object", {}],
 ];
 
-export function baseValue(schema: Schema): Json {
+/** `way` holds the definitions above `schema`: the value ends where it would hold one of them once more. */
+export function baseValue(schema: Schema, way: Way = NO_WAY): Json {
+  const here = enter(way, schema);
   switch (schema.type) {
     case "any":
       return "a";
@@ -226,11 +229,12 @@ export function baseValue(schema: Schema): Json {
     case "boolean":
       return true;
     case "array":
-      return arrayOf(schema, schema.minItems === undefined || schema.minItems === 0 ? 1 : schema.minItems);
+      if (!fits(schema.items, here, 1)) return [];
+      return arrayOf(schema, schema.minItems === undefined || schema.minItems === 0 ? 1 : schema.minItems, here);
     case "object": {
       const value: { [key: string]: Json } = {};
       for (const { name, schema: property } of schema.properties) {
-        if (schema.required.includes(name)) value[name] = baseValue(property);
+        if (schema.required.includes(name)) value[name] = baseValue(property, here);
       }
       return value;
     }

@@ -1042,3 +1042,39 @@ describe("parseSpec definitions and $ref", () => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
 });
+
+describe("parseSpec of a definition that refers to itself", () => {
+  /** A spec whose body item `a` refers to the first of `definitions`, written as one flow mapping each. */
+  const cyclic = (definitions: { [name: string]: string }): string =>
+    `endpoint: sample.check\nmethod: POST\npath: /sample\ndefinitions:\n${Object.entries(definitions)
+      .map(([name, schema]) => `  ${name}: ${schema}\n`)
+      .join("")}input:\n  body:\n    a:\n      required: false\n      schema: { $ref: "#/definitions/${Object.keys(definitions)[0]}" }\n${OUTPUT}`;
+  const NODE = '{ $ref: "#/definitions/Node" }';
+
+  it.each([
+    { name: "an optional property", definitions: { Node: `{ type: object, properties: { next: ${NODE} } }` } },
+    { name: "a required array without minItems", definitions: { Node: `{ type: object, required: [list], properties: { list: { type: array, items: ${NODE} } } }` } },
+    { name: "a required array with minItems 0", definitions: { Node: `{ type: object, required: [list], properties: { list: { type: array, minItems: 0, items: ${NODE} } } }` } },
+    {
+      name: "a second definition whose property back is optional",
+      definitions: { Node: '{ type: object, required: [b], properties: { b: { $ref: "#/definitions/Leaf" } } }', Leaf: `{ type: object, properties: { a: ${NODE} } }` },
+    },
+  ])("returns a definition that reaches itself through $name", ({ definitions }) => {
+    expect(load.parseSpec(cyclic(definitions)).definitions?.map((definition) => definition.name)).toEqual(Object.keys(definitions));
+  });
+
+  it.each([
+    { name: "a required property", definitions: { Node: `{ type: object, required: [next], properties: { next: ${NODE} } }` } },
+    { name: "an array with minItems 1", definitions: { Node: `{ type: object, required: [list], properties: { list: { type: array, minItems: 1, items: ${NODE} } } }` } },
+  ])("raises a definition that holds itself in every value through $name", ({ definitions }) => {
+    expect(() => load.parseSpec(cyclic(definitions))).toThrow(formatError("definitions.Node"));
+  });
+
+  it("raises each of 2 definitions that hold each other in every value", () => {
+    const text = cyclic({ Node: '{ type: object, required: [b], properties: { b: { $ref: "#/definitions/Leaf" } } }', Leaf: `{ type: object, required: [a], properties: { a: ${NODE} } }` });
+
+    expect(() => load.parseSpec(text)).toThrow(
+      expect.objectContaining({ errors: [expect.objectContaining({ location: "definitions.Node" }), expect.objectContaining({ location: "definitions.Leaf" })] }),
+    );
+  });
+});

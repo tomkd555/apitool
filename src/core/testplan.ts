@@ -2,6 +2,7 @@ import { decOf, decQuotient, MAX_SAFE, nextDouble } from "./decimal.js";
 import { type ItemNode, itemNode } from "./matrix.js";
 import { type Item, type Json, type NumericSchema, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
 import { ANY_VALUES, baseValue, duplicated, nonMember, undeclaredName } from "./values.js";
+import { enter, fits, NO_WAY, type Way } from "./depth.js";
 
 /**
  * A language-neutral description of a random value generator. Each target
@@ -137,7 +138,9 @@ function validNumeric(schema: NumericSchema): Gen {
   return decimalGen(min, max, mantissa, scale, limit) ?? { g: "const", value: baseValue(schema) };
 }
 
-export function validGen(schema: Schema): Gen {
+/** `way` holds the definitions above `schema`. A part that would hold one of them a third time is left out. */
+export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
+  const here = enter(way, schema);
   switch (schema.type) {
     case "any":
       return { g: "oneOf", values: ANY_VALUES.map(([, value]) => value) };
@@ -159,19 +162,22 @@ export function validGen(schema: Schema): Gen {
     case "boolean":
       return { g: "bool" };
     case "array": {
-      const gen: Gen = { g: "array", item: validGen(schema.items), minLength: schema.minItems ?? 0 };
+      if (!fits(schema.items, here)) return { g: "const", value: [] };
+      const gen: Gen = { g: "array", item: validGen(schema.items, here), minLength: schema.minItems ?? 0 };
       if (schema.maxItems !== undefined) gen.maxLength = schema.maxItems;
       if (schema.uniqueItems) gen.unique = true;
       return gen;
     }
     case "object": {
-      const fields = schema.properties.map((property) => ({
-        name: property.name,
-        gen: validGen(property.schema),
-        required: schema.required.includes(property.name),
-      }));
+      const fields = schema.properties
+        .filter((property) => fits(property.schema, here))
+        .map((property) => ({
+          name: property.name,
+          gen: validGen(property.schema, here),
+          required: schema.required.includes(property.name),
+        }));
       const judged = schema.additionalProperties;
-      if (judged !== undefined && judged !== false) fields.push({ name: undeclaredName(schema), gen: validGen(judged), required: false });
+      if (judged !== undefined && judged !== false && fits(judged, here)) fields.push({ name: undeclaredName(schema), gen: validGen(judged, here), required: false });
       return { g: "object", fields };
     }
   }
@@ -275,18 +281,19 @@ function ownViolations(schema: Schema): Array<{ keyword: string; gen: Gen; at?: 
  * left out when `leaf` is `null`. Every property on the way is present, and an
  * element is the first of its array.
  */
-function genWith(schema: Schema, path: ItemNode["path"], leaf: Gen | null): Gen {
+function genWith(schema: Schema, path: ItemNode["path"], leaf: Gen | null, way: Way = NO_WAY): Gen {
   const [head, ...rest] = path;
   if (head === undefined) {
     return leaf as Gen;
   }
+  const here = enter(way, schema);
   if ("property" in head && schema.type === "object") {
     const fields: Array<{ name: string; gen: Gen; required: boolean }> = [];
     for (const property of schema.properties) {
       if (property.name !== head.property) {
-        fields.push({ name: property.name, gen: validGen(property.schema), required: schema.required.includes(property.name) });
+        if (fits(property.schema, here)) fields.push({ name: property.name, gen: validGen(property.schema, here), required: schema.required.includes(property.name) });
       } else if (rest.length > 0 || leaf !== null) {
-        fields.push({ name: property.name, gen: genWith(property.schema, rest, leaf), required: true });
+        fields.push({ name: property.name, gen: genWith(property.schema, rest, leaf, here), required: true });
       }
     }
     return { g: "object", fields };
@@ -294,9 +301,9 @@ function genWith(schema: Schema, path: ItemNode["path"], leaf: Gen | null): Gen 
   if ("element" in head && schema.type === "array") {
     const gen: Gen = {
       g: "array",
-      item: validGen(schema.items),
+      item: validGen(schema.items, here),
       minLength: Math.max((schema.minItems ?? 0) - 1, 0),
-      head: genWith(schema.items, rest, leaf),
+      head: genWith(schema.items, rest, leaf, here),
     };
     if (schema.maxItems !== undefined) gen.maxLength = schema.maxItems - 1;
     return gen;

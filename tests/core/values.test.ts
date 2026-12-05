@@ -334,3 +334,38 @@ describe("dateTimeOf", () => {
     expect(values.dateTimeOf(length)).toBe(expected);
   });
 });
+
+describe("baseValue of a definition that refers to itself", () => {
+  /** The schema of the definition `name`, whose properties `build` gives from the schema itself. */
+  const recursive = (name: string, required: string[], build: (self: Schema) => Array<{ name: string; schema: Schema }>): Schema => {
+    const self: Extract<Schema, { type: "object" }> = { type: "object", definition: name, required, properties: [] };
+    self.properties.push(...build(self));
+    return self;
+  };
+  const text: Schema = { type: "string" };
+
+  it.each<{ name: string; schema: Schema; expected: unknown }>([
+    {
+      name: "no optional property that holds the definition",
+      schema: recursive("Folder", ["name"], (self) => [{ name: "name", schema: text }, { name: "children", schema: { type: "array", items: self } }]),
+      expected: { name: "a" },
+    },
+    {
+      name: "an empty array where an element would hold the definition",
+      schema: recursive("Folder", ["name", "children"], (self) => [{ name: "name", schema: text }, { name: "children", schema: { type: "array", items: self } }]),
+      expected: { name: "a", children: [] },
+    },
+    {
+      name: "an empty array where a required property of an element would hold the definition",
+      schema: recursive("Tree", ["kids"], (self) => [{ name: "kids", schema: { type: "array", items: { type: "object", required: ["node"], properties: [{ name: "node", schema: self }] } } }]),
+      expected: { kids: [] },
+    },
+    {
+      name: "an element of another definition whose property back is optional",
+      schema: recursive("Tree", ["list"], (self) => [{ name: "list", schema: { type: "array", items: { type: "object", definition: "Leaf", required: [], properties: [{ name: "tree", schema: self }] } } }]),
+      expected: { list: [{}] },
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toEqual(expected);
+  });
+});

@@ -652,3 +652,24 @@ describe("requestCases for a form body", () => {
     expect(requests.decodeRequest(FORM, wire({ body: "count=0&name" }))).toMatchObject({ body: { name: "", count: 0 } });
   });
 });
+
+describe("requestsJson of a response with a definition that refers to itself", () => {
+  const recursive = (folder: string) =>
+    parseSpec(`endpoint: sample.check\nmethod: GET\npath: /sample\ndefinitions:\n  Folder: ${folder}\ninput: {}\noutput:\n  accepted: { status: 200, schema: { $ref: "#/definitions/Folder" } }\n  rejected: { status: 422, schema: { type: object } }\n`);
+  const SELF = '{ $ref: "#/definitions/Folder" }';
+
+  it.each([
+    {
+      name: "the written form down to the second folder",
+      folder: `{ type: object, required: [note], properties: { note: { type: string, nullable: true }, children: { type: array, items: ${SELF} } } }`,
+      expected: { note: null, children: [{ note: null, children: [] }] },
+    },
+    {
+      name: "the base value for a definition without a written form",
+      folder: `{ type: object, required: [name], properties: { name: { type: string }, children: { type: array, items: ${SELF} } } }`,
+      expected: { name: "a" },
+    },
+  ])("returns $name", ({ folder, expected }) => {
+    expect(JSON.parse(requests.requestsJson(recursive(folder), [])).responses.accepted).toEqual(expected);
+  });
+});

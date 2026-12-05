@@ -395,3 +395,32 @@ describe("buildMatrix with property names that hold separators", () => {
     expect(rows().find((entry) => entry.row === row)).toMatchObject(expected);
   });
 });
+
+describe("itemNode of a definition that refers to itself", () => {
+  const recursive = (definition: string) =>
+    parseSpec(`endpoint: sample.check\nmethod: POST\npath: /sample\ndefinitions:\n  Folder: ${definition}\ninput:\n  body:\n    folder:\n      required: false\n      schema: { $ref: "#/definitions/Folder" }
+output:\n  accepted: { status: 200, schema: { type: object } }\n  rejected: { status: 422, schema: { type: object } }\n`);
+  const names = (node: matrix.ItemNode): string[] => [node.name, ...node.children.flatMap(names)];
+  const SELF = '{ $ref: "#/definitions/Folder" }';
+
+  it.each([
+    {
+      name: "an array of the definition",
+      definition: `{ type: object, required: [name], properties: { name: { type: string }, children: { type: array, items: ${SELF} } } }`,
+      expected: ["folder", "folder.name", "folder.children", "folder.children[]", "folder.children[].name", "folder.children[].children"],
+    },
+    {
+      name: "an optional property of the definition",
+      definition: `{ type: object, properties: { parent: ${SELF} } }`,
+      expected: ["folder", "folder.parent"],
+    },
+  ])("returns the nodes down to the second time the way holds the definition: $name", ({ definition, expected }) => {
+    expect(names(matrix.itemNode(recursive(definition).items[0] as never))).toEqual(expected);
+  });
+
+  it("returns the row of a property of the second folder", () => {
+    const spec = recursive(`{ type: object, required: [name], properties: { name: { type: string }, children: { type: array, items: ${SELF} } } }`);
+
+    expect(matrix.buildMatrix(spec).find((entry) => entry.row === "missing:folder.children[].name")).toMatchObject({ expected: "reject", reason: "required:folder.children[].name" });
+  });
+});

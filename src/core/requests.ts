@@ -5,6 +5,7 @@ import { outputRows, validBase } from "./matrix.js";
 import type { Pattern } from "./patterns.js";
 import { hasReplies, type Item, type Json, type Platform, responsesOf, type Schema, type Spec } from "./schema.js";
 import { baseValue, undeclaredName } from "./values.js";
+import { enter, fits, NO_WAY, type Way } from "./depth.js";
 
 /**
  * The text a request carries, by location. A query name that the request repeats has its texts as a list.
@@ -565,36 +566,40 @@ function typeSample(schema: Schema): Json {
 }
 
 /** Whether a handler writes a value of `schema` in a form of its own: null under a required key, or the keys of a map. */
-function hasWrittenForm(schema: Schema, required = false): boolean {
+function hasWrittenForm(schema: Schema, required = false, seen: ReadonlySet<Schema> = new Set()): boolean {
   if (required && (schema.nullable === true || schema.type === "any")) return true;
-  if (schema.type === "array") return hasWrittenForm(schema.items);
+  // A schema above itself adds no form to the ones its first visit finds.
+  if (seen.has(schema)) return false;
+  const here = new Set([...seen, schema]);
+  if (schema.type === "array") return hasWrittenForm(schema.items, false, here);
   if (schema.type !== "object") return false;
   if (schema.additionalProperties !== undefined && schema.additionalProperties !== false) return true;
-  return schema.properties.some((property) => hasWrittenForm(property.schema, schema.required.includes(property.name)));
+  return schema.properties.some((property) => hasWrittenForm(property.schema, schema.required.includes(property.name), here));
 }
 
 /**
  * A value of `schema` that shows each written form: null under a required nullable key and one key in a map.
  * `undefined` when a part has no valid value.
  */
-function writtenSample(schema: Schema, required = false): Json | undefined {
+function writtenSample(schema: Schema, required = false, way: Way = NO_WAY): Json | undefined {
   if (required && (schema.nullable === true || schema.type === "any")) return null;
-  if (schema.type === "array" && hasWrittenForm(schema.items)) {
-    const element = writtenSample(schema.items);
+  const here = enter(way, schema);
+  if (schema.type === "array" && hasWrittenForm(schema.items) && fits(schema.items, here)) {
+    const element = writtenSample(schema.items, false, here);
     return element === undefined ? undefined : [element];
   }
-  if (schema.type !== "object") return validBase(schema);
+  if (schema.type !== "object") return validBase(schema, way);
   const value: { [key: string]: Json } = {};
   for (const property of schema.properties) {
     const needed = schema.required.includes(property.name);
-    if (!needed && !hasWrittenForm(property.schema)) continue;
-    const inner = writtenSample(property.schema, needed);
+    if (!needed && !(hasWrittenForm(property.schema) && fits(property.schema, here))) continue;
+    const inner = writtenSample(property.schema, needed, here);
     if (inner === undefined) return undefined;
     value[property.name] = inner;
   }
   const judged = schema.additionalProperties;
-  if (judged !== undefined && judged !== false) {
-    const inner = writtenSample(judged);
+  if (judged !== undefined && judged !== false && fits(judged, here)) {
+    const inner = writtenSample(judged, false, here);
     if (inner === undefined) return undefined;
     value[undeclaredName(schema)] = inner;
   }

@@ -41,6 +41,7 @@ import {
   type Style,
   STYLES,
 } from "./schema.js";
+import { fits, NO_WAY } from "./depth.js";
 import { hasValidBase } from "./values.js";
 
 /** A key of a mapping, or the index of a sequence element. */
@@ -138,6 +139,8 @@ class Loader {
   /** The definitions whose schema is under way: a reference to one of them gets an object without keys so far. */
   private readonly underWay = new Set<string>();
   private readonly pending: Array<() => void> = [];
+  /** The definitions read since no definition was under way. */
+  private readonly batch: string[] = [];
 
   constructor(
     private readonly doc: Document.Parsed,
@@ -534,7 +537,16 @@ class Loader {
     this.underWay.delete(`${name}:${input}`);
     if (schema) Object.assign(holder, schema, { definition: name });
     else side.set(name, null);
-    if (this.underWay.size === 0) this.pending.splice(0).forEach((step) => step());
+    this.batch.push(name);
+    if (this.underWay.size === 0) {
+      // Before a step walks a schema: a definition that every one of its values holds once more has no end.
+      const batch = this.batch.splice(0);
+      for (const done of [...this.sources.keys()].filter((known) => batch.includes(known))) {
+        const read = side.get(done);
+        if (read && !fits(read, NO_WAY, 1)) this.error(["definitions", done], "No value of finite size meets the definition. Take a property that leads back to it out of \"required\", or write 0 for \"minItems\".");
+      }
+      this.pending.splice(0).forEach((step) => step());
+    }
     return schema ? holder : undefined;
   }
 

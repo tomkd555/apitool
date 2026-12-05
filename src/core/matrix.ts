@@ -3,6 +3,7 @@ import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, ruleHolds, ruleSatisfied, type State, stateToInput } from "./judge.js";
 import { type Item, type Json, propertySuffix, responsesOf, type Rule, type Schema, type Spec } from "./schema.js";
 import { baseValue, choices, hasValidBase, validValues, withHead } from "./values.js";
+import { enter, fits, NO_WAY, type Way } from "./depth.js";
 
 export interface Row {
   /** The row number: 1 for P1. */
@@ -29,25 +30,29 @@ export interface ItemNode {
   children: ItemNode[];
 }
 
-function childNodes(schema: Schema, name: string, path: PathSegment[]): ItemNode[] {
+/** `way` holds the definitions above `schema`. A part that would hold one of them a third time has no node. */
+function childNodes(schema: Schema, name: string, path: PathSegment[], way: Way = NO_WAY): ItemNode[] {
+  const here = enter(way, schema);
   if (schema.type === "object") {
-    return schema.properties.map((property) => {
-      const childPath = [...path, { property: property.name }];
-      const childName = `${name}${propertySuffix(property.name)}`;
-      return {
-        name: childName,
-        schema: property.schema,
-        required: schema.required.includes(property.name),
-        path: childPath,
-        children: childNodes(property.schema, childName, childPath),
-      };
-    });
+    return schema.properties
+      .filter((property) => fits(property.schema, here))
+      .map((property) => {
+        const childPath = [...path, { property: property.name }];
+        const childName = `${name}${propertySuffix(property.name)}`;
+        return {
+          name: childName,
+          schema: property.schema,
+          required: schema.required.includes(property.name),
+          path: childPath,
+          children: childNodes(property.schema, childName, childPath, here),
+        };
+      });
   }
-  if (schema.type === "array") {
+  if (schema.type === "array" && fits(schema.items, here)) {
     const childPath = [...path, { element: true as const }];
     const childName = `${name}[]`;
     return [
-      { name: childName, schema: schema.items, required: null, path: childPath, children: childNodes(schema.items, childName, childPath) },
+      { name: childName, schema: schema.items, required: null, path: childPath, children: childNodes(schema.items, childName, childPath, here) },
     ];
   }
   return [];
@@ -472,12 +477,13 @@ function withoutNumber(schema: Schema): boolean {
 }
 
 /** A value `schema` accepts: its base value where that is valid, else built from the first accepted choice of each part. */
-export function validBase(schema: Schema): Json | undefined {
+export function validBase(schema: Schema, way: Way = NO_WAY): Json | undefined {
+  const here = enter(way, schema);
   if (schema.type === "object") {
     const value: { [key: string]: Json } = {};
     for (const { name, schema: property } of schema.properties) {
       if (!schema.required.includes(name)) continue;
-      const inner = validBase(property);
+      const inner = validBase(property, here);
       if (inner === undefined) return undefined;
       value[name] = inner;
     }
@@ -485,7 +491,7 @@ export function validBase(schema: Schema): Json | undefined {
   }
   if (schema.type === "array") {
     const size = schema.minItems || (schema.maxItems === 0 ? 0 : 1);
-    const element = validBase(schema.items);
+    const element = fits(schema.items, here, 1) ? validBase(schema.items, here) : undefined;
     if (element !== undefined) return Array.from({ length: size }, () => structuredClone(element));
     return (schema.minItems ?? 0) === 0 ? [] : undefined;
   }
