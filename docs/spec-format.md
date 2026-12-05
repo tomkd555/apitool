@@ -287,7 +287,7 @@ An item definition has these keys:
 | `csv` | An array of strings, integers, numbers or booleans | The elements between commas: `ids=1,2`. An empty text is an empty array, and every comma ends an element. |
 | `deepObject` | An object or an array | Brackets after the item name, by the decoding rule of [`requestContentType`](#requestcontenttype): `filter[status]=open` and `expand[]=a` |
 
-An element is read by its schema, as an item is: a string stays as received, and a value of another type is read as JSON. When the decoding rule cannot read the pairs of a `deepObject` item, the item takes the first of their texts, which its schema rejects.
+An element is read by its schema, as an item is: a string stays as received, and a value of another type is read as JSON. A pair under the item name alone, such as `filter=null`, is read as JSON by the schema of the item. When the decoding rule cannot read the pairs of a `deepObject` item, the item takes the first of their texts, which its schema rejects.
 
 ### Names
 
@@ -1045,6 +1045,7 @@ A project that uses a handler needs the library of its platform, besides the lib
   - an unknown query parameter and an unknown header
   - the bodies `null`, empty text, `{` and `[]`, and a body in Base64
   - the empty text for each query item of the style `csv`, and a place written twice for each query item of the style `deepObject`
+  - the text `null` under the item name for each query item of the style `deepObject` whose schema has `nullable: true`
   - for a form body, the first accepted body with every array element under its index, and a string field with a space written as `+` beside a percent sequence
   - one body for each kind that the decoding rule of a form body cannot read. The kinds are a broken percent sequence, a field written twice, an index after a gap and a field written in two ways.
   - a request that breaks a rule with a `response` and lacks a required item; it must take the `rejected` response

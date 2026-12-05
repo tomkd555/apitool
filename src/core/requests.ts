@@ -335,6 +335,15 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
       if (item.style === "csv") add(wire(item, ""));
       // A place written twice, which the decoding rule cannot read.
       if (item.style === "deepObject") add(derive(base, (request) => void (request.query[`${item.name}[apitool_x]`] = ["1", "1"])));
+      // The text `null` under the name of the item, which the decoding rule reads as JSON.
+      if (item.style === "deepObject" && item.schema.nullable === true) {
+        add(
+          derive(base, (request) => {
+            for (const name of Object.keys(request.query)) if (formSteps(name)[0] === item.name) delete request.query[name];
+            request.query[item.name] = "null";
+          }),
+        );
+      }
     }
     const fields = (decodeRequest(spec, base) as { body?: Json }).body;
     if (spec.requestContentType !== undefined && typeof base.body === "string" && isObject(fields)) {

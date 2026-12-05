@@ -230,13 +230,13 @@ function styledLines(item: Item, find: string, missing: string): string[] {
   const target = `query${member(item.name)}`;
   const elements = item.schema.type === "array" ? item.schema.items : item.schema;
   if (item.style === "deepObject") {
-    const held = member(item.name);
     return [
       "    {",
       `      const own = pairs.filter(([name]) => steps(name)[0] === ${quote(item.name)});`,
       "      if (own.length > 0) {",
+      `        const held = fields(own, { ${key(item.name)}: ${shapeOf(item.schema)} });`,
       "        // Pairs that the rule cannot read give the first text, which the schema rejects.",
-      `        ${target} = fields(own, { ${key(item.name)}: ${shapeOf(item.schema)} })?${held.startsWith(".") ? held : `.${held}`} ?? own[0][1];`,
+      `        ${target} = held === undefined ? own[0][1] : held${member(item.name)};`,
       "      }",
       "    }",
     ];

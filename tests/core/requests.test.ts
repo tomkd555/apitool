@@ -473,7 +473,7 @@ input:
     ids: { required: false, style: form, schema: { type: array, items: { type: integer } } }
     tags: { required: false, style: csv, schema: { type: array, items: { type: string } } }
     filter: { required: false, style: deepObject, schema: { type: object, properties: { status: { type: string }, limit: { type: integer } } } }
-    expand: { required: false, style: deepObject, schema: { type: array, items: { type: string } } }
+    expand: { required: false, style: deepObject, schema: { type: array, nullable: true, items: { type: string } } }
     page: { required: false, schema: { type: integer } }
 ${OUTPUT}`);
 
@@ -544,6 +544,7 @@ describe("requestCases for query items with a style", () => {
   it.each([
     { name: "the empty text of a csv item", holds: (query: requests.WireRequest["query"]) => query.tags === "", expected: { tags: [] } },
     { name: "a place of a deepObject item written twice", holds: (query: requests.WireRequest["query"]) => Object.hasOwn(query, "filter[apitool_x]"), expected: { filter: "open" } },
+    { name: "the text null for a nullable deepObject item", holds: (query: requests.WireRequest["query"]) => query.expand === "null", expected: { expand: null } },
   ])("returns a case with $name", ({ holds, expected }) => {
     const found = cases([accepted]).find((entry) => holds(entry.request.query));
 
