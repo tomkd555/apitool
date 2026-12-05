@@ -1,7 +1,7 @@
 import { decOf } from "../core/decimal.js";
 import { LEVEL_LIMIT, refersToItself } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { camelName, type Definition, definitionSchema, type Item, type Json, type ObjectSchema, type Rule, rootItem, type Schema, snakeName, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
+import { bodyForm, camelName, type Definition, definitionSchema, type Item, type Json, type ObjectSchema, type ResponseDef, rootItem, type Schema, snakeName, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
 import { outputRows, whenValue } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
@@ -781,8 +781,13 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   }
 
   const aliases: string[][] = [];
-  const output = (name: string, doc: string, schema: Schema | undefined): void => {
+  const output = (name: string, doc: string, def: ResponseDef): void => {
+    const { schema } = def;
     if (schema === undefined) return;
+    if (bodyForm(def) === "binary") {
+      aliases.push([`# ${doc}`, `${name} = bytes`]);
+      return;
+    }
     if (schema.type === "object" && schema.definition === undefined) {
       models.model([name], schema.properties, schema.required, { extra: closedConfig(schema), doc, fixedName: name, additional: schema.additionalProperties || undefined, keywords: schema });
       return;
@@ -791,20 +796,20 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
     aliases.push([`# ${doc}`, `${name} = ${lines[0] as string}`, ...lines.slice(1)]);
   };
   const inputClasses = models.classes.splice(0);
-  output("Accepted", `The response body of status ${spec.output.accepted.status} for an accepted input.`, spec.output.accepted.schema);
-  output("Rejected", `The response body of status ${spec.output.rejected.status} for a rejected input.`, spec.output.rejected.schema);
+  output("Accepted", `The response body of status ${spec.output.accepted.status} for an accepted input.`, spec.output.accepted);
+  output("Rejected", `The response body of status ${spec.output.rejected.status} for a rejected input.`, spec.output.rejected);
   const responses: Array<[string, string]> = [];
   for (const rule of spec.rules) {
     if (!rule.response) continue;
     const name = models.reserve(`${typeName(camel(rule.id))}Response`);
-    output(name, `The response body of status ${rule.response.status} for a violation of a rule.`, (rule.response as NonNullable<Rule["response"]>).schema);
+    output(name, `The response body of status ${rule.response.status} for a violation of a rule.`, rule.response);
     reserved?.set(`rule:${rule.id}`, name);
     if (rule.response.schema) responses.push([rule.id, name]);
   }
   const others: Array<[string, string]> = [];
   for (const other of spec.output.others) {
     const name = models.reserve(`${camelName(other.name)}Response`);
-    output(name, `The response body of status ${other.status} for the response ${other.name}.`, other.schema);
+    output(name, `The response body of status ${other.status} for the response ${other.name}.`, other);
     reserved?.set(other.name, name);
     if (other.schema) others.push([other.name, name]);
   }
