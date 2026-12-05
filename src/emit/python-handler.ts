@@ -1,12 +1,12 @@
 import { shapedDefinitions } from "../core/depth.js";
 import { findViolation } from "../core/judge.js";
-import { contentTypeOf, defaultResponse, hasReplies, hasStyles, type Item, type Json, type Location, type OutputDef, type Platform, type ResponseDef, responsesOf, type Schema, type Spec, snakeName, styleElement, targetParts } from "../core/schema.js";
+import { contentTypeOf, defaultResponse, hasReplies, hasStyles, type Item, type Json, type Location, type OutputDef, type Platform, type ResponseDef, responsesOf, rootItem, type Schema, type Spec, snakeName, styleElement, targetParts } from "../core/schema.js";
 import { CodeWriter, featuresOf, type GeneratedFile, replyHolds, stylesOf } from "./code.js";
 import { header, modelExpression, Names, quote, responseModelNames } from "./python.js";
 
 const SUFFIX: { [platform in Platform]: string } = { "aws-lambda": "aws_lambda", "azure-functions": "azure_functions" };
 const TITLE: { [platform in Platform]: string } = { "aws-lambda": "AWS Lambda", "azure-functions": "Azure Functions" };
-const ITEMS_NAME = { path: "PATH_ITEMS", query: "QUERY_ITEMS", header: "HEADER_ITEMS" } as const;
+const ITEMS_NAME = { path: "PATH_ITEMS", query: "QUERY_ITEMS", header: "HEADER_ITEMS", cookie: "COOKIE_ITEMS" } as const;
 
 const bool = (value: boolean): string => (value ? "True" : "False");
 
@@ -394,7 +394,7 @@ function constantLines(spec: Spec): string[] {
   const union = hasUnionItem(spec);
   const lines = ["_Callback = Callable[..., Any]", "", `# The declared items of each location: the name the spec writes and ${union ? "how its text is read: text, json or either" : "whether the schema type is string"}.`];
   const isText = (item: Item): string => (union ? quote(modeOf(item)) : bool(item.schema.type === "string"));
-  for (const location of ["path", "query", "header"] as const) {
+  for (const location of ["path", "query", "header", "cookie"] as const) {
     if (!hasTable(spec, location)) continue;
     const items = plainItems(spec, location);
     lines.push(`${ITEMS_NAME[location]}: list[${readerOf(spec).entry}] = [${items.map((item) => `(${quote(item.name)}, ${isText(item)})`).join(", ")}]`);
@@ -504,6 +504,7 @@ function decodingBlocks(spec: Spec): string[][] {
 
 function lambdaModule(spec: Spec): string[] {
   const hasBody = spec.locations.includes("body");
+  const root = rootItem(spec) !== undefined;
   const { items: styled, paired, form } = stylesOf(spec);
   const imports = [
     ...(hasBody ? ["import base64"] : []),
@@ -518,12 +519,10 @@ function lambdaModule(spec: Spec): string[] {
   ];
   const { parameter } = readerOf(spec);
   const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), readLines(spec)];
-  if (hasTable(spec, "path") || hasTable(spec, "query")) blocks.push(pickLines(spec));
+  if (hasTable(spec, "path") || hasTable(spec, "query") || hasTable(spec, "cookie")) blocks.push(pickLines(spec));
+  if (spec.locations.includes("header") || spec.locations.includes("cookie")) blocks.push(['_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")']);
   if (spec.locations.includes("header")) {
     blocks.push([
-      '_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")',
-      "",
-      "",
       "def _headers(received: dict[str, str]) -> dict[str, Any]:",
       '    """Return the declared headers that ``received`` holds.',
       "",
@@ -536,6 +535,22 @@ function lambdaModule(spec: Spec): string[] {
       `                found[name] = _item(text, ${parameter})`,
       "                break",
       "    return found",
+    ]);
+  }
+  if (spec.locations.includes("cookie")) {
+    blocks.push([
+      "def _cookies(event: dict[str, Any]) -> dict[str, str]:",
+      '    """Return the text of each cookie that ``event`` holds, by name.',
+      "",
+      "    Payload format 2.0 lists the parts of the header in ``cookies``, and format 1.0 holds the header.",
+      '    """',
+      '    header = next((text for key, text in (event.get("headers") or {}).items() if key.translate(_LOWER) == "cookie"), "")',
+      "    texts: dict[str, str] = {}",
+      '    for part in event.get("cookies") or header.split(";"):',
+      '        name, equals, text = part.strip(" \\t").partition("=")',
+      "        if equals:",
+      "            texts[name] = text",
+      "    return texts",
     ]);
   }
   if (hasBody) {
@@ -557,6 +572,7 @@ function lambdaModule(spec: Spec): string[] {
     else input.push(...queryLines(spec, 'event.get("queryStringParameters") or {}', "_pairs(event)"));
   }
   if (spec.locations.includes("header")) input.push(`    value["header"] = _headers(event.get("headers") or {})`);
+  if (spec.locations.includes("cookie")) input.push('    value["cookie"] = _pick(_cookies(event), COOKIE_ITEMS)');
   if (hasBody) {
     input.push(
       ...(form
@@ -568,7 +584,16 @@ function lambdaModule(spec: Spec): string[] {
             "    if fields is not None:",
             '        value["body"] = fields',
           ]
-        : [
+        : root
+          ? [
+              '    text = event.get("body")',
+              "    if text:",
+              '        decoded = _decode(text) if event.get("isBase64Encoded") is True else text',
+              "        parsed = _NOT_JSON if decoded is None else _read(decoded)",
+              "        if parsed is not _NOT_JSON:",
+              '            value["body"] = parsed',
+            ]
+          : [
             '    text = event.get("body")',
             "    if not text:",
             '        value["body"] = {}',
@@ -623,6 +648,7 @@ const routeOf = (spec: Spec): string => spec.path.replace(/^\//, "");
 
 function azureModule(spec: Spec): string[] {
   const hasBody = spec.locations.includes("body");
+  const root = rootItem(spec) !== undefined;
   const { items: styled, form } = stylesOf(spec);
   const imports = [
     "import json",
@@ -636,7 +662,7 @@ function azureModule(spec: Spec): string[] {
     `from ${snakeName(spec.endpoint)}_validator import Input`,
   ];
   const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), readLines(spec)];
-  if (hasTable(spec, "path") || hasTable(spec, "query")) blocks.push(pickLines(spec));
+  if (hasTable(spec, "path") || hasTable(spec, "query") || hasTable(spec, "cookie")) blocks.push(pickLines(spec));
   if (hasBody) {
     blocks.push([
       "def _utf8(raw: bytes) -> str | None:",
@@ -663,6 +689,16 @@ function azureModule(spec: Spec): string[] {
       "    }",
     );
   }
+  if (spec.locations.includes("cookie")) {
+    input.push(
+      "    texts: dict[str, str] = {}",
+      '    for part in req.headers.get("cookie", "").split(";"):',
+      '        name, equals, text = part.strip(" \\t").partition("=")',
+      "        if equals:",
+      "            texts[name] = text",
+      '    value["cookie"] = _pick(texts, COOKIE_ITEMS)',
+    );
+  }
   if (hasBody) {
     input.push(
       ...(form
@@ -673,7 +709,16 @@ function azureModule(spec: Spec): string[] {
             "    if fields is not None:",
             '        value["body"] = fields',
           ]
-        : [
+        : root
+          ? [
+              "    raw = req.get_body()",
+              "    if raw:",
+              "        decoded = _utf8(raw)",
+              "        parsed = _NOT_JSON if decoded is None else _read(decoded)",
+              "        if parsed is not _NOT_JSON:",
+              '            value["body"] = parsed',
+            ]
+          : [
             "    raw = req.get_body()",
             "    if not raw:",
             '        value["body"] = {}',
@@ -981,12 +1026,17 @@ function handBuiltTests(spec: Spec, flavor: Flavor): string[] {
           '@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])',
           ACCEPTED_PARAMETER,
           "def test_handler_body_with_non_json_constant_returns_rejected(case, constant):",
-          '    base = json.loads(case["request"]["body"] or "{}")',
-          '    body = json.dumps({**base, "apitool_extra": "marker"}).replace(\'"marker"\', constant)',
+          ...(rootItem(spec) === undefined
+            ? ['    base = json.loads(case["request"]["body"] or "{}")', '    body = json.dumps({**base, "apitool_extra": "marker"}).replace(\'"marker"\', constant)']
+            : ["    body = constant"]),
           ...flavor.withText("body"),
           ...rejected,
           "",
           "",
+          // The schema of a body that is no object rejects such a number as well, so the response alone cannot show that the reading refuses it.
+          ...(rootItem(spec) === undefined
+            ? []
+            : ['@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])', "def test_read_non_json_constant_returns_not_json(constant):", "    assert _read(constant) is _NOT_JSON", "", ""]),
           ACCEPTED_PARAMETER,
           "def test_handler_deeply_nested_body_returns_rejected(case):",
           '    body = "[" * 100000 + "]" * 100000',
@@ -1027,6 +1077,8 @@ const QUERY_LISTS = '    query = {name: [value] if isinstance(value, str) else v
 
 function lambdaFlavor(spec: Spec): Flavor {
   const styles = hasStyles(spec);
+  // Payload format 2.0 gives the parts of the `Cookie` header as the list `cookies`.
+  const COOKIES = spec.locations.includes("cookie") ? ["        if cookie is not None:", '            event["cookies"] = cookie.split(";")'] : [];
   return {
     platform: "aws-lambda",
     imports: ["import base64", "import json", ...(styles ? ["import urllib.parse"] : []), "from pathlib import Path", "", "import pytest", "from pydantic import BaseModel"],
@@ -1044,6 +1096,7 @@ function lambdaFlavor(spec: Spec): Flavor {
       '    headers = request["header"]',
       '    if version == "2.0":',
       "        headers = {name.lower(): text for name, text in headers.items()}",
+      ...(spec.locations.includes("cookie") ? ['        cookie = headers.pop("cookie", None)'] : []),
       ...(styles
         ? [
             QUERY_LISTS,
@@ -1059,6 +1112,7 @@ function lambdaFlavor(spec: Spec): Flavor {
             '        fields["queryStringParameters"] = {name: ",".join(texts) for name, texts in query.items()}',
             "        event = {key: value for key, value in fields.items() if value}",
             '        event["rawQueryString"] = urllib.parse.urlencode([(name, text) for name, texts in query.items() for text in texts])',
+            ...COOKIES,
             "        if body is not None:",
             '            event["body"] = body',
           ]
@@ -1069,6 +1123,7 @@ function lambdaFlavor(spec: Spec): Flavor {
             '        event["body"] = body',
             "    else:",
             "        event = {key: value for key, value in fields.items() if value}",
+            ...COOKIES,
             "        if body is not None:",
             '            event["body"] = body',
           ]),
@@ -1225,7 +1280,7 @@ function azureFlavor(spec: Spec): Flavor {
     headers: "dict(response.headers)",
     body: "response.get_body()",
     extra: (spec) => [
-      ...(spec.locations.includes("body")
+      ...(spec.locations.includes("body") && rootItem(spec) === undefined
         ? [
             "",
             "",
@@ -1307,7 +1362,7 @@ function testModule(spec: Spec, flavor: Flavor, requests: string): string[] {
     "",
     ...imports,
     "",
-    `from ${module} import ${entry}`,
+    `from ${module} import ${rootItem(spec) === undefined ? "" : "_NOT_JSON, _read, "}${entry}`,
     `from ${snakeName(spec.endpoint)}_validator import ${imported.join(", ")}`,
     "",
     ...sharedTestLines(spec, models),

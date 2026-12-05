@@ -1,7 +1,7 @@
 import { decOf } from "../core/decimal.js";
 import { LEVEL_LIMIT, refersToItself } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { camelName, type Definition, definitionSchema, type Json, type ObjectSchema, type Rule, type Schema, snakeName, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
+import { camelName, type Definition, definitionSchema, type Item, type Json, type ObjectSchema, type Rule, rootItem, type Schema, snakeName, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
 import { outputRows, whenValue } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
@@ -148,6 +148,16 @@ class Models {
     const inner = this.typeLines(schema, "        ", path);
     if (inner.length === 1) return [`dict[str, ${inner[0] as string}]`];
     return ["dict[", "        str,", `        ${inner[0] as string}`, ...inner.slice(1), "    ]"];
+  }
+
+  /** The field of the input for the item `$root`, which holds the value of the body itself: its lines, with the type of the item. */
+  rootField(item: Item, path: string[]): string[] {
+    let lines = this.typeLines(item.schema, "    ", path);
+    if (refersToItself(item.schema)) {
+      this.uses.levels = true;
+      lines = this.annotate(lines, ["BeforeValidator(_levels)"], "    ");
+    }
+    return [`    ${item.location}: ${lines[0] as string}`, ...lines.slice(1)];
   }
 
   /** Returns a module-level name that no model class uses. */
@@ -747,7 +757,12 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   const definitionClasses = models.definitionBlocks(spec.definitions ?? []);
 
   const locationFields: string[] = [];
+  const root = rootItem(spec);
   for (const location of spec.locations) {
+    if (root?.location === location) {
+      locationFields.push(...models.rootField(root, ["Input", location]));
+      continue;
+    }
     const items = spec.items.filter((item) => item.location === location);
     const name = models.model(
       ["Input", location],
@@ -758,6 +773,7 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
     locationFields.push(`    ${location}: ${name}`);
   }
   const inputClass: string[] = ["class Input(_Model):", '    """The input of the endpoint: each location with its items."""'];
+  if (root !== undefined && takesNull(root.schema)) inputClass.push("", `    NULLABLE: ClassVar[frozenset[str]] = frozenset({${quote(root.location)}})`);
   if (locationFields.length > 0) inputClass.push("", ...locationFields);
   const rules = ruleLines(spec);
   if (rules.length > 0) {
@@ -1028,6 +1044,7 @@ function testFile(spec: Spec): GeneratedFile {
   const hasRules = spec.rules.length > 0;
   const locationOf = (name: string): string => spec.items.find((item) => item.name === name)?.location as string;
   const testNames = new Names();
+  const root = rootItem(spec);
   const hasIntegers = plan.items.some(({ gen }) => usesGen(gen, "int"));
 
   w.line(header(spec));
@@ -1092,6 +1109,10 @@ def ${helper}(`)).map((entry) =>
   w.line("    {");
   for (const location of spec.locations) {
     const own = spec.items.filter((item) => item.location === location);
+    if (root?.location === location) {
+      w.line(`        ${quote(location)}: ITEMS[${quote(root.name)}],`);
+      continue;
+    }
     const required = own.filter((item) => item.required);
     const optional = own.filter((item) => !item.required);
     w.line(`        ${quote(location)}: st.fixed_dictionaries(`);
@@ -1118,12 +1139,23 @@ def ${helper}(`)).map((entry) =>
     w.line("    )");
     w.line().line();
   }
-  w.line("def _with_item(value, location, name, item):");
-  w.line("    return {**value, location: {**value[location], name: item}}");
-  w.line().line();
-  w.line("def _without_item(value, location, name):");
-  w.line("    return {**value, location: {key: item for key, item in value[location].items() if key != name}}");
-  w.line().line();
+  if (spec.items.some((item) => item !== root)) {
+    w.line("def _with_item(value, location, name, item):");
+    w.line("    return {**value, location: {**value[location], name: item}}");
+    w.line().line();
+    w.line("def _without_item(value, location, name):");
+    w.line("    return {**value, location: {key: item for key, item in value[location].items() if key != name}}");
+    w.line().line();
+  }
+  if (root !== undefined) {
+    // The value of the item `$root` is the location itself.
+    w.line("def _with_root(value, item):");
+    w.line(`    return {**value, ${quote(root.location)}: item}`);
+    w.line().line();
+    w.line("def _without_root(value):");
+    w.line(`    return {key: item for key, item in value.items() if key != ${quote(root.location)}}`);
+    w.line().line();
+  }
   if (hasIntegers) {
     w.line("def _as_floats(value):");
     w.line('    """Return ``value`` with every integer written as a float: 1 and 1.0 are the same JSON number."""');
@@ -1179,12 +1211,15 @@ def ${helper}(`)).map((entry) =>
     const node = identifier(violation.node).toLowerCase() || "item";
     const location = quote(violation.item.location);
     const name = quote(violation.item.name);
+    const isRoot = violation.item === root;
+    const without = isRoot ? "_without_root(value)" : `_without_item(value, ${location}, ${name})`;
+    const withInvalid = isRoot ? "_with_root(value, invalid)" : `_with_item(value, ${location}, ${name}, invalid)`;
     if (violation.gen === null) {
-      property(`test_validate_without_${node}_returns_false`, ["VALID_INPUT"], ["value"], [`    assert validate(_without_item(value, ${location}, ${name})) is False`]);
+      property(`test_validate_without_${node}_returns_false`, ["VALID_INPUT"], ["value"], [`    assert validate(${without}) is False`]);
       continue;
     }
     const testName = violation.keyword === "required" ? `test_validate_without_${node}_returns_false` : `test_validate_${node}_violates_${identifier(violation.keyword).toLowerCase()}_returns_false`;
-    property(testName, ["VALID_INPUT", strategy(violation.gen, "    ")], ["value", "invalid"], [`    assert validate(_with_item(value, ${location}, ${name}, invalid)) is False`]);
+    property(testName, ["VALID_INPUT", strategy(violation.gen, "    ")], ["value", "invalid"], [`    assert validate(${withInvalid}) is False`]);
   }
   for (const { rule, options } of plan.rules) {
     const added = options.filter((option) => option.kind === "add");
