@@ -320,7 +320,7 @@ A schema is a mapping with a `type` and the keywords of that type. The keywords 
 | `number` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `enum`, `format`, `const` |
 | `boolean` | `const` |
 | `array` | `items`, `minItems`, `maxItems`, `uniqueItems` |
-| `object` | `properties`, `required`, `additionalProperties`, `minProperties`, `maxProperties` |
+| `object` | `properties`, `required`, `additionalProperties`, `patternProperties`, `minProperties`, `maxProperties` |
 | `any` | none |
 
 Schemas nest to any depth through `items` and `properties`. A schema is also written as a `$ref` to one of the [definitions](#definitions-and-ref) of the file, or as [`allOf`](#allof), [`anyOf` or `oneOf`](#anyof-and-oneof).
@@ -483,6 +483,7 @@ In a schema under `input`, `maxItems` is at least 1.
 | `properties` | no | A mapping from a property name to its schema |
 | `required` | no | A list of property names that must be present. Each name is a key of `properties` and appears once. |
 | `additionalProperties` | no | `true`, `false` or a schema for the properties that `properties` leaves out. `true` is the default. |
+| `patternProperties` | no | A mapping from a pattern to a schema, for the properties outside `properties` whose name matches the pattern |
 | `minProperties`, `maxProperties` | no | Integers from 0 to 9007199254740991, with `minProperties` at most `maxProperties`. They bound the number of properties of a value. |
 
 A property outside `required` is optional. `additionalProperties` decides the verdict of a property that `properties` leaves out:
@@ -539,6 +540,27 @@ changes:
 - An object with fewer properties than `minProperties` is rejected with the reason `minProperties:<name>`. One with more than `maxProperties` has the reason `maxProperties:<name>`. Both come before a reason of a property.
 - In a schema under `input`, `maxProperties` is at least the number of required properties. Where the schema has an optional property, it is at least one more.
 - A schema under `input` leaves at least one valid object. With `additionalProperties: false`, a `minProperties` above the number of `properties` is an error.
+
+A pattern of `patternProperties` is a regular expression in the subset under [Patterns](#patterns). It matches a name that holds a match at any place, as the `pattern` of a string does.
+
+```yaml
+attributes:
+  required: false
+  schema:
+    type: object
+    additionalProperties: false
+    patternProperties:
+      "^x-": { type: string, minLength: 1 }
+```
+
+- A value under a matching name is judged by the schema of the pattern. A value that fails has the reason of its keyword and its key, as in `minLength:attributes.x-id`.
+- A name that 2 patterns match is judged by both schemas, in file order.
+- `additionalProperties` decides the verdict of a name that `properties` leaves out and no pattern matches.
+- A pattern that matches a name of `properties` is an error. So is a pattern that the empty name alone matches.
+- The patterns leave some names to `additionalProperties`. Patterns that match every name, such as `.*`, are an error.
+- The validators judge the key `__proto__` as a name outside the patterns.
+- In a schema under `input`, a `pattern` of a schema under `patternProperties` has its `examples` inside that schema.
+- An item of the style `deepObject` and a field of a form body take a schema without `patternProperties`.
 
 ### `any`
 
@@ -628,7 +650,12 @@ definitions:
 
 - A member is a schema of the type `object`, a `$ref` to such a schema, or a schema written as `allOf`.
 - The property names of the members differ from each other. A property name in 2 members is an error.
-- `nullable` and the [keys for the documents](#keys-for-the-documents) stand beside `allOf`. A member with `nullable`, `additionalProperties`, `minProperties` or `maxProperties` is an error.
+- `nullable` and the [keys for the documents](#keys-for-the-documents) stand beside `allOf`. A member takes none of these keys, and each of them is an error there:
+  - `nullable`
+  - `additionalProperties`
+  - `patternProperties`
+  - `minProperties`
+  - `maxProperties`
 - apitool judges the value as one object with the properties and the required names of every member. A rejected value has the reason of the first member that rejects it, in the order of the list, such as `required:dog.name`.
 - The generated code has one data type with the properties of every member, and `export-openapi` writes the members under `allOf`.
 

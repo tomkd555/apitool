@@ -47,7 +47,8 @@ import {
   decodedItems,
 } from "./schema.js";
 import { fits, NO_WAY, schemasOf } from "./depth.js";
-import { baseValue, hasValidBase, validValues } from "./values.js";
+import { baseValue, hasValidBase, outsideName, validValues } from "./values.js";
+import { patternCandidates } from "./edges.js";
 
 /** A key of a mapping, or the index of a sequence element. */
 type Segment = string | number;
@@ -85,7 +86,7 @@ const SCHEMA_KEYS: Record<(typeof TYPES)[number], string[]> = {
   number: ["type", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "enum", "format", "const"],
   boolean: ["type", "const"],
   array: ["type", "minItems", "maxItems", "uniqueItems", "items"],
-  object: ["type", "properties", "required", "additionalProperties", "minProperties", "maxProperties"],
+  object: ["type", "properties", "required", "additionalProperties", "patternProperties", "minProperties", "maxProperties"],
   any: ["type"],
 };
 const TEXT_MESSAGE = (key: string): string => `Write "${key}" as a string of at least one character.`;
@@ -540,6 +541,12 @@ class Loader {
     } else if (additional === false) {
       schema.additionalProperties = false;
     }
+    const rawPatterns = lookup(map, "patternProperties");
+    if (rawPatterns !== undefined) {
+      const patterns = this.patternProperties(rawPatterns, [...path, "patternProperties"], schema, ctx);
+      if (patterns) schema.patternProperties = patterns;
+      else complete = false;
+    }
     const minProperties = this.integer(map, "minProperties", path, 0, MAX_SAFE);
     const maxProperties = this.integer(map, "maxProperties", path, 0, MAX_SAFE);
     if (minProperties !== undefined) schema.minProperties = minProperties;
@@ -559,6 +566,41 @@ class Loader {
       });
     }
     return complete ? schema : undefined;
+  }
+
+  /** Reads `patternProperties` of the object `holder`: a pattern maps to the schema of the properties whose name matches it. */
+  private patternProperties(raw: unknown, path: Path, holder: ObjectSchema, ctx: SchemaContext): ObjectSchema["patternProperties"] | undefined {
+    const before = this.errors.length;
+    const map = this.map(raw, path);
+    if (map?.size === 0) this.error(path, 'Write one or more patterns in "patternProperties".');
+    const out: NonNullable<ObjectSchema["patternProperties"]> = [];
+    for (const [pattern, rawSchema] of map ? entries(map) : []) {
+      const at = [...path, pattern];
+      const schema = this.schema(rawSchema, at, this.inner(ctx));
+      let compiled: RegExp;
+      try {
+        parsePattern(pattern);
+        compiled = compilePattern(pattern);
+      } catch (e) {
+        const detail = e instanceof PatternSyntaxError ? `At character ${e.index + 1}: ${e.message}` : String(e);
+        this.error(at, `A pattern of "patternProperties" uses syntax outside the supported subset. ${detail}`);
+        continue;
+      }
+      const declared = holder.properties.find((property) => compiled.test(property.name));
+      // The name stands for the pattern in the test values: the key `__proto__` matches no pattern for the validators.
+      const sample = patternCandidates(pattern).map(([, text]) => text as string).find((text) => text !== "" && text !== "__proto__" && isWellFormed(text) && compiled.test(text));
+      if (declared !== undefined) {
+        this.error(at, `Write patterns that match no name of "properties". This one matches "${declared.name}".`);
+      } else if (sample === undefined) {
+        this.error(at, "apitool finds no property name that matches this pattern. Write a pattern that a name of one or more characters matches.");
+      } else if (schema) {
+        out.push({ pattern, schema, sample });
+      }
+    }
+    if (this.errors.length === before && outsideName({ ...holder, patternProperties: out }) === undefined) {
+      this.error(path, 'The patterns match every property name that apitool tries. Write the schema of every other property under "additionalProperties".');
+    }
+    return this.errors.length === before ? out : undefined;
   }
 
   /** Runs `step`, which judges a value by a schema, once no definition is under way and every schema has its keys. */
@@ -669,6 +711,7 @@ class Loader {
         else if (member.nullable) this.error(at, 'Write "nullable" beside "allOf". A member of "allOf" takes none.');
         else if (member.additionalProperties !== undefined) this.error(at, 'Leave "additionalProperties" out of a member of "allOf".');
         else if (member.minProperties !== undefined || member.maxProperties !== undefined) this.error(at, 'Leave "minProperties" and "maxProperties" out of a member of "allOf".');
+        else if (member.patternProperties !== undefined) this.error(at, 'Leave "patternProperties" out of a member of "allOf".');
         else joined.push(member);
       });
       for (const member of joined) {
@@ -1349,8 +1392,8 @@ class Loader {
     }
     // The decoding rule reads the text of a place by the one type of its schema.
     for (const item of decodedItems(spec)) {
-      if (schemasOf(item.schema).some((part) => part.type === "anyOf" || part.type === "oneOf")) {
-        this.error(["input", item.location, item.name, "schema"], 'Write the schema of a form field and of an item of the style deepObject without "anyOf" and "oneOf".');
+      if (schemasOf(item.schema).some((part) => part.type === "anyOf" || part.type === "oneOf" || (part.type === "object" && part.patternProperties !== undefined))) {
+        this.error(["input", item.location, item.name, "schema"], 'Write the schema of a form field and of an item of the style deepObject without "anyOf", "oneOf" and "patternProperties".');
       }
     }
     if (this.errors.length > 0) return undefined;

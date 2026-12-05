@@ -124,14 +124,19 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
         const inner = findViolation(property, value[name] as Json);
         if (inner) return { keyword: inner.keyword, at: `${propertySuffix(name)}${inner.at}` };
       }
-      if (schema.additionalProperties !== undefined) {
+      if (schema.additionalProperties !== undefined || schema.patternProperties !== undefined) {
         for (const key of Object.keys(value)) {
           if (schema.properties.some((property) => property.name === key)) continue;
-          if (schema.additionalProperties === false) return here("additionalProperties");
           // Zod leaves the key `__proto__` out of the properties it judges by a schema, so every validator does.
-          if (key === "__proto__") continue;
-          const inner = findViolation(schema.additionalProperties, value[key] as Json);
-          if (inner) return { keyword: inner.keyword, at: `${propertySuffix(key)}${inner.at}` };
+          const judging = key === "__proto__" ? [] : (schema.patternProperties ?? []).filter(({ pattern }) => compilePattern(pattern).test(key)).map((entry) => entry.schema);
+          if (judging.length === 0) {
+            if (schema.additionalProperties === false) return here("additionalProperties");
+            if (schema.additionalProperties !== undefined && key !== "__proto__") judging.push(schema.additionalProperties);
+          }
+          for (const judged of judging) {
+            const inner = findViolation(judged, value[key] as Json);
+            if (inner) return { keyword: inner.keyword, at: `${propertySuffix(key)}${inner.at}` };
+          }
         }
       }
       return null;

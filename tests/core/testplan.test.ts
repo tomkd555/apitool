@@ -207,3 +207,32 @@ describe("testPlan of an object with minProperties and maxProperties", () => {
     expect(violation(node, keyword)).toEqual(expected);
   });
 });
+
+describe("testPlan of an object with patternProperties", () => {
+  const plan = testplan.testPlan(fixtureSpec("small.keywords"));
+  const valid = (name: string) => plan.items.find((entry) => entry.item.name === name)?.gen;
+  const violation = (node: string, keyword: string) => plan.violations.find((entry) => entry.node === node && entry.keyword === keyword)?.gen;
+  const first = { name: "x-", gen: { g: "string", minLength: 1 }, required: false };
+  const second = { name: "_", gen: { g: "int", min: 0, max: 9007199254740991, times: 1 }, required: false };
+
+  it("returns an optional field under the sample name of each pattern as the valid values", () => {
+    expect(valid("headers")).toEqual({ g: "object", fields: [first, second] });
+  });
+
+  it.each([
+    {
+      name: "the violation of the first pattern schema under its sample name",
+      node: "headers.x-",
+      keyword: "minLength",
+      expected: { g: "object", fields: [second, { name: "x-", gen: { g: "string", minLength: 0, maxLength: 0 }, required: true }] },
+    },
+    {
+      name: "the violation of the second pattern schema under its sample name",
+      node: "headers._",
+      keyword: "type",
+      expected: { g: "object", fields: [first, { name: "_", gen: { g: "const", value: "x" }, required: true }] },
+    },
+  ])("returns $name", ({ node, keyword, expected }) => {
+    expect(violation(node, keyword)).toEqual(expected);
+  });
+});

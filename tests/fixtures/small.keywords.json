@@ -24,5 +24,18 @@
   { "id": "object-above-max-properties", "input": { "query": {}, "body": { "kind": "aaa", "bag": { "a": 1, "b": 2, "c": 3 } } }, "expected": "reject" },
   { "id": "required-property-alone-below-min-properties", "input": { "query": {}, "body": { "kind": "aaa", "counted": { "id": 0 } } }, "expected": "reject" },
   { "id": "undeclared-property-at-max-properties", "input": { "query": {}, "body": { "kind": "aaa", "counted": { "id": 0, "note": "a", "x": 0 } } }, "expected": "accept" },
-  { "id": "proto-key-above-max-properties", "input": { "query": {}, "body": { "kind": "aaa", "counted": { "id": 0, "note": "a", "x": 0, "__proto__": 0 } } }, "expected": "reject" }
+  { "id": "proto-key-above-max-properties", "input": { "query": {}, "body": { "kind": "aaa", "counted": { "id": 0, "note": "a", "x": 0, "__proto__": 0 } } }, "expected": "reject" },
+  { "id": "valid-value-under-a-name-that-a-pattern-matches", "input": { "query": {}, "body": { "kind": "aaa", "headers": { "x-a": "b" } } }, "expected": "accept" },
+  { "id": "invalid-value-under-a-name-that-a-pattern-matches", "input": { "query": {}, "body": { "kind": "aaa", "headers": { "x-a": "" } } }, "expected": "reject" },
+  { "id": "name-with-the-text-of-an-anchored-pattern-after-its-start", "input": { "query": {}, "body": { "kind": "aaa", "headers": { "ax-": "" } } }, "expected": "accept" },
+  { "id": "negative-number-under-the-second-pattern", "input": { "query": {}, "body": { "kind": "aaa", "headers": { "_n": -1 } } }, "expected": "reject" },
+  { "id": "proto-key-under-a-pattern-that-matches-its-text", "input": { "query": {}, "body": { "kind": "aaa", "headers": { "__proto__": -1 } } }, "expected": "accept" },
+  { "id": "matching-name-in-a-closed-object", "input": { "query": {}, "body": { "kind": "aaa", "strict": { "id": 0, "created_at": "2000-01-01" } } }, "expected": "accept" },
+  { "id": "date-outside-the-calendar-under-a-matching-name", "input": { "query": {}, "body": { "kind": "aaa", "strict": { "id": 0, "created_at": "2000-02-30" } } }, "expected": "reject" },
+  { "id": "name-outside-the-patterns-of-a-closed-object", "input": { "query": {}, "body": { "kind": "aaa", "strict": { "id": 0, "created": "2000-01-01" } } }, "expected": "reject" },
+  { "id": "name-with-a-line-feed-after-the-end-of-an-anchored-pattern", "input": { "query": {}, "body": { "kind": "aaa", "strict": { "id": 0, "created_at\n": "2000-01-01" } } }, "expected": "reject" },
+  { "id": "pattern-schema-before-the-schema-of-the-other-properties", "input": { "query": {}, "body": { "kind": "aaa", "mixed": { "n1": true } } }, "expected": "reject" },
+  { "id": "null-under-a-nullable-pattern-schema", "input": { "query": {}, "body": { "kind": "aaa", "mixed": { "n1": null } } }, "expected": "accept" },
+  { "id": "boolean-under-a-name-one-character-longer-than-the-pattern", "input": { "query": {}, "body": { "kind": "aaa", "mixed": { "n10": true } } }, "expected": "accept" },
+  { "id": "number-under-a-name-one-character-longer-than-the-pattern", "input": { "query": {}, "body": { "kind": "aaa", "mixed": { "n10": 1 } } }, "expected": "reject" }
 ]

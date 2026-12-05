@@ -180,6 +180,9 @@ export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
           gen: validGen(property.schema, here),
           required: schema.required.includes(property.name),
         }));
+      for (const entry of schema.patternProperties ?? []) {
+        if (fits(entry.schema, here)) fields.push({ name: entry.sample, gen: validGen(entry.schema, here), required: false });
+      }
       const judged = schema.additionalProperties;
       if (judged !== undefined && judged !== false && fits(judged, here)) fields.push({ name: undeclaredName(schema), gen: validGen(judged, here), required: false });
       return { g: "object", fields };
@@ -302,16 +305,22 @@ function ownViolations(schema: Schema, way: Way = NO_WAY): Array<{ keyword: stri
       const above = schema.maxProperties === undefined ? undefined : objectOf(schema, schema.maxProperties + 1, way);
       if (below !== undefined) add("minProperties", { g: "const", value: below });
       if (above !== undefined) add("maxProperties", { g: "const", value: above });
+      /** The valid values of the schema with the property `name` from `gen` in each of them. */
+      const withField = (name: string, gen: Gen): Gen => {
+        const others = (validGen(schema, way) as Extract<Gen, { g: "object" }>).fields.filter((field) => field.name !== name);
+        return { g: "object", fields: [...others, { name, gen, required: true }] };
+      };
+      const under = (name: string, judging: Schema): void => {
+        for (const inner of ownViolations(judging, here)) out.push({ keyword: inner.keyword, gen: withField(name, inner.gen), at: `${propertySuffix(name)}${inner.at ?? ""}` });
+      };
+      for (const entry of schema.patternProperties ?? []) {
+        if (holds(entry.schema, here)) under(entry.sample, entry.schema);
+      }
       const judged = schema.additionalProperties;
       if (judged === undefined) break;
       const name = undeclaredName(schema);
-      const declared = (validGen(schema, way) as Extract<Gen, { g: "object" }>).fields.filter((field) => field.name !== name);
-      const with_ = (gen: Gen): Gen => ({ g: "object", fields: [...declared, { name, gen, required: true }] });
-      if (judged === false) {
-        add("additionalProperties", with_({ g: "const", value: "x" }));
-      } else if (holds(judged, here)) {
-        for (const inner of ownViolations(judged, here)) out.push({ keyword: inner.keyword, gen: with_(inner.gen), at: `${propertySuffix(name)}${inner.at ?? ""}` });
-      }
+      if (judged === false) add("additionalProperties", withField(name, { g: "const", value: "x" }));
+      else if (holds(judged, here)) under(name, judged);
       break;
     }
     default:

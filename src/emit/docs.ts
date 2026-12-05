@@ -113,6 +113,10 @@ function typedSchema(schema: Schema, definitions: Definition[]): JsonObject {
       if (schema.required.length > 0) out.required = schema.required;
       if (schema.additionalProperties === false) out.additionalProperties = false;
       else if (schema.additionalProperties !== undefined) out.additionalProperties = jsonSchema(schema.additionalProperties, definitions);
+      if (schema.patternProperties !== undefined) {
+        // The JavaScript form, as the `pattern` of a string has it.
+        out.patternProperties = Object.fromEntries(schema.patternProperties.map((entry) => [translatePattern(entry.pattern, "js"), jsonSchema(entry.schema, definitions)]));
+      }
       if (schema.minProperties !== undefined) out.minProperties = schema.minProperties;
       if (schema.maxProperties !== undefined) out.maxProperties = schema.maxProperties;
       return out;
@@ -361,6 +365,7 @@ function constraints(schema: Schema): string {
     case "object":
       if (schema.minProperties !== undefined) parts.push(`at least ${schema.minProperties} properties`);
       if (schema.maxProperties !== undefined) parts.push(`at most ${schema.maxProperties} properties`);
+      for (const entry of schema.patternProperties ?? []) parts.push(`properties named like ${code(entry.pattern)} of type ${entry.schema.type}`);
       if (schema.additionalProperties === false) parts.push("no other properties");
       else if (schema.additionalProperties !== undefined) parts.push(`other properties of type ${schema.additionalProperties.type}`);
       break;

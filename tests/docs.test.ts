@@ -832,3 +832,35 @@ output:
     expect(row.split(" | ")[4]).toContain(expected);
   });
 });
+
+describe("documents of an object with patternProperties", () => {
+  const operation = () => parse(docs.openapiDocument(small)).paths["/small"].post;
+  const row = (item: string) => docs.markdownDocument(small).split("\n").find((line) => line.startsWith(`| \`${item}\` |`));
+
+  it.each([
+    {
+      name: "each pattern with its schema for an item",
+      read: () => operation().requestBody.content["application/json"].schema.properties.headers,
+      expected: { type: "object", patternProperties: { "^x-": { type: "string", minLength: 1 }, "^_": { type: "integer", minimum: 0 } } },
+    },
+    {
+      name: "the pattern beside additionalProperties false",
+      read: () => operation().requestBody.content["application/json"].schema.properties.strict.patternProperties,
+      expected: { "^[a-z]+_at$": { type: "string", format: "date" } },
+    },
+    {
+      name: "the pattern of a property of a response body",
+      read: () => operation().responses["200"].content["application/json"].schema.properties.extra,
+      expected: { type: "object", patternProperties: { "^x-": { type: "string" } } },
+    },
+  ])("writes $name in the OpenAPI schema", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+
+  it.each([
+    { name: "the first pattern", item: "headers", expected: "`^x-`" },
+    { name: "the second pattern", item: "headers", expected: "`^_`" },
+  ])("returns $name in the Markdown table", ({ item, expected }) => {
+    expect(row(item)).toContain(expected);
+  });
+});

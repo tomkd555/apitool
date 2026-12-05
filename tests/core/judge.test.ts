@@ -319,3 +319,25 @@ describe("judgeInput with minProperties and maxProperties", () => {
     expect(judge.judgeInput(small, input)).toEqual(expected);
   });
 });
+
+describe("judgeInput with patternProperties", () => {
+  const body = (extra: object) => ({ query: {}, body: { kind: "aaa", ...extra } });
+
+  it.each([
+    { name: "no reason for a valid value under a matching name", input: body({ headers: { "x-a": "b" } }), expected: [] },
+    { name: "the keyword and the key for an invalid value under a matching name", input: body({ headers: { "x-a": "" } }), expected: ["minLength:headers.x-a"] },
+    { name: "the key in brackets for a matching name with a separator", input: body({ headers: { "x-a.b": "" } }), expected: ['minLength:headers["x-a.b"]'] },
+    { name: "the schema of the second pattern for a name that it matches", input: body({ headers: { _n: -1 } }), expected: ["minimum:headers._n"] },
+    { name: "no reason for a name that holds the text of an anchored pattern after its start", input: body({ headers: { "ax-": "" } }), expected: [] },
+    { name: "no reason for the key __proto__, which matches no pattern", input: body({ headers: JSON.parse('{ "__proto__": -1 }') }), expected: [] },
+    { name: "no reason for a matching name in a closed object", input: body({ strict: { id: 0, created_at: "2000-01-01" } }), expected: [] },
+    { name: "the keyword of the pattern schema in a closed object", input: body({ strict: { id: 0, created_at: "aaa" } }), expected: ["format:strict.created_at"] },
+    { name: "additionalProperties for a name that no pattern matches", input: body({ strict: { id: 0, created: "2000-01-01" } }), expected: ["additionalProperties:strict"] },
+    { name: "additionalProperties for the key __proto__ in a closed object", input: body({ strict: JSON.parse('{ "id": 0, "__proto__": "2000-01-01" }') }), expected: ["additionalProperties:strict"] },
+    { name: "the pattern schema before the schema of the other properties", input: body({ mixed: { n1: true } }), expected: ["type:mixed.n1"] },
+    { name: "no reason for null under a nullable pattern schema", input: body({ mixed: { n1: null } }), expected: [] },
+    { name: "the schema of the other properties for a name that no pattern matches", input: body({ mixed: { n10: 1 } }), expected: ["type:mixed.n10"] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(small, input)).toEqual(expected);
+  });
+});

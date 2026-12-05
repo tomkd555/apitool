@@ -197,7 +197,7 @@ function render(alt: RegexAlt, branches: Map<RegexAlt, number>, open: Set<RegexN
  * A repetition around the changed element runs once or more, so that the change shows.
  * A class with more than twice PROBED_RANGES ranges is probed at that many from each end.
  */
-function patternCandidates(pattern: string): Candidate[] {
+export function patternCandidates(pattern: string): Candidate[] {
   const root = parsePattern(pattern);
   const texts: string[] = [];
   const walk = (alt: RegexAlt, branches: Map<RegexAlt, number>, open: Set<RegexNode>): void => {

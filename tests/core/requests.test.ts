@@ -692,3 +692,17 @@ ${OUTPUT}`);
     expect(requests.requestCases(spec, [accepted]).find((entry) => entry.request.body === body)?.status).toBe(200);
   });
 });
+
+describe("requestsJson for a response with patternProperties", () => {
+  it("returns a sample body with one key under the sample name of the pattern", () => {
+    const spec = parseSpec(`endpoint: sample.check
+method: GET
+path: /sample
+output:
+  accepted: { status: 200, schema: { type: object, patternProperties: { "^x-": { type: integer, minimum: 3 } } } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+
+    expect(JSON.parse(requests.requestsJson(spec, [])).responses.accepted).toEqual({ "x-": 3 });
+  });
+});

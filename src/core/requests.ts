@@ -235,6 +235,7 @@ function fullValue(schema: Schema, way: Way = NO_WAY): Json {
     const held = schema.properties.filter((property) => schema.required.includes(property.name) || stands(property.schema));
     value = Object.fromEntries([
       ...held.map((property): [string, Json] => [property.name, fullValue(property.schema, here)]),
+      ...(schema.patternProperties ?? []).filter((entry) => stands(entry.schema)).map((entry): [string, Json] => [entry.sample, fullValue(entry.schema, here)]),
       ...(judged === undefined || judged === false || !stands(judged) ? [] : [[undeclaredName(schema), fullValue(judged, here)] as [string, Json]]),
     ]);
   } else if (schema.type === "array" && !schema.uniqueItems && holds(schema.items, here)) {
@@ -576,7 +577,7 @@ function typeSample(schema: Schema): Json {
   }
 }
 
-/** Whether a handler writes a value of `schema` in a form of its own: null under a required key, or the keys of a map. */
+/** Whether a handler writes a value of `schema` in a form of its own: null under a required key, or the keys of a map or of a pattern. */
 function hasWrittenForm(schema: Schema, required = false, seen: ReadonlySet<Schema> = new Set()): boolean {
   if (required && (schema.nullable === true || schema.type === "any")) return true;
   // A schema above itself adds no form to the ones its first visit finds.
@@ -584,7 +585,7 @@ function hasWrittenForm(schema: Schema, required = false, seen: ReadonlySet<Sche
   const here = new Set([...seen, schema]);
   if (schema.type === "array") return hasWrittenForm(schema.items, false, here);
   if (schema.type !== "object") return false;
-  if (schema.additionalProperties !== undefined && schema.additionalProperties !== false) return true;
+  if ((schema.additionalProperties !== undefined && schema.additionalProperties !== false) || schema.patternProperties !== undefined) return true;
   return schema.properties.some((property) => hasWrittenForm(property.schema, schema.required.includes(property.name), here));
 }
 
@@ -609,10 +610,15 @@ function writtenSample(schema: Schema, required = false, way: Way = NO_WAY): Jso
     value[property.name] = inner;
   }
   const judged = schema.additionalProperties;
-  if (judged !== undefined && judged !== false && holds(judged, here)) {
-    const inner = writtenSample(judged, false, here);
+  const keyed = [
+    ...(schema.patternProperties ?? []).map((entry): [string, Schema] => [entry.sample, entry.schema]),
+    ...(judged === undefined || judged === false ? [] : [[undeclaredName(schema), judged] as [string, Schema]]),
+  ];
+  for (const [name, judging] of keyed) {
+    if (!holds(judging, here)) continue;
+    const inner = writtenSample(judging, false, here);
     if (inner === undefined) return undefined;
-    value[undeclaredName(schema)] = inner;
+    value[name] = inner;
   }
   return value;
 }

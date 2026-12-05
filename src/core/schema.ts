@@ -88,6 +88,11 @@ export interface ObjectSchema extends Common {
   required: string[];
   /** `false` refuses a property outside `properties`, and a schema judges it. Without the key such a property is ignored. */
   additionalProperties?: false | Schema;
+  /**
+   * A schema for the properties outside `properties` whose name matches `pattern`, in file order. `sample` is a name
+   * that matches, which the test values use. `additionalProperties` covers the names that no pattern matches.
+   */
+  patternProperties?: Array<{ pattern: string; schema: Schema; sample: string }>;
   /** The fewest and the most properties of a value, counted with the ones outside `properties`. */
   minProperties?: number;
   maxProperties?: number;

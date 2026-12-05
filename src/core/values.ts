@@ -11,6 +11,7 @@ import {
   nextDouble,
 } from "./decimal.js";
 import { findViolation } from "./judge.js";
+import { compilePattern } from "./regex.js";
 import type { ArraySchema, Discriminator, Json, NumericSchema, ObjectSchema, Schema, StringSchema, UnionSchema } from "./schema.js";
 import { enter, fits, holds, levelsOf, NO_WAY, type Way } from "./depth.js";
 
@@ -277,9 +278,10 @@ function grown(schema: ObjectSchema, value: { [key: string]: Json }, size: numbe
   const judged = schema.additionalProperties;
   if (judged === false || (judged !== undefined && !fits(judged, here, 1))) return out;
   const first = undeclaredName(schema);
-  for (let n = 1; count() < size; n += 1) {
+  // A schema whose patterns match the numbered names has no further property to add.
+  for (let n = 1; count() < size && n <= size + schema.properties.length + NUMBERED_TRIES; n += 1) {
     const name = n === 1 ? first : `${first}${n}`;
-    if (!schema.properties.some((property) => property.name === name)) out[name] = judged === undefined ? "a" : baseValue(judged, here);
+    if (!isNamed(schema, name)) out[name] = judged === undefined ? "a" : baseValue(judged, here);
   }
   return out;
 }
@@ -445,21 +447,33 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
       ];
     }
     case "object": {
-      const with_ = (value: Json): Json => {
+      const withProperty = (name: string, value: Json): Json => {
         const own = baseValue(schema) as { [key: string]: Json };
         // Under `maxProperties`, the last properties outside `required` make room for the one that the value adds.
-        for (const name of Object.keys(own).reverse()) {
+        for (const held of Object.keys(own).reverse()) {
           if (schema.maxProperties === undefined || Object.keys(own).length < schema.maxProperties) break;
-          if (!schema.required.includes(name)) delete own[name];
+          if (!schema.required.includes(held)) delete own[held];
         }
-        return { ...own, [undeclaredName(schema)]: value };
+        return { ...own, [name]: value };
       };
+      const with_ = (value: Json): Json => withProperty(undeclaredName(schema), value);
       const judged = schema.additionalProperties;
+      const here = enter(way, schema);
       // The sizes that the schema has no object for are left out.
       const sized = sizeValues(schema.minProperties, schema.maxProperties, (size) => objectOf(schema, size, way) ?? null).filter(([, value]) => value !== null);
+      const matched = (schema.patternProperties ?? []).flatMap((entry, index): Array<[string, Json]> => {
+        if (!holds(entry.schema, here)) return [];
+        const inner = choices(entry.schema, here);
+        const rows: Array<[string, Json]> = [[`pattern-${index + 1}:base`, withProperty(entry.sample, baseValue(entry.schema, here))]];
+        for (const choice of inner) rows.push([`pattern-${index + 1}:${choice.kind}`, withProperty(entry.sample, choice.value)]);
+        // The key `__proto__` matches no pattern, so a value that the schema rejects is judged as a property outside the patterns.
+        const refused = inner.find((choice) => !choice.valid);
+        if (refused && compilePattern(entry.pattern).test("__proto__")) rows.push([`pattern-${index + 1}:proto`, withProperty("__proto__", refused.value)]);
+        return rows;
+      });
+      sized.push(...matched);
       if (judged === undefined) return [...sized, ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
       if (judged === false) return [...sized, ["additional-property", with_(WRONG_TYPE_FOR_OTHERS)], ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
-      const here = enter(way, schema);
       // The values of a property that would hold a definition above the bound are left out.
       const inner = holds(judged, here) ? choices(judged, here) : [];
       const extra = inner.map((choice): [string, Json] => [`additional:${choice.kind}`, with_(choice.value)]);
@@ -474,11 +488,23 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
   }
 }
 
-/** A property name that `schema` leaves out of `properties`. */
+/** Whether `schema` judges a property of this name by `properties` or by a pattern. */
+function isNamed(schema: ObjectSchema, name: string): boolean {
+  return schema.properties.some((property) => property.name === name) || (schema.patternProperties ?? []).some(({ pattern }) => compilePattern(pattern).test(name));
+}
+
+const NUMBERED_TRIES = 20;
+const OUTSIDE_NAMES = ["0", "A", "-", "x y", "#", "@", "~"];
+
+/** A property name that `schema` leaves out of `properties` and that no pattern matches, or `undefined` where each name tried has a schema. */
+export function outsideName(schema: ObjectSchema): string | undefined {
+  const lengthened = Array.from({ length: schema.properties.length + 4 }, (_, extra) => `additional${"_".repeat(extra)}`);
+  return [...lengthened, ...OUTSIDE_NAMES].find((name) => !isNamed(schema, name));
+}
+
+/** A property name that `schema` leaves out of `properties` and that no pattern matches. The loader refuses a schema without one. */
 export function undeclaredName(schema: ObjectSchema): string {
-  let name = "additional";
-  while (schema.properties.some((property) => property.name === name)) name += "_";
-  return name;
+  return outsideName(schema) ?? "additional";
 }
 
 /** Without duplicates: the first kind keeps a value that a later kind repeats. `way` holds the definitions above `schema`. */
@@ -527,7 +553,11 @@ export function levelValue(schema: Schema, levels: number): Json | undefined {
     const base = baseValue(part);
     if (part.type === "object" && left > 0) {
       const judged = part.additionalProperties;
-      const holders = [...part.properties, ...(typeof judged === "object" ? [{ name: undeclaredName(part), schema: judged }] : [])];
+      const holders = [
+        ...part.properties,
+        ...(part.patternProperties ?? []).map((entry) => ({ name: entry.sample, schema: entry.schema })),
+        ...(typeof judged === "object" ? [{ name: undeclaredName(part), schema: judged }] : []),
+      ];
       const deeper = (holder: { name: string; schema: Schema }): Json | undefined => {
         const inner = at(holder.schema, left - 1);
         return inner === undefined ? undefined : { ...(base as { [key: string]: Json }), [holder.name]: inner };

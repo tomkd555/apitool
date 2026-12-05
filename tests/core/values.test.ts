@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Schema } from "../../src/core/schema.js";
+import type { ObjectSchema, Schema } from "../../src/core/schema.js";
 import * as values from "../../src/core/values.js";
 
 const valid = (kind: string, value: unknown) => ({ kind, value, valid: true });
@@ -625,5 +625,78 @@ describe("baseValue of an object with minProperties", () => {
     },
   ])("returns $name", ({ schema, expected }) => {
     expect(values.baseValue(schema)).toEqual(expected);
+  });
+});
+
+describe("choices of an object with patternProperties", () => {
+  const under = (at: string, choice: object) => ({ ...choice, at });
+
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "the base value and each choice of the pattern schema under the sample name",
+      schema: { type: "object", properties: [], required: [], patternProperties: [{ pattern: "^x-", schema: { type: "string", minLength: 1 }, sample: "x-" }] },
+      expected: [
+        valid("pattern-1:base", { "x-": "a" }),
+        under(".x-", invalid("pattern-1:min-1", { "x-": "" }, "minLength")),
+        valid("pattern-1:min+1", { "x-": "aa" }),
+        under(".x-", invalid("pattern-1:wrong-type", { "x-": 0 }, "type")),
+        invalid("wrong-type", "x", "type"),
+      ],
+    },
+    {
+      name: "a refused value under __proto__ as an accepted value for a pattern that matches the key",
+      schema: { type: "object", properties: [], required: [], patternProperties: [{ pattern: "^_", schema: { type: "boolean" }, sample: "_" }] },
+      expected: [
+        valid("pattern-1:base", { _: true }),
+        valid("pattern-1:false", { _: false }),
+        under("._", invalid("pattern-1:wrong-type", { _: "x" }, "type")),
+        valid("pattern-1:proto", { ["__proto__"]: "x" }),
+        invalid("wrong-type", "x", "type"),
+      ],
+    },
+    {
+      name: "the choices of each pattern before the property outside the patterns of a closed object",
+      schema: {
+        type: "object",
+        properties: [],
+        required: [],
+        additionalProperties: false,
+        patternProperties: [
+          { pattern: "^a", schema: { type: "boolean", const: true }, sample: "a" },
+          { pattern: "^b", schema: { type: "integer", const: 1 }, sample: "b" },
+        ],
+      },
+      expected: [
+        valid("pattern-1:base", { a: true }),
+        under(".a", invalid("pattern-1:false", { a: false }, "const")),
+        under(".a", invalid("pattern-1:wrong-type", { a: "x" }, "type")),
+        valid("pattern-2:base", { b: 1 }),
+        under(".b", invalid("pattern-2:not-const", { b: 0 }, "const")),
+        under(".b", invalid("pattern-2:wrong-type", { b: "x" }, "type")),
+        invalid("additional-property", { "0": "x" }, "additionalProperties"),
+        invalid("wrong-type", "x", "type"),
+      ],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+});
+
+describe("outsideName", () => {
+  const patterned = (pattern: string, properties: string[] = []): ObjectSchema => ({
+    type: "object",
+    properties: properties.map((name) => ({ name, schema: { type: "any" } })),
+    required: [],
+    patternProperties: [{ pattern, schema: { type: "any" }, sample: "a" }],
+  });
+
+  it.each([
+    { name: "additional for a pattern that leaves the name out", schema: patterned("^x-"), expected: "additional" },
+    { name: "the name with an underscore for a pattern that matches lower-case letters alone", schema: patterned("^[a-z]+$"), expected: "additional_" },
+    { name: "the name with 2 underscores when properties holds the name with one", schema: patterned("^[a-z]+$", ["additional_"]), expected: "additional__" },
+    { name: "a digit for a pattern that matches letters and underscores", schema: patterned("^[a-z_]+$"), expected: "0" },
+    { name: "undefined for a pattern that matches every name", schema: patterned(".*"), expected: undefined },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.outsideName(schema)).toBe(expected);
   });
 });

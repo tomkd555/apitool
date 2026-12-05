@@ -52,6 +52,31 @@ input:
           id: { type: integer }
           note: { type: string }
         additionalProperties: { type: integer, minimum: 0 }
+    headers:
+      required: false
+      schema:
+        type: object
+        patternProperties:
+          "^x-": { type: string, minLength: 1 }
+          "^_": { type: integer, minimum: 0 }
+    strict:
+      required: false
+      schema:
+        type: object
+        additionalProperties: false
+        required: [id]
+        properties:
+          id: { type: integer }
+        patternProperties:
+          "^[a-z]+_at$": { type: string, format: date }
+    mixed:
+      required: false
+      schema:
+        type: object
+        additionalProperties: { type: boolean }
+        patternProperties:
+          "^n[0-9]$": { type: number, nullable: true }
+        maxProperties: 2
 output:
   accepted:
     status: 200
@@ -63,6 +88,7 @@ output:
         done: { type: boolean, const: false }
         count: { type: integer, const: 0, nullable: true }
         links: { type: object, minProperties: 1, maxProperties: 2, additionalProperties: { type: string } }
+        extra: { type: object, patternProperties: { "^x-": { type: string } } }
   rejected:
     status: 400
     schema: { type: object, properties: { message: { type: string } } }

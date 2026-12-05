@@ -1278,3 +1278,60 @@ describe("parseSpec minProperties and maxProperties", () => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
 });
+
+describe("parseSpec patternProperties", () => {
+  const under = (patterns: string, more = ""): string => schemaOf(`{ type: object, ${more}patternProperties: ${patterns} }`);
+  const decoded = (lines: string): string => `endpoint: sample.check\nmethod: POST\npath: /sample\n${lines}\n      schema: { type: object, patternProperties: { "^x-": { type: string } } }\n${OUTPUT}`;
+
+  it.each([
+    { name: "one pattern with its schema", text: under('{ "^x-": { type: string } }'), expected: [{ pattern: "^x-", schema: { type: "string" }, sample: expect.stringMatching(/^x-/) }] },
+    {
+      name: "the patterns in file order",
+      text: under('{ "^b": { type: integer }, "^a": { type: boolean } }'),
+      expected: [
+        { pattern: "^b", schema: { type: "integer" }, sample: expect.stringMatching(/^b/) },
+        { pattern: "^a", schema: { type: "boolean" }, sample: expect.stringMatching(/^a/) },
+      ],
+    },
+    {
+      name: "a name of one or more characters for a pattern that the empty name matches too",
+      text: under('{ "^[0-9]*$": { type: integer } }'),
+      expected: [{ pattern: "^[0-9]*$", schema: { type: "integer" }, sample: expect.stringMatching(/^[0-9]+$/) }],
+    },
+  ])("keeps $name", ({ text, expected }) => {
+    expect((load.parseSpec(text).items[0]?.schema as ObjectSchema).patternProperties).toEqual(expected);
+  });
+
+  it.each([
+    { name: "a list as patternProperties", text: under("[]"), error: formatError("input.body.target.schema.patternProperties") },
+    { name: "patternProperties without a pattern", text: under("{}"), error: formatError("input.body.target.schema.patternProperties") },
+    { name: "a pattern outside the supported subset", text: under('{ "(?=a)": { type: string } }'), error: formatError("input.body.target.schema.patternProperties.(?=a)") },
+    { name: "a schema with an unknown type under a pattern", text: under('{ "^x-": { type: text } }'), error: formatError("input.body.target.schema.patternProperties.^x-.type") },
+    {
+      name: "a string pattern without examples under a pattern",
+      text: under('{ "^x-": { type: string, pattern: "^a$" } }'),
+      error: formatError("input.body.target.schema.patternProperties.^x-.examples"),
+    },
+    {
+      name: "a pattern that matches a name of properties",
+      text: under('{ "^x-": { type: string } }', "properties: { x-id: { type: string } }, "),
+      error: formatError("input.body.target.schema.patternProperties.^x-"),
+    },
+    { name: "a pattern that the empty name alone matches", text: under('{ "^$": { type: string } }'), error: formatError("input.body.target.schema.patternProperties.^$") },
+    { name: "a pattern that matches every name", text: under('{ ".*": { type: string } }'), error: formatError("input.body.target.schema.patternProperties") },
+    { name: "patternProperties on an array", text: schemaOf('{ type: array, items: { type: string }, patternProperties: { "^x-": { type: string } } }'), error: formatError("input.body.target.schema.patternProperties") },
+    {
+      name: "patternProperties in a member of allOf",
+      text: schemaOf('{ allOf: [{ type: object, patternProperties: { "^x-": { type: string } } }, { type: object }] }'),
+      error: formatError("input.body.target.schema.allOf[0]"),
+    },
+    { name: "patternProperties under an item of the style deepObject", text: decoded("input:\n  query:\n    a:\n      required: false\n      style: deepObject"), error: formatError("input.query.a.schema") },
+    {
+      name: "patternProperties in a form field",
+      text: decoded("requestContentType: application/x-www-form-urlencoded\ninput:\n  body:\n    a:\n      required: false"),
+      error: formatError("input.body.a.schema"),
+    },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
