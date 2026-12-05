@@ -311,13 +311,18 @@ function numericCandidates(schema: NumericSchema): Candidate[] {
 
 function candidates(schema: Schema): Candidate[] {
   switch (schema.type) {
+    case "any":
+      return [];
     case "string": {
       if (schema.enum !== undefined) return [];
-      if (schema.pattern !== undefined) return patternCandidates(schema.pattern);
-      if (schema.format === "date") return dateCandidates();
-      if (schema.format === "date-time") return dateTimeCandidates();
-      if (schema.format === "uuid") return uuidCandidates();
-      return surrogateCandidates(schema);
+      const lengths = schema.minLength !== undefined || schema.maxLength !== undefined;
+      const out: Candidate[] = [];
+      if (schema.pattern !== undefined) out.push(...patternCandidates(schema.pattern));
+      if (schema.format === "date") out.push(...dateCandidates());
+      if (schema.format === "date-time") out.push(...dateTimeCandidates());
+      if (schema.format === "uuid") out.push(...uuidCandidates());
+      if (lengths || out.length === 0) out.push(...surrogateCandidates(schema));
+      return out;
     }
     case "integer":
     case "number":
@@ -333,7 +338,12 @@ function candidates(schema: Schema): Candidate[] {
 
 /** The constraints an edge value of `schema` may violate beside the data type: the ones its candidates probe. */
 function probed(schema: Schema): string[] {
-  if (schema.type === "string") return schema.pattern !== undefined ? ["pattern"] : schema.format !== undefined ? ["format"] : ["minLength"];
+  if (schema.type === "string") {
+    const kinds = [schema.pattern !== undefined, schema.format !== undefined, schema.minLength !== undefined || schema.maxLength !== undefined].filter(Boolean).length;
+    // With several kinds of constraint, a candidate of one kind may break the keyword of another.
+    if (kinds > 1) return ["minLength", "maxLength", "pattern", "format"];
+    return schema.pattern !== undefined ? ["pattern"] : schema.format !== undefined ? ["format"] : ["minLength"];
+  }
   if (schema.type === "number" && schema.multipleOf !== undefined) return ["multipleOf"];
   return [];
 }

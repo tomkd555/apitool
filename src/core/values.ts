@@ -11,7 +11,7 @@ import {
   nextDouble,
 } from "./decimal.js";
 import { findViolation } from "./judge.js";
-import type { ArraySchema, Json, NumericSchema, Schema, StringSchema } from "./schema.js";
+import type { ArraySchema, Json, NumericSchema, ObjectSchema, Schema, StringSchema } from "./schema.js";
 
 /** One value a pattern-table row tries for an item. */
 export interface Choice {
@@ -21,6 +21,8 @@ export interface Choice {
   valid: boolean;
   /** The violated constraint of an invalid value. */
   keyword?: string;
+  /** The place of the violation inside the value, such as `.additional`; absent for the value itself. */
+  at?: string;
 }
 
 const WRONG_TYPE_FOR_STRING = 0;
@@ -90,7 +92,18 @@ function hasLengthConstraint(schema: StringSchema): boolean {
   return schema.minLength !== undefined || schema.maxLength !== undefined;
 }
 
+/** A number outside `enum` that meets the other keywords, or one past the largest member where the range leaves none. */
+export function nonMember(schema: NumericSchema): number {
+  const members = schema.enum as number[];
+  const open: NumericSchema = { ...schema, enum: undefined };
+  const base = numericBase(open) ?? 0;
+  const step = schema.multipleOf ?? 1;
+  const near = [...numericRangeValues(open).map(([, value]) => value as number), base, base + step, base - step, ...members.flatMap((member) => [member + step, member - step])];
+  return near.find((value) => !members.includes(value) && findViolation(open, value) === null) ?? Math.max(...members) + step;
+}
+
 function numericBase(schema: NumericSchema): number | undefined {
+  if (schema.enum !== undefined) return schema.enum[0];
   const anchor = lowerBound(schema) ?? upperBound(schema);
   if (anchor === undefined) {
     return 0;
@@ -111,9 +124,70 @@ function numericBase(schema: NumericSchema): number | undefined {
   return best;
 }
 
+/** A date-time of `length` characters, for the lengths 20 and 22 to 35: a fraction of 1 to 9 digits, then an offset in place of `Z`. */
+export function dateTimeOf(length: number): string | undefined {
+  const digits = "123456789";
+  if (length === 20) return "2000-01-01T00:00:00Z";
+  if (length >= 22 && length <= 30) return `2000-01-01T00:00:00.${digits.slice(0, length - 21)}Z`;
+  if (length >= 31 && length <= 35) return `2000-01-01T00:00:00.${digits.slice(0, length - 26)}+00:00`;
+  return undefined;
+}
+
+const DATE_TIME_LENGTHS = [20, ...Array.from({ length: 14 }, (_, index) => 22 + index)];
+
+/** Up to `count` valid values of `schema`, no two of them equal. */
+function distinctValues(schema: Schema, count: number): Json[] {
+  const out: Json[] = [];
+  const seen = new Set<string>();
+  const add = (value: Json): void => {
+    const key = JSON.stringify(value);
+    if (out.length < count && !seen.has(key) && findViolation(schema, value) === null) {
+      seen.add(key);
+      out.push(value);
+    }
+  };
+  add(baseValue(schema));
+  for (const value of validValues(schema)) add(value);
+  if (schema.type === "string") {
+    for (const letter of "abcdefghijklmnopqrstuvwxyz") add(letter.repeat(Math.max(schema.minLength ?? 1, 1)));
+  }
+  if (schema.type === "integer" || schema.type === "number") {
+    const step = decOf(schema.multipleOf ?? 1);
+    let above = decOf(baseValue(schema) as number);
+    let below = above;
+    for (let tries = 0; tries < count && out.length < count; tries += 1) {
+      above = decAdd(above, step);
+      below = decSub(below, step);
+      if (selectable(schema, above)) add(decToNumber(above));
+      if (selectable(schema, below)) add(decToNumber(below));
+    }
+  }
+  return out;
+}
+
+/** An array of `size` elements. Under `uniqueItems` the elements differ, and the array is shorter where the items have fewer values. */
 function arrayOf(schema: ArraySchema, size: number): Json[] {
+  if (schema.uniqueItems) return distinctValues(schema.items, size);
   const element = baseValue(schema.items);
   return Array.from({ length: size }, () => structuredClone(element));
+}
+
+/** The base value of `schema` with `head` as its first element. Under `uniqueItems` the other elements differ from `head`. */
+export function withHead(schema: ArraySchema, head: Json): Json[] {
+  const base = baseValue(schema) as Json[];
+  if (!schema.uniqueItems) {
+    base[0] = head;
+    return base;
+  }
+  const others = distinctValues(schema.items, base.length + 1).filter((value) => JSON.stringify(value) !== JSON.stringify(head));
+  return [head, ...others.slice(0, Math.max(base.length - 1, 0))];
+}
+
+/** An array of distinct elements with its first element once more at the end, or `undefined` when `maxItems` leaves no room for it. */
+export function duplicated(schema: ArraySchema): Json[] | undefined {
+  const head = arrayOf(schema, Math.max(schema.minItems ?? 0, 2) - 1);
+  const value = [...head, head[0] as Json];
+  return schema.maxItems !== undefined && value.length > schema.maxItems ? undefined : value;
 }
 
 /**
@@ -121,8 +195,20 @@ function arrayOf(schema: ArraySchema, size: number): Json[] {
  * has no base value; the spec loader rejects such a schema, so callers after
  * loading always receive a value.
  */
+/** One value of each JSON type, which a schema of type `any` accepts alike. */
+export const ANY_VALUES: Array<[string, Json]> = [
+  ["string", "a"],
+  ["number", 0],
+  ["boolean", true],
+  ["null", null],
+  ["array", []],
+  ["object", {}],
+];
+
 export function baseValue(schema: Schema): Json {
   switch (schema.type) {
+    case "any":
+      return "a";
     case "integer":
     case "number":
       return numericBase(schema) as number;
@@ -130,7 +216,11 @@ export function baseValue(schema: Schema): Json {
       if (schema.enum !== undefined) return schema.enum[0] as string;
       if (schema.pattern !== undefined) return schema.examples?.valid ?? "";
       if (schema.format === "date") return "2000-01-01";
-      if (schema.format === "date-time") return "2000-01-01T00:00:00Z";
+      if (schema.format === "date-time") {
+        // The shortest date-time that the lengths of the schema allow, and the one of 20 characters where they allow none.
+        const length = DATE_TIME_LENGTHS.find((size) => size >= (schema.minLength ?? 0) && size <= (schema.maxLength ?? size));
+        return dateTimeOf(length ?? 20) as string;
+      }
       if (schema.format === "uuid") return "00000000-0000-4000-8000-000000000000";
       return "a".repeat(schema.minLength ?? 1);
     case "boolean":
@@ -168,9 +258,20 @@ function notMultiple(schema: NumericSchema): Array<[string, Json]> {
 }
 
 function candidateValues(schema: Schema): Array<[string, Json]> {
+  const own = typedValues(schema);
+  // `null` stands before the value of another type, which stays the last choice.
+  return schema.nullable ? [...own.slice(0, -1), ["null", null], ...own.slice(-1)] : own;
+}
+
+function typedValues(schema: Schema): Array<[string, Json]> {
   switch (schema.type) {
+    case "any":
+      return ANY_VALUES;
     case "integer":
     case "number":
+      if (schema.enum !== undefined) {
+        return [...schema.enum.map((member, index) => [`member-${index + 1}`, member] as [string, Json]), ["not-member", nonMember(schema)], ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
+      }
       return [...numericRangeValues(schema), ...notMultiple(schema), ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
     case "string": {
       const out: Array<[string, Json]> = [];
@@ -189,6 +290,10 @@ function candidateValues(schema: Schema): Array<[string, Json]> {
       if (schema.format !== undefined) {
         out.push(["valid-format", baseValue(schema)], ["invalid-format", "invalid"]);
       }
+      if (schema.format === "date-time" && hasLengthConstraint(schema)) {
+        // Date-times at the length bounds: a text of the letter `a` at a bound breaks the format before it shows the bound.
+        out.push(...sizeValues(schema.minLength, schema.maxLength, (size) => dateTimeOf(size) ?? null).flatMap(([kind, value]): Array<[string, Json]> => (value === null ? [] : [[`format-${kind}`, value]])));
+      }
       out.push(["wrong-type", WRONG_TYPE_FOR_STRING]);
       return out;
     }
@@ -198,14 +303,34 @@ function candidateValues(schema: Schema): Array<[string, Json]> {
         ["false", false],
         ["wrong-type", WRONG_TYPE_FOR_OTHERS],
       ];
-    case "array":
+    case "array": {
+      const twice = schema.uniqueItems ? duplicated(schema) : undefined;
       return [
         ...sizeValues(schema.minItems, schema.maxItems, (size) => arrayOf(schema, size)),
+        ...(twice === undefined ? [] : [["duplicate", twice] as [string, Json]]),
         ["wrong-type", WRONG_TYPE_FOR_OTHERS],
       ];
-    case "object":
-      return [["wrong-type", WRONG_TYPE_FOR_OTHERS]];
+    }
+    case "object": {
+      const with_ = (value: Json): Json => ({ ...(baseValue(schema) as object), [undeclaredName(schema)]: value });
+      const judged = schema.additionalProperties;
+      const extra: Array<[string, Json]> =
+        judged === undefined ? [] : judged === false ? [["additional-property", with_(WRONG_TYPE_FOR_OTHERS)]] : choices(judged).map((choice) => [`additional:${choice.kind}`, with_(choice.value)]);
+      if (judged !== undefined && judged !== false) {
+        // The key `__proto__` is left out of the judged properties, so a value that the schema rejects is accepted under it.
+        const refused = choices(judged).find((choice) => !choice.valid);
+        if (refused) extra.push(["additional:proto", { ...(baseValue(schema) as object), ["__proto__"]: refused.value }]);
+      }
+      return [...extra, ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
+    }
   }
+}
+
+/** A property name that `schema` leaves out of `properties`. */
+export function undeclaredName(schema: ObjectSchema): string {
+  let name = "additional";
+  while (schema.properties.some((property) => property.name === name)) name += "_";
+  return name;
 }
 
 /** Without duplicates: the first kind keeps a value that a later kind repeats. */
@@ -219,7 +344,8 @@ export function choices(schema: Schema): Choice[] {
     }
     seen.add(key);
     const violation = findViolation(schema, value);
-    out.push(violation ? { kind, value, valid: false, keyword: violation.keyword } : { kind, value, valid: true });
+    const at = violation !== null && violation.at !== "" ? { at: violation.at } : {};
+    out.push(violation ? { kind, value, valid: false, keyword: violation.keyword, ...at } : { kind, value, valid: true });
   }
   return out;
 }

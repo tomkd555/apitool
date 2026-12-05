@@ -2,7 +2,7 @@ import { edgeChoices } from "./edges.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, ruleHolds, ruleSatisfied, type State, stateToInput } from "./judge.js";
 import type { Item, Json, Rule, Schema, Spec } from "./schema.js";
-import { baseValue, choices, hasValidBase, validValues } from "./values.js";
+import { baseValue, choices, hasValidBase, validValues, withHead } from "./values.js";
 
 export interface Row {
   /** The row number: 1 for P1. */
@@ -83,9 +83,7 @@ function nestedValue(schema: Schema, path: PathSegment[], leaf: Slot): Slot {
     return value;
   }
   if ("element" in head && schema.type === "array") {
-    const value = baseValue(schema) as Json[];
-    value[0] = nestedValue(schema.items, rest, leaf) as Json;
-    return value;
+    return withHead(schema, nestedValue(schema.items, rest, leaf) as Json);
   }
   throw new Error("path does not match schema");
 }
@@ -172,7 +170,7 @@ function drafts(spec: Spec): Draft[] {
         expected: choice.valid ? "accept" : "reject",
         status: choice.valid ? accepted : rejected,
       };
-      if (!choice.valid) draft.reason = `${choice.keyword}:${node.name}`;
+      if (!choice.valid) draft.reason = `${choice.keyword}:${node.name}${choice.at ?? ""}`;
       out.push(draft);
     }
   });
@@ -424,7 +422,7 @@ export function edgeRows(spec: Spec): EdgeRow[] {
         expected: choice.valid ? "accept" : "reject",
         status: choice.valid ? accepted : rejected,
       };
-      if (!choice.valid) row.reason = `${choice.keyword}:${node.name}`;
+      if (!choice.valid) row.reason = `${choice.keyword}:${node.name}${choice.at ?? ""}`;
       out.push(row);
     }
     for (const child of node.children) walk(item, child);
@@ -474,7 +472,7 @@ function withoutNumber(schema: Schema): boolean {
 }
 
 /** A value `schema` accepts: its base value where that is valid, else built from the first accepted choice of each part. */
-function validBase(schema: Schema): Json | undefined {
+export function validBase(schema: Schema): Json | undefined {
   if (schema.type === "object") {
     const value: { [key: string]: Json } = {};
     for (const { name, schema: property } of schema.properties) {

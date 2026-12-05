@@ -47,8 +47,8 @@ describe('the sample texts', () => {
       { location: 'path', message: 'Write a path that starts with "/" for "path".' },
       { location: 'input.query.limit.schema', message: 'Write an upper bound that is at least the lower bound.' },
       {
-        location: 'input.header.X-Request-Date.schema',
-        message: 'Write one kind of constraint for a string: a length, enum, pattern or format.'
+        location: 'input.header.X-Request-Date.schema.maxLength',
+        message: 'Write a value of at least minLength for "maxLength".'
       },
       { location: 'input.body.count.schema', message: 'No value between the lower and the upper bound meets the constraints.' },
       { location: 'output.accepted.status', message: 'Write an integer from 100 to 599 for "status".' }

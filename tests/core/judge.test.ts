@@ -50,3 +50,109 @@ describe("judgeInput", () => {
     expect(judge.judgeInput(usersCreate, input)).toEqual(expected);
   });
 });
+
+const keywords = fixtureSpec("schema.keywords");
+
+describe("judgeInput with nullable schemas", () => {
+  const input = (query: object, body: object) => ({ path: { id: 1 }, query, body });
+
+  it.each([
+    { name: "no reason for null as a nullable item", input: input({}, { name: null }), expected: [] },
+    { name: "type for null as an item without nullable", input: input({}, { name: "a", note: null }), expected: ["type:note"] },
+    { name: "no reason for null as a nullable array", input: input({}, { name: "a", flags: null }), expected: [] },
+    { name: "no reason for null as a nullable element", input: input({}, { name: "a", flags: [true, null] }), expected: [] },
+    { name: "type for a number as a nullable element", input: input({}, { name: "a", flags: [1] }), expected: ["type:flags[]"] },
+    { name: "no reason for null as a nullable object", input: input({}, { name: "a", owner: null }), expected: [] },
+    { name: "no reason for null as a required nullable property", input: input({}, { name: "a", owner: { email: null } }), expected: [] },
+    { name: "required for a missing nullable property", input: input({}, { name: "a", owner: {} }), expected: ["required:owner.email"] },
+    { name: "type for null as a property without nullable", input: input({}, { name: "a", owner: { email: "a", team: null } }), expected: ["type:owner.team"] },
+    { name: "minimum for a value below the bound of a nullable integer", input: input({ limit: 0 }, { name: "a" }), expected: ["minimum:limit"] },
+    { name: "enum for an outsider of a nullable enum", input: input({ mode: "slow" }, { name: "a" }), expected: ["enum:mode"] },
+    { name: "no reason when the item of when is null", input: input({ mode: null }, { name: "a" }), expected: [] },
+    { name: "the rule when the nullable item of when has its value", input: input({ mode: "safe" }, { name: "a" }), expected: ["rule:note-for-safe"] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(keywords, input)).toEqual(expected);
+  });
+});
+
+describe("judgeInput with closed objects", () => {
+  const body = (extra: object) => ({ path: { id: 1 }, query: {}, body: { name: "a", ...extra } });
+
+  it.each([
+    { name: "no reason for a closed object with its properties", input: body({ address: { city: "a", zip: "1" } }), expected: [] },
+    { name: "additionalProperties for an undeclared property", input: body({ address: { city: "a", street: "b" } }), expected: ["additionalProperties:address"] },
+    { name: "additionalProperties for the key __proto__", input: body({ address: JSON.parse('{ "city": "a", "__proto__": 1 }') }), expected: ["additionalProperties:address"] },
+    { name: "the reason of a declared property before additionalProperties", input: body({ address: { city: "", street: "b" } }), expected: ["minLength:address.city"] },
+    { name: "no reason for a closed object without properties", input: body({ extra: { data: 1, none: {} } }), expected: [] },
+    { name: "additionalProperties for a key of a closed object without properties", input: body({ extra: { data: 1, none: { a: 1 } } }), expected: ["additionalProperties:extra.none"] },
+    { name: "no reason for an undeclared property of an open object", input: body({ owner: { email: "a", other: 1 } }), expected: [] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(keywords, input)).toEqual(expected);
+  });
+});
+
+describe("judgeInput with the other schema keywords", () => {
+  const body = (extra: object) => ({ path: { id: 1 }, query: {}, body: { name: "a", ...extra } });
+
+  it.each([
+    { name: "no reason for a string that meets its lengths and its pattern", input: body({ code: "abcd" }), expected: [] },
+    { name: "minLength before pattern for a short string outside the pattern", input: body({ code: "A" }), expected: ["minLength:code"] },
+    { name: "pattern for a string that meets the lengths alone", input: body({ code: "ab1" }), expected: ["pattern:code"] },
+    { name: "minLength before format for a short text outside the format", input: body({ moment: "2000-01-01" }), expected: ["minLength:moment"] },
+    { name: "maxLength for a date-time above the bound", input: body({ moment: "2000-01-01T00:00:00.12345+00:00" }), expected: ["maxLength:moment"] },
+    { name: "format for a text of a valid length outside the format", input: body({ moment: "2000-13-01T00:00:00.12Z" }), expected: ["format:moment"] },
+    { name: "no reason for a date-time at the lower bound", input: body({ moment: "2000-01-01T00:00:00Z" }), expected: [] },
+    { name: "no reason for a date-time at the upper bound", input: body({ moment: "2000-01-01T00:00:00.123456789Z" }), expected: [] },
+    { name: "no reason for a string under a format without a validator", input: body({ contact: "no at sign" }), expected: [] },
+    { name: "maxLength beside a format without a validator", input: body({ contact: "a".repeat(21) }), expected: ["maxLength:contact"] },
+    { name: "no reason for a member of an integer enum", input: body({ size: 5 }), expected: [] },
+    { name: "enum for an integer outside the members", input: body({ size: 3 }), expected: ["enum:size"] },
+    { name: "type before enum for a string as an integer", input: body({ size: "2" }), expected: ["type:size"] },
+    { name: "no reason for a member of a number enum written as an integer", input: body({ ratio: 1 }), expected: [] },
+    { name: "enum for a number outside the members", input: body({ ratio: 2 }), expected: ["enum:ratio"] },
+    { name: "no reason for null under the type any", input: body({ meta: null }), expected: [] },
+    { name: "no reason for a nested value under the type any", input: body({ meta: { a: [1, null] } }), expected: [] },
+    { name: "required for a missing property of the type any", input: body({ extra: { none: {} } }), expected: ["required:extra.data"] },
+    { name: "no reason for null as a required property of the type any", input: body({ extra: { data: null, none: {} } }), expected: [] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(keywords, input)).toEqual(expected);
+  });
+});
+
+describe("judgeInput with distinct arrays", () => {
+  const body = (extra: object) => ({ path: { id: 1 }, query: {}, body: { name: "a", ...extra } });
+
+  it.each([
+    { name: "no reason for strings that differ in case", input: body({ tags: ["a", "A"] }), expected: [] },
+    { name: "uniqueItems for two equal strings", input: body({ tags: ["a", "b", "a"] }), expected: ["uniqueItems:tags"] },
+    { name: "the reason of an element before uniqueItems", input: body({ tags: ["", ""] }), expected: ["minLength:tags[]"] },
+    { name: "maxItems before uniqueItems", input: body({ tags: ["a", "a", "a", "a"] }), expected: ["maxItems:tags"] },
+    { name: "uniqueItems for 100 beside 1e2", input: body({ weights: [100, 1e2] }), expected: ["uniqueItems:weights"] },
+    { name: "uniqueItems for 0 beside -0", input: body({ weights: [0, -0] }), expected: ["uniqueItems:weights"] },
+    { name: "uniqueItems for null twice", input: body({ weights: [null, null] }), expected: ["uniqueItems:weights"] },
+    { name: "no reason for null beside 0", input: body({ weights: [null, 0] }), expected: [] },
+    { name: "uniqueItems for two equal booleans", input: body({ switches: [true, true] }), expected: ["uniqueItems:switches"] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(keywords, input)).toEqual(expected);
+  });
+});
+
+describe("judgeInput with maps", () => {
+  const body = (extra: object) => ({ path: { id: 1 }, query: {}, body: { name: "a", ...extra } });
+
+  it.each([
+    { name: "no reason for a map without a key", input: body({ labels: {} }), expected: [] },
+    { name: "no reason for values that meet the schema", input: body({ labels: { a: "b", c: "ddddd" } }), expected: [] },
+    { name: "the keyword and the key of a value outside the schema", input: body({ labels: { a: "b", c: "" } }), expected: ["minLength:labels.c"] },
+    { name: "type for a value of another type", input: body({ labels: { a: 1 } }), expected: ["type:labels.a"] },
+    { name: "type for null under a schema without nullable", input: body({ labels: { a: null } }), expected: ["type:labels.a"] },
+    { name: "no reason for a value outside the schema under the key __proto__", input: body({ labels: JSON.parse('{ "__proto__": 1 }') }), expected: [] },
+    { name: "the reason of a value under the key constructor", input: body({ labels: { constructor: 1 } }), expected: ["type:labels.constructor"] },
+    { name: "no reason for null under a nullable schema", input: body({ counters: { total: 1, x: null } }), expected: [] },
+    { name: "required before the other properties", input: body({ counters: { x: -1 } }), expected: ["required:counters.total"] },
+    { name: "the reason of a declared property before the other properties", input: body({ counters: { x: -1, total: -1 } }), expected: ["minimum:counters.total"] },
+    { name: "minimum for a value of the other properties", input: body({ counters: { total: 1, x: -1 } }), expected: ["minimum:counters.x"] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(keywords, input)).toEqual(expected);
+  });
+});

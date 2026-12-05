@@ -209,3 +209,193 @@ describe("openapiDocument parameters of a spec with a platform", () => {
     expect(result.valid).toBe(true);
   });
 });
+
+const annotated = (() => {
+  const spec = parseSpec(`endpoint: n.check
+method: POST
+path: /n
+input:
+  query:
+    q:
+      required: false
+      description: aaa
+      deprecated: true
+      schema: { type: integer, minimum: 1, default: 5, example: 7, description: bbb }
+  body:
+    b:
+      required: true
+      description: ccc
+      schema: { type: object, properties: { c: { type: string, description: "d|d", readOnly: true, example: eee } }, default: { c: fff } }
+    w:
+      required: false
+      schema: { type: string, writeOnly: true, deprecated: true, pattern: "^g+$" }
+      examples: { valid: ggg, invalid: hhh }
+    x:
+      required: false
+      schema: { type: string, pattern: "^g+$", example: gg }
+      examples: { valid: gg, invalid: hhh }
+    y:
+      required: false
+      schema: { type: array, items: { type: boolean }, example: [true] }
+output:
+  accepted: { status: 200, schema: { type: object, description: iii, example: {} } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  return [{ spec, rows: buildMatrix(spec) }];
+})();
+
+describe("openapiDocument annotation keys", () => {
+  const BODY = ["paths", "/n", "post", "requestBody", "content", "application/json", "schema", "properties"];
+
+  it.each([
+    {
+      name: "the description and deprecated of an item on its parameter",
+      path: ["paths", "/n", "post", "parameters", 0],
+      expected: { name: "q", description: "aaa", deprecated: true },
+    },
+    {
+      name: "the keys of a schema, with example as a member of examples",
+      path: ["paths", "/n", "post", "parameters", 0, "schema"],
+      expected: { type: "integer", minimum: 1, default: 5, description: "bbb", examples: [7] },
+    },
+    { name: "the description of a body item on its property", path: [...BODY, "b"], expected: { type: "object", description: "ccc", default: { c: "fff" } } },
+    { name: "the keys of a property", path: [...BODY, "b", "properties", "c"], expected: { type: "string", description: "d|d", readOnly: true, examples: ["eee"] } },
+    { name: "writeOnly and deprecated beside the example of a pattern", path: [...BODY, "w"], expected: { writeOnly: true, deprecated: true, examples: ["ggg"] } },
+    { name: "one member for an example that equals the example of a pattern", path: [...BODY, "x", "examples"], expected: ["gg"] },
+    { name: "the example of an array", path: [...BODY, "y"], expected: { type: "array", examples: [[true]] } },
+    {
+      name: "the keys of an output schema",
+      path: ["paths", "/n", "post", "responses", "200", "content", "application/json", "schema"],
+      expected: { type: "object", description: "iii", examples: [{}] },
+    },
+  ])("writes $name", ({ path, expected }) => {
+    const document = parse(docs.openapiDocument(annotated));
+
+    expect(path.reduce((node: any, key) => node[key], document)).toEqual(expect.objectContaining(expected));
+  });
+
+  it.each([
+    { name: "a parameter schema", path: ["paths", "/n", "post", "parameters", 0, "schema"] },
+    { name: "an object schema", path: ["paths", "/n", "post", "responses", "200", "content", "application/json", "schema"] },
+  ])("leaves the example key out of $name", ({ path }) => {
+    const document = parse(docs.openapiDocument(annotated));
+
+    expect(path.reduce((node: any, key) => node[key], document)).not.toHaveProperty("example");
+  });
+
+  it.each([{ name: "a document that passes the OpenAPI 3.1 schema", given: annotated }])("returns $name", async ({ given }) => {
+    const result = await new Validator().validate(parse(docs.openapiDocument(given)));
+
+    expect(result.valid).toBe(true);
+  });
+});
+
+describe("markdownDocument annotation keys", () => {
+  it.each([
+    { name: "the Description header", expected: "| Item | Location | Required | Type | Values | Title | Description |" },
+    { name: "the description of an item in place of the one of its schema", expected: "| `q` | query | optional | integer | at least 1, default `5`, example `7`, deprecated |  | aaa |" },
+    { name: "the default of an object", expected: '| `b` | body | required | object | default `{"c":"fff"}` |  | ccc |' },
+    { name: "an escaped pipe in the description of a property", expected: '| `b.c` | body | optional | string | example `"eee"`, read-only |  | d\\|d |' },
+    { name: "write-only and deprecated of a schema", expected: "| `w` | body | optional | string | pattern `^g+$`, write-only, deprecated |  |  |" },
+  ])("returns $name", ({ expected }) => {
+    expect(docs.markdownDocument(annotated)).toContain(expected);
+  });
+
+  it.each([{ name: "no Description header for a spec without a description", given: titled, expected: "| Values | Title |\n" }])("returns $name", ({ given, expected }) => {
+    expect(docs.markdownDocument(given)).toContain(expected);
+  });
+});
+
+const nullable = [{ spec: fixtureSpec("schema.keywords"), rows: buildMatrix(fixtureSpec("schema.keywords")) }];
+
+describe("openapiDocument nullable schemas", () => {
+  const BODY = ["paths", "/keywords/{id}", "post", "requestBody", "content", "application/json", "schema", "properties"];
+
+  it.each([
+    { name: "null as a second type", path: [...BODY, "name"], expected: { type: ["string", "null"], minLength: 1 } },
+    { name: "null as a member of an enum", path: ["paths", "/keywords/{id}", "post", "parameters", 2, "schema"], expected: { type: ["string", "null"], enum: ["fast", "safe", null], description: "The way the request runs" } },
+    { name: "a nullable array with nullable elements", path: [...BODY, "flags"], expected: { type: ["array", "null"], items: { type: ["boolean", "null"] }, maxItems: 3 } },
+    { name: "a nullable object", path: [...BODY, "owner", "type"], expected: ["object", "null"] },
+    { name: "one type for a schema without nullable", path: [...BODY, "note"], expected: { type: "string", maxLength: 10 } },
+  ])("writes $name", ({ path, expected }) => {
+    const document = parse(docs.openapiDocument(nullable));
+
+    expect(path.reduce((node: any, key) => node[key], document)).toEqual(expected);
+  });
+
+  it.each([{ name: "a document that passes the OpenAPI 3.1 schema", given: nullable }])("returns $name", async ({ given }) => {
+    const result = await new Validator().validate(parse(docs.openapiDocument(given)));
+
+    expect(result.valid).toBe(true);
+  });
+});
+
+describe("markdownDocument nullable schemas", () => {
+  it.each([
+    { name: "nullable among the values of an item", expected: "| `name` | body | optional | string | length at least 1, nullable |  |  |" },
+    { name: "nullable before the default", expected: "| `limit` | query | optional | integer | at least 1, at most 100, nullable, default `20`, deprecated |  |  |" },
+  ])("returns $name", ({ expected }) => {
+    expect(docs.markdownDocument(nullable)).toContain(expected);
+  });
+});
+
+describe("documents of a closed object", () => {
+  it.each([
+    {
+      name: "additionalProperties false in the OpenAPI schema",
+      read: () => parse(docs.openapiDocument(nullable)).paths["/keywords/{id}"].post.requestBody.content["application/json"].schema.properties.address.additionalProperties,
+      expected: false,
+    },
+    {
+      name: "no additionalProperties key for an open object",
+      read: () => "additionalProperties" in parse(docs.openapiDocument(nullable)).paths["/keywords/{id}"].post.requestBody.content["application/json"].schema.properties.owner,
+      expected: false,
+    },
+    {
+      name: "the closed object among the values of the Markdown table",
+      read: () => docs.markdownDocument(nullable).includes("| `address` | body | optional | object | no other properties |  |  |"),
+      expected: true,
+    },
+  ])("returns $name", ({ read, expected }) => {
+    expect(read()).toBe(expected);
+  });
+});
+
+describe("documents of the other schema keywords", () => {
+  const body = () => parse(docs.openapiDocument(nullable)).paths["/keywords/{id}"].post.requestBody.content["application/json"].schema.properties;
+
+  it.each([
+    { name: "a format without a validator under the key format", read: () => body().contact, expected: { type: "string", format: "email", maxLength: 20 } },
+    { name: "the members and the format of an integer", read: () => body().size, expected: { type: "integer", enum: [1, 2, 5], format: "int32" } },
+    { name: "a schema without a type for the type any", read: () => body().meta, expected: { description: "Data that the server stores as it is" } },
+    { name: "the example of a property of the type any", read: () => body().extra.properties.more, expected: { examples: [[1]] } },
+    { name: "the lengths beside the pattern of a string", read: () => body().code, expected: { type: "string", minLength: 2, maxLength: 4, pattern: "^[a-z]+$", examples: ["ab"] } },
+  ])("writes $name in the OpenAPI schema", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+
+  it.each([
+    { name: "a format without a validator as not validated", expected: "| `contact` | body | optional | string | length at most 20, format `email` (not validated) |  |  |" },
+    { name: "the members of an integer", expected: "| `size` | body | optional | integer | one of `1`, `2`, `5`, format `int32` (not validated) |  |  |" },
+    { name: "the type any", expected: "| `meta` | body | optional | any |  |  | Data that the server stores as it is |" },
+    { name: "the lengths beside the format of a string", expected: "| `moment` | body | optional | string | length at least 20, length at most 30, format `date-time` |  |  |" },
+  ])("returns $name in the Markdown table", ({ expected }) => {
+    expect(docs.markdownDocument(nullable)).toContain(expected);
+  });
+});
+
+describe("documents of a map", () => {
+  const body = () => parse(docs.openapiDocument(nullable)).paths["/keywords/{id}"].post.requestBody.content["application/json"].schema.properties;
+
+  it.each([
+    { name: "the schema of the other properties", read: () => body().labels, expected: { type: "object", additionalProperties: { type: "string", minLength: 1, maxLength: 5 } } },
+    {
+      name: "the schema of the other properties beside declared properties",
+      read: () => body().counters.additionalProperties,
+      expected: { type: ["integer", "null"], minimum: 0 },
+    },
+    { name: "the type of the other properties in the Markdown table", read: () => docs.markdownDocument(nullable).includes("| `labels` | body | optional | object | other properties of type string |  |  |"), expected: true },
+  ])("returns $name", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+});

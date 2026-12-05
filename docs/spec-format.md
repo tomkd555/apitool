@@ -173,6 +173,10 @@ An item definition has these keys:
 | `required` | yes | `true` for a required item, `false` for an optional one. An item under `path` takes `true`. |
 | `schema` | yes | The [schema](#schemas) of the item's value |
 | `examples` | with `pattern` | A matching and a non-matching string for a `pattern`; see [Examples for a pattern](#examples-for-a-pattern) |
+| `description` | no | A text of one or more characters that describes the item |
+| `deprecated` | no | `true` for an item that callers should stop sending |
+
+`description` and `deprecated` go to the documents, as the [keys for the documents](#keys-for-the-documents) of a schema do. For an item outside `body`, `export-openapi` writes them on the parameter. For an item under `body`, it writes them on the property of the body schema. Such an item therefore takes each of the two keys in one place, either on the item or on its schema.
 
 ### Names
 
@@ -193,16 +197,17 @@ Hyphens, spaces and upper-case letters are valid, as in `X-Request-Date` and `fr
 
 ## Schemas
 
-A schema is a mapping with a `type` and the keywords of that type. The keywords follow JSON Schema, and the set is limited to this table and [`title`](#title). Any other keyword, such as `uniqueItems`, is an error.
+A schema is a mapping with a `type` and the keywords of that type. The keywords follow JSON Schema, and the set is limited to this table and the keys of the three sections after it. Any other keyword, such as `const`, is an error.
 
 | `type` | Keywords |
 | --- | --- |
 | `string` | `minLength`, `maxLength`, `enum`, `pattern`, `format` |
-| `integer` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` |
-| `number` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` |
+| `integer` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `enum`, `format` |
+| `number` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `enum`, `format` |
 | `boolean` | none |
-| `array` | `items`, `minItems`, `maxItems` |
-| `object` | `properties`, `required` |
+| `array` | `items`, `minItems`, `maxItems`, `uniqueItems` |
+| `object` | `properties`, `required`, `additionalProperties` |
+| `any` | none |
 
 Schemas nest to any depth through `items` and `properties`.
 
@@ -218,22 +223,77 @@ age:
 
 `export-openapi` writes `title` into the schema of the OpenAPI document and into the `Title` column of the item table of the Markdown document. A `title` changes neither the validation code nor the generated tests.
 
+### Keys for the documents
+
+A schema of every type takes the optional keys below. They go to the documents, and the verdict of a value is the same with and without them.
+
+| Key | Value |
+| --- | --- |
+| `description` | A text of one or more characters |
+| `default` | The value a server uses for a missing item. It is valid under the schema. |
+| `example` | A sample value. It is valid under the schema. |
+| `deprecated` | `true` or `false` |
+| `readOnly` | `true` for a value that a server sends and a client leaves out |
+| `writeOnly` | `true` for a value that a client sends and a server leaves out of its responses |
+
+```yaml
+limit:
+  required: false
+  schema: { type: integer, minimum: 1, maximum: 100, default: 20, description: The number of rows on a page }
+```
+
+- One schema takes `readOnly: true` or `writeOnly: true`, and both together are an error.
+- `export-openapi` writes `example` as a member of `examples`, the keyword of OpenAPI 3.1. The other keys keep their names.
+- The Markdown document shows `default`, `example`, `deprecated`, `readOnly` and `writeOnly` in the `Values` column. A spec with a `description` gets a `Description` column in its item table.
+- The validators read none of these keys. A validator leaves a missing item missing, and the caller applies `default`.
+
+### `nullable`
+
+A schema of every type takes `nullable: true`. The value `null` is then valid, beside the values of the `type`.
+
+```yaml
+middle_name:
+  required: true
+  schema: { type: string, minLength: 1, nullable: true }
+```
+
+- A required item with `nullable: true` accepts `null` and rejects an input without its key.
+- An `enum` holds strings or numbers. For a list that also takes `null`, write `nullable: true` beside the `enum`.
+- `default` and `example` of a nullable schema take `null`.
+- `export-openapi` writes a nullable schema with two types, as in `type: [string, "null"]`. A nullable `enum` gets `null` as one more member there.
+
 ### `string`
 
-A string schema takes one kind of constraint from the table below, where `minLength` and `maxLength` count as one kind. A schema with no constraint accepts any string.
+A string schema takes the keywords of the table below, alone or together. The validators accept a string that meets each keyword of the schema, and any string under a schema with no keyword.
 
 | Keyword | Value |
 | --- | --- |
 | `minLength`, `maxLength` | Integers from 0 to 9007199254740991, with `minLength` at most `maxLength`. The length counts Unicode code points: `😀` has length 1. |
 | `enum` | A list of one or more distinct strings. The value must equal one member exactly, including its case. |
 | `pattern` | A regular expression in the subset under [Patterns](#patterns) |
-| `format` | `date`, `date-time` or `uuid` |
+| `format` | A string of one or more characters. The validators check `date`, `date-time` and `uuid`. |
 
 Quote an `enum` member that YAML would read as another type, such as `"1"`, `"true"` and `"null"`.
 
 In a schema under `input`, `maxLength: 0` needs `minLength: 0` beside it.
 
-The formats:
+These rules hold for a schema with several keywords:
+
+- Each member of `enum` meets the other keywords of the schema.
+- In a schema under `input`, the `valid` string of `examples` meets the other keywords too.
+- A schema under `input` leaves at least one valid string: `{ type: string, format: date, maxLength: 9 }` is an error.
+- A rejected value has the reason of the first keyword it breaks. The order is `minLength`, `maxLength`, `enum`, `pattern`, `format`.
+
+```yaml
+code:
+  required: true
+  schema: { type: string, minLength: 2, maxLength: 4, pattern: "^[a-z]+$" }
+  examples: { valid: ab, invalid: A1 }
+```
+
+A `format` outside the three checked ones, such as `email` or `uri`, is a note for the documents. The validators accept any string under it, and the Markdown document marks it as `not validated`.
+
+The checked formats:
 
 | `format` | Accepted strings |
 | --- | --- |
@@ -252,6 +312,8 @@ An `integer` value is a number with no fraction whose absolute value is at most 
 | `minimum`, `maximum` | The bound; the bound itself is valid |
 | `exclusiveMinimum`, `exclusiveMaximum` | The bound; the bound itself is rejected |
 | `multipleOf` | A value above 0. The value under test must be a multiple of it. |
+| `enum` | A list of one or more distinct numbers. The value must equal one member. `2` and `2.0` are the same number. |
+| `format` | A string of one or more characters, such as `int64` or `double`. It is a note for the documents. |
 
 - A schema takes one lower bound and one upper bound: `minimum` and `exclusiveMinimum` exclude each other, and so do `maximum` and `exclusiveMaximum`. The lower bound is at most the upper bound.
 - Write bounds and `multipleOf` in decimal notation, such as `18`, `-1.5` and `1e3`. `0x10`, `.inf` and `.nan` are errors.
@@ -259,6 +321,7 @@ An `integer` value is a number with no fraction whose absolute value is at most 
 - For `number`, each bound and `multipleOf` is written with at most 15 digits, counted from its first non-zero digit to its last one, and `multipleOf` has at most 6 decimal places.
 - With `multipleOf`, every bound is itself a multiple of it: `{ type: integer, minimum: 1, multipleOf: 5 }` is an error.
 - A schema under `input` leaves at least one valid value: `{ type: integer, exclusiveMinimum: 0, exclusiveMaximum: 1 }` is an error.
+- Each member of `enum` meets the other keywords of the schema. A member of an `integer` schema is an integer.
 
 `multipleOf` is judged in exact decimal arithmetic on the shortest decimal form of the value. With `multipleOf: 0.1`, the value `0.3` is valid and `0.15` is rejected.
 
@@ -272,8 +335,17 @@ The values are `true` and `false`. The number `1` and the string `"true"` violat
 | --- | --- | --- |
 | `items` | yes | The schema of every element |
 | `minItems`, `maxItems` | no | Integers from 0 to 9007199254740991, with `minItems` at most `maxItems` |
+| `uniqueItems` | no | `true` rejects an array with two equal elements. `false` is the default. |
 
 In a schema under `input`, `maxItems` is at least 1.
+
+`uniqueItems: true` is for an array whose `items` has the type `string`, `integer`, `number` or `boolean`. On an array of arrays or of objects it is an error.
+
+- Numbers are compared by value: `1` equals `1.0`, `100` equals `1e2`, and `0` equals `-0`.
+- Strings are compared by their code points, so `a` and `A` differ.
+- With nullable `items`, one `null` equals another.
+- An array with two equal elements is rejected with the reason `uniqueItems:<name>`. A reason of an element or of `minItems` and `maxItems` comes first.
+- In a schema under `input`, the `items` have at least `minItems` distinct values: `{ type: array, items: { type: boolean }, uniqueItems: true, minItems: 3 }` is an error.
 
 ### `object`
 
@@ -281,8 +353,30 @@ In a schema under `input`, `maxItems` is at least 1.
 | --- | --- | --- |
 | `properties` | no | A mapping from a property name to its schema |
 | `required` | no | A list of property names that must be present. Each name is a key of `properties` and appears once. |
+| `additionalProperties` | no | `true`, `false` or a schema for the properties that `properties` leaves out. `true` is the default. |
 
-A property outside `required` is optional. The validators ignore a property that `properties` leaves out.
+A property outside `required` is optional. `additionalProperties` decides the verdict of a property that `properties` leaves out:
+
+| `additionalProperties` | A property outside `properties` |
+| --- | --- |
+| `true`, or no key | The validators ignore it. |
+| `false` | It is rejected with the reason `additionalProperties:<name>`, where the name is the one of the object. |
+| a schema | It is judged by that schema. A value that fails has the reason of its keyword and its key, as in `minLength:labels.env`. |
+
+An object with a schema there and without `properties` is a map from a key to a value of that schema:
+
+```yaml
+labels:
+  required: false
+  schema:
+    type: object
+    additionalProperties: { type: string, minLength: 1, maxLength: 63 }
+```
+
+- The validators leave the key `__proto__` out of the properties that the schema judges, because Zod leaves it out of an object. A value under that key is accepted, and a handler passes the object on without it. The other names of JavaScript objects, such as `constructor`, are keys like the rest.
+- In a schema under `input`, a `pattern` of that schema has its `examples` inside the schema.
+- The generated code holds these properties as the remaining keys of the object in TypeScript, as a `dict` field in Python and as a `Map` component in Java.
+- In Java, the `Map` component of a response record has the name `additionalProperties`. A Jackson mapper that reads such a record from JSON binds a key of that name to the component itself.
 
 ```yaml
 address:
@@ -298,6 +392,21 @@ address:
         properties:
           lat: { type: number, minimum: -90, maximum: 90 }
 ```
+
+### `any`
+
+A schema with `type: any` accepts a JSON value of each type, from a string or `null` to an array or an object. It takes the [keys for the documents](#keys-for-the-documents) alone, and `nullable` is an error because `null` is already a value.
+
+```yaml
+metadata:
+  required: false
+  schema: { type: any, description: Data that the server stores as it is }
+```
+
+- A required item or property of the type `any` accepts `null` and rejects an input without its key.
+- An item of the type `any` is an error in the `when` of a rule.
+- `export-openapi` writes the schema without a `type`.
+- The generated code holds the value as `unknown` in TypeScript, as `Any` in Python and as a `JsonNode` in Java.
 
 ## Patterns
 
@@ -391,7 +500,8 @@ rules:
 
 - A rule applies to an input in which every item of `when` is specified and equals the value written for it. When one of them is left out or has another value, the input meets the rule.
 - An item in `when` has the type `string`, `integer`, `number` or `boolean`, and its value is valid under the item's schema.
-- `require` and `forbid` together name at least one item. Each of their items is optional, that is, defined with `required: false`.
+- `require` and `forbid` together name at least one item. Each of their items is optional, that is, defined with `required: false`. An item with `nullable: true` is an error in both lists.
+- An item of `when` with `nullable: true` matches its written value alone. The value `null` leaves the rule unapplied.
 - An item appears once in a rule, across `when`, `require` and `forbid`.
 - An input that breaks one of the rules is rejected.
 
@@ -436,7 +546,7 @@ The generated validators take the input as one object with a key for each locati
 
 - Each declared location is present as an object, an empty one included. A missing location is rejected with the reason `type:<location>`.
 - Values keep their JSON types. The string `"5"` for an `integer` item and the string `"true"` for a `boolean` item violate `type`. The caller converts query, header and path strings before validation. A generated [handler](#handlers) does this conversion.
-- `null` violates `type` for every item, an optional one included. An optional item is left out by omitting its key.
+- `null` violates `type` for every item without `nullable: true`, an optional one included. An optional item is left out by omitting its key.
 - Locations, items and properties that the spec leaves out are ignored.
 
 A rejected input has one reason for each item that fails and one for each rule it breaks:
@@ -445,6 +555,8 @@ A rejected input has one reason for each item that fails and one for each rule i
 | --- | --- |
 | `required:<name>` | A required item or property is missing |
 | `<keyword>:<name>` | The value violates that keyword, such as `minimum:age` or `type:plan` |
+| `additionalProperties:<name>` | The object has a property outside its `properties` |
+| `uniqueItems:<name>` | The array has two equal elements |
 | `rule:<id>` | The input breaks that rule |
 
 A name inside an item is written with `.` for a property and `[]` for an array element: `required:address.city`, `minLength:tags[]`, `enum:lines[].sku`.
@@ -496,7 +608,7 @@ The status and the callback that supplies the body follow from the validator res
 | Every item meets its schema, and the first rule that the input breaks, in the order of `rules`, has a `response` | That `response`'s `status` | The callback of that rule |
 | Any other rejected input, such as one whose first broken rule has no `response` | `output.rejected.status` | `rejected` |
 
-Every callback also receives the request object and the context of the platform, after its own arguments. The response has that status, the header `content-type: application/json` and a body with the callback's return value written as JSON. In Python and Java, a property whose value is `None` or `null` is left out of the JSON.
+Every callback also receives the request object and the context of the platform, after its own arguments. The response has that status, the header `content-type: application/json` and a body with the callback's return value written as JSON. In Python and Java, a property whose value is `None` or `null` is left out of the JSON. A required property with `nullable: true` or the type `any` is the exception, and the handler writes it as `null`.
 
 The handler doesn't check authentication. An exception thrown in a callback propagates to the platform. You write the deployment files, such as an AWS SAM template or `host.json`.
 
@@ -752,6 +864,15 @@ When the spec declares `platform`, `export-openapi` writes a path, query or head
 ```
 
 `schema` and `examples` move into the media type object. Every other parameter, and every parameter of a spec without `platform`, is written with `schema`.
+
+The document is OpenAPI 3.1.0, and some keys of a spec take another form in it:
+
+| In the spec | In the OpenAPI document |
+| --- | --- |
+| `nullable: true` | `type: [<type>, "null"]`, with `null` as one more member of an `enum` |
+| `example` | A member of `examples` |
+| `type: any` | A schema without `type` |
+| `description` and `deprecated` of an item | The same keys of the parameter, or of the property for an item under `body` |
 
 ## Errors
 

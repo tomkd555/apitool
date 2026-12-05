@@ -14,9 +14,29 @@ export type Platform = (typeof PLATFORMS)[number];
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
-export interface StringSchema {
-  type: "string";
+/** Keys that go to the documents. They leave the verdict of a value as it is. */
+export interface Annotations {
   title?: string;
+  description?: string;
+  default?: Json;
+  example?: Json;
+  deprecated?: boolean;
+  readOnly?: boolean;
+  writeOnly?: boolean;
+}
+
+export const ANNOTATION_KEYS = ["title", "description", "default", "example", "deprecated", "readOnly", "writeOnly"] as const;
+
+/** The keys that a schema of each type takes. */
+export interface Common extends Annotations {
+  /** Present (true) when `null` is a value of the schema. */
+  nullable?: true;
+  /** A `format` that no validator reads, such as `email` or `int64`. A string or a numeric schema takes one. */
+  formatHint?: string;
+}
+
+export interface StringSchema extends Common {
+  type: "string";
   minLength?: number;
   maxLength?: number;
   enum?: string[];
@@ -26,44 +46,53 @@ export interface StringSchema {
   examples?: { valid: string; invalid: string };
 }
 
-export interface NumericSchema {
+export interface NumericSchema extends Common {
   type: "integer" | "number";
-  title?: string;
   minimum?: number;
   maximum?: number;
   exclusiveMinimum?: number;
   exclusiveMaximum?: number;
   multipleOf?: number;
+  /** One or more distinct members, each valid under the other keywords. */
+  enum?: number[];
 }
 
-export interface BooleanSchema {
+export interface BooleanSchema extends Common {
   type: "boolean";
-  title?: string;
 }
 
-export interface ArraySchema {
+export interface ArraySchema extends Common {
   type: "array";
-  title?: string;
   minItems?: number;
   maxItems?: number;
+  /** Present (true) when no two elements may be equal. The elements are strings, numbers or booleans. */
+  uniqueItems?: true;
   items: Schema;
 }
 
-export interface ObjectSchema {
+export interface ObjectSchema extends Common {
   type: "object";
-  title?: string;
   /** In the order the spec file lists them. */
   properties: Array<{ name: string; schema: Schema }>;
   required: string[];
+  /** `false` refuses a property outside `properties`, and a schema judges it. Without the key such a property is ignored. */
+  additionalProperties?: false | Schema;
 }
 
-export type Schema = StringSchema | NumericSchema | BooleanSchema | ArraySchema | ObjectSchema;
+/** A JSON value of any type, `null` included. It takes the keys for the documents alone. */
+export interface AnySchema extends Common {
+  type: "any";
+}
+
+export type Schema = StringSchema | NumericSchema | BooleanSchema | ArraySchema | ObjectSchema | AnySchema;
 
 export interface Item {
   name: string;
   location: Location;
   required: boolean;
   schema: Schema;
+  description?: string;
+  deprecated?: boolean;
 }
 
 export type Scalar = string | number | boolean;

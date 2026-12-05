@@ -28,7 +28,7 @@ input:
   header:
     X-Request-Date:
       required: false
-      schema: { type: string, format: date, minLength: 1 }
+      schema: { type: string, minLength: 5, maxLength: 1 }
   body:
     code:
       required: true

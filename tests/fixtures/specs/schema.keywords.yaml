@@ -1,0 +1,128 @@
+endpoint: schema.keywords
+method: POST
+path: /keywords/{id}
+input:
+  path:
+    id:
+      required: true
+      description: The id of the record
+      schema: { type: integer, minimum: 1, example: 7 }
+  query:
+    limit:
+      required: false
+      deprecated: true
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20, nullable: true }
+    mode:
+      required: false
+      schema: { type: string, enum: [fast, safe], nullable: true, description: The way the request runs }
+  body:
+    name:
+      required: false
+      schema: { type: string, minLength: 1, nullable: true }
+    note:
+      required: false
+      schema: { type: string, maxLength: 10 }
+    flags:
+      required: false
+      schema: { type: array, items: { type: boolean, nullable: true }, maxItems: 3, nullable: true }
+    owner:
+      required: false
+      schema:
+        type: object
+        nullable: true
+        required: [email]
+        properties:
+          email: { type: string, nullable: true, writeOnly: true }
+          age: { type: integer, minimum: 0, nullable: true }
+          team: { type: string }
+    address:
+      required: false
+      schema:
+        type: object
+        additionalProperties: false
+        required: [city]
+        properties:
+          city: { type: string, minLength: 1 }
+          zip: { type: string }
+    code:
+      required: false
+      schema: { type: string, minLength: 2, maxLength: 4, pattern: "^[a-z]+$" }
+      examples: { valid: ab, invalid: A1 }
+    moment:
+      required: false
+      schema: { type: string, format: date-time, minLength: 20, maxLength: 30 }
+    day:
+      required: false
+      schema: { type: string, format: date, description: The day of the report }
+    contact:
+      required: false
+      schema: { type: string, format: email, maxLength: 20 }
+    size:
+      required: false
+      schema: { type: integer, enum: [1, 2, 5], format: int32 }
+    ratio:
+      required: false
+      schema: { type: number, enum: [0.5, 1, 2.5], minimum: 0 }
+    grade:
+      required: false
+      schema: { type: string, enum: [a, bb], minLength: 1 }
+    meta:
+      required: false
+      schema: { type: any, description: Data that the server stores as it is }
+    extra:
+      required: false
+      schema:
+        type: object
+        required: [data, none]
+        properties:
+          data: { type: any }
+          more: { type: any, example: [1] }
+          none: { type: object, additionalProperties: false }
+          count: { type: integer, minimum: 0 }
+    tags:
+      required: false
+      schema: { type: array, items: { type: string, minLength: 1 }, uniqueItems: true, maxItems: 3 }
+    codes:
+      required: false
+      schema: { type: array, items: { type: integer, enum: [1, 2, 5] }, uniqueItems: true, minItems: 2 }
+    weights:
+      required: false
+      schema: { type: array, items: { type: number, nullable: true }, uniqueItems: true }
+    switches:
+      required: false
+      schema: { type: array, items: { type: boolean }, uniqueItems: true }
+    labels:
+      required: false
+      schema: { type: object, additionalProperties: { type: string, minLength: 1, maxLength: 5 } }
+    counters:
+      required: false
+      schema:
+        type: object
+        required: [total]
+        properties:
+          total: { type: integer, minimum: 0 }
+        additionalProperties: { type: integer, minimum: 0, nullable: true }
+rules:
+  - id: note-for-safe
+    when: { mode: safe }
+    require: [note]
+output:
+  accepted:
+    status: 200
+    schema:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: integer, readOnly: true }
+        name: { type: string, nullable: true }
+        tags: { type: array, items: { type: string, nullable: true } }
+        score: { type: number, nullable: true, deprecated: true }
+        level: { type: integer, enum: [1, 2, 3] }
+        detail: { type: any }
+        attributes: { type: object, additionalProperties: { type: string } }
+        extras: { type: object, properties: { kind: { type: string } }, additionalProperties: { type: integer, minimum: 1 } }
+        labels: { type: array, items: { type: string }, uniqueItems: true }
+        slug: { type: string, minLength: 2, pattern: "^[a-z]+$" }
+  rejected:
+    status: 422
+    schema: { type: object, additionalProperties: false, properties: { errors: { type: array, items: { type: string } } } }

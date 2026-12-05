@@ -12,30 +12,69 @@ export interface Endpoint {
 
 type JsonObject = { [key: string]: Json };
 
+/** `out` with the distinct values of `samples` under `examples`, the keyword of JSON Schema 2020-12. */
+function withExamples(out: JsonObject, samples: Array<Json | undefined>): JsonObject {
+  const texts = samples.map((sample) => JSON.stringify(sample));
+  const distinct = samples.filter((sample, index) => sample !== undefined && texts.indexOf(texts[index] as string) === index) as Json[];
+  if (distinct.length > 0) out.examples = distinct;
+  return out;
+}
+
 export function jsonSchema(schema: Schema): JsonObject {
+  const out = typedSchema(schema);
+  if (schema.formatHint !== undefined) {
+    delete out.formatHint;
+    out.format = schema.formatHint;
+  }
+  if (!schema.nullable) return out;
+  delete out.nullable;
+  // OpenAPI 3.1 writes a nullable value as a second type, and a closed list of values names null itself.
+  out.type = [schema.type, "null"];
+  if (Array.isArray(out.enum)) out.enum = [...out.enum, null];
+  return out;
+}
+
+const DOCUMENT_KEYS = ["title", "description", "default", "deprecated", "readOnly", "writeOnly"] as const;
+
+function typedSchema(schema: Schema): JsonObject {
   switch (schema.type) {
+    case "any": {
+      // A schema without a type accepts a value of any type.
+      const out: JsonObject = {};
+      for (const key of DOCUMENT_KEYS) {
+        if (schema[key] !== undefined) out[key] = schema[key] as Json;
+      }
+      return withExamples(out, [schema.example]);
+    }
     case "string": {
-      const { examples, ...rest } = schema;
-      const out: JsonObject = examples ? { ...rest, examples: [examples.valid] } : { ...rest };
+      const { examples, example, ...rest } = schema;
+      const out = withExamples({ ...rest }, [example, examples?.valid]);
       // The JavaScript form matches what the validators decide: a `.` of the spec takes every character but a line feed.
       if (schema.pattern !== undefined) out.pattern = translatePattern(schema.pattern, "js");
       return out;
     }
     case "integer":
     case "number":
-    case "boolean":
-      return { ...schema };
+    case "boolean": {
+      const { example, ...rest } = schema;
+      return withExamples({ ...rest }, [example]);
+    }
     case "array": {
-      const { items, ...rest } = schema;
-      return { ...rest, items: jsonSchema(items) };
+      const { items, example, ...rest } = schema;
+      return withExamples({ ...rest, items: jsonSchema(items) }, [example]);
     }
     case "object": {
       const out: JsonObject = { type: "object" };
-      if (schema.title !== undefined) out.title = schema.title;
+      for (const key of DOCUMENT_KEYS) {
+        if (schema[key] !== undefined) out[key] = schema[key] as Json;
+      }
+      withExamples(out, [schema.example]);
       if (schema.properties.length > 0) {
         out.properties = Object.fromEntries(schema.properties.map((property) => [property.name, jsonSchema(property.schema)]));
       }
       if (schema.required.length > 0) out.required = schema.required;
+      if (schema.additionalProperties === false) out.additionalProperties = false;
+      else if (schema.additionalProperties !== undefined) out.additionalProperties = jsonSchema(schema.additionalProperties);
       return out;
     }
   }
@@ -118,11 +157,10 @@ function operation({ spec, rows }: Endpoint): JsonObject {
     const schema = jsonSchema(item.schema);
     // A handler reads an array or object parameter as JSON text, which OpenAPI writes as a media type.
     const asJson = spec.platform !== undefined && (item.schema.type === "array" || item.schema.type === "object");
-    parameters.push(
-      asJson
-        ? { name: item.name, in: item.location, required: item.required, content: { "application/json": { schema, examples } } }
-        : { name: item.name, in: item.location, required: item.required, schema, examples },
-    );
+    const parameter: JsonObject = { name: item.name, in: item.location, required: item.required };
+    if (item.description !== undefined) parameter.description = item.description;
+    if (item.deprecated !== undefined) parameter.deprecated = item.deprecated;
+    parameters.push(asJson ? { ...parameter, content: { "application/json": { schema, examples } } } : { ...parameter, schema, examples });
   }
   if (parameters.length > 0) out.parameters = parameters;
   if (spec.locations.includes("body")) {
@@ -133,7 +171,12 @@ function operation({ spec, rows }: Endpoint): JsonObject {
         "application/json": {
           schema: jsonSchema({
             type: "object",
-            properties: items.map((item) => ({ name: item.name, schema: item.schema })),
+            properties: items.map((item) => {
+              const schema = { ...item.schema };
+              if (item.description !== undefined) schema.description = item.description;
+              if (item.deprecated !== undefined) schema.deprecated = item.deprecated;
+              return { name: item.name, schema };
+            }),
             required: items.filter((item) => item.required).map((item) => item.name),
           }),
           examples: Object.fromEntries(rows.map((row) => [`P${row.no}`, { summary: row.row, value: row.input.body ?? {} }])),
@@ -170,6 +213,7 @@ function constraints(schema: Schema): string {
       if (schema.maximum !== undefined) parts.push(`at most ${schema.maximum}`);
       if (schema.exclusiveMaximum !== undefined) parts.push(`less than ${schema.exclusiveMaximum}`);
       if (schema.multipleOf !== undefined) parts.push(`a multiple of ${schema.multipleOf}`);
+      if (schema.enum !== undefined) parts.push(`one of ${schema.enum.map((member) => code(JSON.stringify(member))).join(", ")}`);
       break;
     case "string":
       if (schema.minLength !== undefined) parts.push(`length at least ${schema.minLength}`);
@@ -181,19 +225,39 @@ function constraints(schema: Schema): string {
     case "array":
       if (schema.minItems !== undefined) parts.push(`at least ${schema.minItems} items`);
       if (schema.maxItems !== undefined) parts.push(`at most ${schema.maxItems} items`);
+      if (schema.uniqueItems) parts.push("distinct items");
+      break;
+    case "object":
+      if (schema.additionalProperties === false) parts.push("no other properties");
+      else if (schema.additionalProperties !== undefined) parts.push(`other properties of type ${schema.additionalProperties.type}`);
       break;
     default:
       break;
   }
+  if (schema.formatHint !== undefined) parts.push(`format ${code(schema.formatHint)} (not validated)`);
+  if (schema.nullable) parts.push("nullable");
+  if (schema.default !== undefined) parts.push(`default ${code(JSON.stringify(schema.default))}`);
+  if (schema.example !== undefined) parts.push(`example ${code(JSON.stringify(schema.example))}`);
+  if (schema.readOnly) parts.push("read-only");
+  if (schema.writeOnly) parts.push("write-only");
   return parts.join(", ");
 }
 
+/** A cell of prose: one line, with the pipes escaped. */
+function prose(text: string): string {
+  return text.replaceAll("\r", " ").replaceAll("\n", " ").replaceAll("|", "\\|");
+}
+
+/** The rows of the item table. The last cell of a row is the description, which is empty for a node without one. */
 function itemRows(spec: Spec): string[][] {
   const rows: string[][] = [];
   for (const item of spec.items) {
     const walk = (node: ItemNode): void => {
       const required = node.required === null ? "" : node.required ? "required" : "optional";
-      rows.push([code(node.name), item.location, required, node.schema.type, constraints(node.schema), node.schema.title === undefined ? "" : code(node.schema.title)]);
+      const own = node.path.length === 0 ? item : undefined;
+      const values = [constraints(node.schema), node.schema.deprecated || own?.deprecated ? "deprecated" : ""].filter((part) => part !== "").join(", ");
+      const title = node.schema.title === undefined ? "" : code(node.schema.title);
+      rows.push([code(node.name), item.location, required, node.schema.type, values, title, prose(own?.description ?? node.schema.description ?? "")]);
       node.children.forEach(walk);
     };
     walk(itemNode(item));
@@ -220,7 +284,11 @@ export function markdownDocument(endpoints: Endpoint[]): string {
   for (const { spec, rows } of endpoints) {
     lines.push(`## ${spec.endpoint}`, "", code(`${spec.method} ${spec.path}`), "");
     lines.push("### Items", "");
-    lines.push(...table(["Item", "Location", "Required", "Type", "Values", "Title"], itemRows(spec)), "");
+    const items = itemRows(spec);
+    // The Description column is present for a spec that describes an item, a property or an element.
+    const described = items.some((row) => row.at(-1) !== "");
+    const headers = ["Item", "Location", "Required", "Type", "Values", "Title", "Description"];
+    lines.push(...table(described ? headers : headers.slice(0, -1), described ? items : items.map((row) => row.slice(0, -1))), "");
     lines.push("### Rules", "");
     lines.push(...table(["id", "When", "Required items", "Forbidden items", "Status code on violation"], ruleRows(spec)), "");
     lines.push("### Output", "");
