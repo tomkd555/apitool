@@ -107,6 +107,8 @@ interface Features {
   mixed: boolean;
   /** Every header is required. */
   required: boolean;
+  /** Every header is optional and a response has none, so a plan holds header names only where its response has headers. */
+  sparse: boolean;
   /** A response has the status `default`, so its reply gives the status. */
   given: boolean;
   /** A response names a content type of its own; the code that sends a response body takes the type then. */
@@ -123,6 +125,7 @@ function featuresOf(spec: Spec): Features {
     nonText: headers.some((header) => header.schema.type !== "string"),
     mixed: required > 0 && required < headers.length,
     required: required === headers.length,
+    sparse: headers.length > 0 && required === 0 && all.some(({ def }) => def.headers === undefined),
     given: all.some(({ status }) => status === "default"),
     typed: all.some(({ def }) => def.contentType !== undefined && def.contentType !== JSON_TYPE),
   };
@@ -150,7 +153,7 @@ function plan(def: ResponseDef, status: number | "default", features: Features):
   const fields: string[] = [];
   if (status !== "default") fields.push(`status: ${status}`);
   if (def.schema) fields.push(`type: ${quote(def.contentType ?? JSON_TYPE)}`);
-  if (features.headers) fields.push(`headers: [${(def.headers ?? []).map((header) => (features.mixed ? `[${quote(header.name)}, ${header.required}]` : quote(header.name))).join(", ")}]`);
+  if (features.headers && (def.headers !== undefined || !features.sparse)) fields.push(`headers: [${(def.headers ?? []).map((header) => (features.mixed ? `[${quote(header.name)}, ${header.required}]` : quote(header.name))).join(", ")}]`);
   return `{ ${fields.join(", ")} }`;
 }
 
@@ -179,7 +182,7 @@ function replyTypes(w: CodeWriter, spec: Spec, features: Features): void {
   w.line("interface Plan {");
   w.line(`  status${features.given ? "?" : ""}: number;`);
   w.line(`  type${features.bodiless ? "?" : ""}: string;`);
-  if (features.headers) w.line(`  headers: ReadonlyArray<${features.mixed ? "readonly [name: string, required: boolean]" : "string"}>;`);
+  if (features.headers) w.line(`  headers${features.sparse ? "?" : ""}: ReadonlyArray<${features.mixed ? "readonly [name: string, required: boolean]" : "string"}>;`);
   w.line("}");
   w.line();
   w.line("interface Answer {");
@@ -222,25 +225,19 @@ function sendFunction(w: CodeWriter, lambda: boolean, features: Features): void 
     w.line('  const headers: { [name: string]: string } = { "content-type": plan.type };');
   }
   if (features.headers) {
-    w.line("  const values = answer.headers ?? {};");
     const text = features.nonText ? 'typeof value === "string" ? value : JSON.stringify(value)' : "String(value)";
-    w.line(`  for (const ${features.mixed ? "[name, required]" : "name"} of plan.headers) {`);
-    w.line("    const value = values[name];");
-    if (features.mixed || !features.required) {
-      w.line("    if (value != null) {");
-      w.line(`      headers[name] = ${text};`);
-      if (features.mixed) {
-        w.line("    } else if (required) {");
-        w.line("      throw new Error(`The reply lacks the header ${name}.`);");
-      }
-      w.line("    }");
+    const lines = ["const values = answer.headers ?? {};", `for (const ${features.mixed ? "[name, required]" : "name"} of plan.headers) {`, "  const value = values[name];"];
+    if (features.mixed) {
+      lines.push("  if (value != null) {", `    headers[name] = ${text};`, "  } else if (required) {", "    throw new Error(`The reply lacks the header ${name}.`);", "  }");
+    } else if (features.required) {
+      lines.push("  if (value == null) {", "    throw new Error(`The reply lacks the header ${name}.`);", "  }", `  headers[name] = ${text};`);
     } else {
-      w.line("    if (value == null) {");
-      w.line("      throw new Error(`The reply lacks the header ${name}.`);");
-      w.line("    }");
-      w.line(`    headers[name] = ${text};`);
+      lines.push("  if (value != null) {", `    headers[name] = ${text};`, "  }");
     }
-    w.line("  }");
+    lines.push("}");
+    if (features.sparse) w.line("  if (plan.headers !== undefined) {");
+    for (const line of lines) w.line(`${features.sparse ? "    " : "  "}${line}`);
+    if (features.sparse) w.line("  }");
   }
   const status = features.given ? "status" : "plan.status";
   if (lambda) {
