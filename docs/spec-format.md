@@ -630,6 +630,16 @@ The test patterns hold these rows for an item or a property with one of the form
 | `value:<name>:no-member` | The first of `"x"`, `0`, `true`, `[]` and `{}` that the members all reject | Rejected |
 | `value:<name>:two-members` | For `oneOf`, the first test value of a member that 2 members accept | Rejected |
 
+In the generated code, a callback receives the value of the member that accepted it:
+
+| Language | Data type of the value | How a callback tells the members apart |
+| --- | --- | --- |
+| TypeScript | The union of the data types of the members | The property of the `discriminator`, or a check such as `typeof` |
+| Python | The union of the data types of the members | `isinstance` or `match` |
+| Java | A sealed interface | `switch` with a pattern for each record |
+
+In Java, the interface has the name of the definition where the schema is a definition. Elsewhere it has the name that a nested record has, from the item and the property. A member that is a `$ref` to a definition of the type `object` is the record of that definition. Each other member is a record `Member<n>` inside the interface, where `<n>` is the place of the member in the list, from 1. A member of another type than `object` has the one component `value` there.
+
 ### `discriminator`
 
 Beside `oneOf`, `discriminator` selects the member that judges a value by the text of one property.
