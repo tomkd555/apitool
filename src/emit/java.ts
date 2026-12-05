@@ -2,7 +2,7 @@ import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { findViolation } from "../core/judge.js";
 import { outputRows, whenValue } from "../core/matrix.js";
 import { compilePattern, translatePattern } from "../core/regex.js";
-import { camelName, className, type Definition, definitionSchema, type Json, type ObjectSchema, ROOT, rootItem, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
+import { bodyForm, camelName, className, type Definition, definitionSchema, type Json, type ObjectSchema, ROOT, rootItem, type ResponseDef, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 import { handlerFiles, handlerTestFiles } from "./java-handler.js";
@@ -1319,8 +1319,10 @@ function declareTypes(spec: Spec, owner: string) {
   const inputUses = { ...types.uses };
 
   const outputs = new Map<string, { name: string; schema: Schema }>();
-  const output = (target: string, name: string, doc: string, schema: Schema | undefined): void => {
-    if (schema === undefined) return;
+  const output = (target: string, name: string, doc: string, def: ResponseDef): void => {
+    const schema = def.schema;
+    // The callback of a binary response returns `byte[]`, which needs no record.
+    if (schema === undefined || bodyForm(def) === "binary") return;
     outputs.set(target, { name, schema });
     if (schema.type === "object") {
       types.record([name], schema.properties, schema.required, "write", { name, doc, ...objectOptions(schema) });
@@ -1328,20 +1330,20 @@ function declareTypes(spec: Spec, owner: string) {
       types.record([name], [{ name: "value", schema }], ["value"], "write", { name, doc, wrapped: true });
     }
   };
-  output("accepted", "Accepted", `The response body of status ${spec.output.accepted.status} for an accepted input.`, spec.output.accepted.schema);
-  output("rejected", "Rejected", `The response body of status ${spec.output.rejected.status} for a rejected input.`, spec.output.rejected.schema);
+  output("accepted", "Accepted", `The response body of status ${spec.output.accepted.status} for an accepted input.`, spec.output.accepted);
+  output("rejected", "Rejected", `The response body of status ${spec.output.rejected.status} for a rejected input.`, spec.output.rejected);
   const responses: Array<{ target: string; record: string }> = [];
   for (const rule of spec.rules) {
     if (!rule.response) continue;
     const stem = upperCamel(rule.id);
     const name = types.reserve(`${/^[A-Za-z]/.test(stem) ? stem : `Rule${stem}`}Response`);
     responses.push({ target: `rule:${rule.id}`, record: name });
-    output(`rule:${rule.id}`, name, `The response body of status ${rule.response.status} for a violation of a rule.`, rule.response.schema);
+    output(`rule:${rule.id}`, name, `The response body of status ${rule.response.status} for a violation of a rule.`, rule.response);
   }
   for (const other of spec.output.others) {
     const name = types.reserve(`${camelName(other.name)}Response`);
     responses.push({ target: other.name, record: name });
-    output(other.name, name, `The response body of the response ${other.name}, status ${other.status}.`, other.schema);
+    output(other.name, name, `The response body of the response ${other.name}, status ${other.status}.`, other);
   }
   const outputRecords = types.records.splice(0);
   types.finish();
