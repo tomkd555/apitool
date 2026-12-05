@@ -1,8 +1,9 @@
 import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { findViolation } from "../core/judge.js";
+import { toText } from "../core/json.js";
 import { outputRows, whenValue } from "../core/matrix.js";
 import { compilePattern, translatePattern } from "../core/regex.js";
-import { bodyForm, camelName, className, type Definition, definitionSchema, type Json, type Num, type ObjectSchema, ROOT, rootItem, type ResponseDef, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
+import { bodyForm, camelName, className, type Definition, definitionSchema, INT64_MAX, INT64_MIN, isInt64, type Json, type Num, type ObjectSchema, ROOT, rootItem, type ResponseDef, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 import { handlerFiles, handlerTestFiles } from "./java-handler.js";
@@ -203,7 +204,7 @@ class Types {
   /**
    * The constraint annotations of `schema`, one per line. A record that Jackson writes (`mode` of `write` or `both`)
    * also states the data types that a reader enforces: a string without a lone surrogate,
-   * an integer of at most 9007199254740991 in absolute value and a finite number.
+   * an integer of at most 9007199254740991 in absolute value (a `long` for `format: int64`) and a finite number.
    */
   annotations(schema: Schema, mode: Mode): string[] {
     const read = mode === "read";
@@ -260,11 +261,11 @@ class Types {
       case "integer":
       case "number": {
         const integer = schema.type === "integer";
-        if (!read && integer && schema.minimum === undefined && schema.exclusiveMinimum === undefined) {
+        if (!read && integer && !isInt64(schema) && schema.minimum === undefined && schema.exclusiveMinimum === undefined) {
           this.constraint("Min");
           add(`@Min(-${MAX_SAFE_LONG})`);
         }
-        if (!read && integer && schema.maximum === undefined && schema.exclusiveMaximum === undefined) {
+        if (!read && integer && !isInt64(schema) && schema.maximum === undefined && schema.exclusiveMaximum === undefined) {
           this.constraint("Max");
           add(`@Max(${MAX_SAFE_LONG})`);
         }
@@ -384,7 +385,7 @@ class Types {
       case "string":
         return { type: "String", ...this.method("string") };
       case "integer":
-        return { type: "Long", ...this.method("integer") };
+        return { type: "Long", ...this.method(isInt64(schema) ? "integer64" : "integer") };
       case "number":
         return { type: "Double", ...this.method("number") };
       case "boolean":
@@ -1170,6 +1171,20 @@ const READ_INTEGER = [
   "    }",
 ];
 
+const READ_INTEGER64 = [
+  "    /** Reads a number without a fraction that a long holds. */",
+  "    static Long integer64(JsonNode node) throws Mismatch {",
+  "        if (!node.isNumber()) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        try {",
+  "            return node.decimalValue().longValueExact();",
+  "        } catch (RuntimeException notLong) {",
+  "            throw new Mismatch();",
+  "        }",
+  "    }",
+];
+
 const READ_NUMBER = [
   "    /** Reads a number as a finite double. */",
   "    static Double number(JsonNode node) throws Mismatch {",
@@ -1350,9 +1365,11 @@ function declareTypes(spec: Spec, owner: string) {
   return { types, inputRecords, definitionRecords, inputUses, outputRecords, outputs, responses };
 }
 
-/** Whether the validator of `spec` has the `bool` reader and the `integer` reader. */
-function readersOf(reached: Set<Schema["type"]>): { bool: boolean; integer: boolean } {
-  return { bool: reached.has("boolean"), integer: reached.has("integer") };
+/** Whether the validator of `spec` has the `bool` reader, the `integer` reader and the `integer64` reader. */
+function readersOf(spec: Spec): { bool: boolean; integer: boolean; integer64: boolean } {
+  const schemas = spec.items.flatMap((item) => schemasOf(item.schema));
+  const integers = schemas.filter((schema) => schema.type === "integer");
+  return { bool: schemas.some((schema) => schema.type === "boolean"), integer: integers.some((schema) => !isInt64(schema)), integer64: integers.some(isInt64) };
 }
 
 function validatorFile(spec: Spec): GeneratedFile {
@@ -1364,7 +1381,7 @@ function validatorFile(spec: Spec): GeneratedFile {
   const uses = types.uses;
   const reached = inputTypes(spec);
   const needsString = reached.has("string");
-  const { bool: needsBoolean, integer: needsInteger } = readersOf(reached);
+  const { bool: needsBoolean, integer: needsInteger, integer64: needsInteger64 } = readersOf(spec);
   const needsNumber = reached.has("number");
   const needsArray = reached.has("array");
   const customConstraint = uses.unique || uses.oneOfIntegers || uses.oneOfNumbers || uses.oneOf || uses.matches || uses.date || uses.uuid || uses.multiple || uses.decimalMultiple || uses.wellFormed || uses.finite || hasRules;
@@ -1472,6 +1489,7 @@ function validatorFile(spec: Spec): GeneratedFile {
   if (needsString) section(READ_STRING);
   if (needsBoolean) section(READ_BOOLEAN);
   if (needsInteger) section(READ_INTEGER);
+  if (needsInteger64) section(READ_INTEGER64);
   if (needsNumber) section(READ_NUMBER);
   if (needsArray) section(READ_ARRAY);
   if (hasRules) section(rulesCheck(spec));
@@ -1516,9 +1534,9 @@ function generator(gen: Gen, indent: string): string {
     case "notIn":
       return `notIn(${gen.members.map(quote).join(", ")})`;
     case "const":
-      return `constant(${quote(JSON.stringify(gen.value))})`;
+      return `constant(${quote(toText(gen.value))})`;
     case "oneOf":
-      return `oneOf(${gen.values.map((value: Json) => quote(JSON.stringify(value))).join(", ")})`;
+      return `oneOf(${gen.values.map((value: Json) => quote(toText(value))).join(", ")})`;
     case "date":
       return "dates()";
     case "dateTime":
@@ -1541,7 +1559,28 @@ function generator(gen: Gen, indent: string): string {
   }
 }
 
-const TEST_HELPERS = [
+const BETWEEN = [
+  "    private static long between(Random random, long min, long max) {",
+  "        return min + random.nextLong(max - min + 1);",
+  "    }",
+];
+
+/** The draw of a range of 2^63 values or more, whose size overflows a long. */
+const BETWEEN_WIDE = [
+  "    private static long between(Random random, long min, long max) {",
+  "        long span = max - min + 1;",
+  "        if (span > 0) {",
+  "            return min + random.nextLong(span);",
+  "        }",
+  "        long value;",
+  "        do {",
+  "            value = random.nextLong();",
+  "        } while (value < min || value > max);",
+  "        return value;",
+  "    }",
+];
+
+const TEST_HELPERS = (wide: boolean): string[] => [
   "    @FunctionalInterface",
   "    private interface Gen {",
   "        JsonNode next(Random random);",
@@ -1553,10 +1592,7 @@ const TEST_HELPERS = [
   "        return MAPPER.readTree(text);",
   "    }",
   "",
-  "    private static long between(Random random, long min, long max) {",
-  "        return min + random.nextLong(max - min + 1);",
-  "    }",
-  "",
+  "@@between",
   "    private static Gen integers(long min, long max, long times) {",
   "        return random -> NODES.numberNode(between(random, min, max) * times);",
   "    }",
@@ -1714,7 +1750,7 @@ const TEST_HELPERS = [
   "    private static boolean isBoolean(JsonNode node, boolean value) {",
   "        return node != null && node.isBoolean() && node.booleanValue() == value;",
   "    }",
-];
+].flatMap((line) => (line === "@@between" ? [...(wide ? BETWEEN_WIDE : BETWEEN), ""] : [line]));
 
 const UNIQUE_HELPERS = [
   "",
@@ -1743,7 +1779,7 @@ const UNIQUE_HELPERS = [
  */
 function construct(value: Json, schema: Schema, path: string[], types: Types, owner: string, top = false): string {
   const record = (recordPath: string[]): string => `${owner}.${types.byPath.get(JSON.stringify(recordPath)) as string}`;
-  const mismatch = (): Error => new Error(`value ${JSON.stringify(value)} does not fit the ${schema.type} schema`);
+  const mismatch = (): Error => new Error(`value ${toText(value)} does not fit the ${schema.type} schema`);
   if (value === null && schema.nullable) return "null";
   if (schema.definition !== undefined && !top) {
     const { name, wrapped } = types.defined.get(schema.definition) as Defined;
@@ -1753,12 +1789,12 @@ function construct(value: Json, schema: Schema, path: string[], types: Types, ow
   }
   switch (schema.type) {
     case "any":
-      return `json(${quote(JSON.stringify(value))})`;
+      return `json(${quote(toText(value))})`;
     case "string":
       if (typeof value !== "string") throw mismatch();
       return quote(value);
     case "integer":
-      if (typeof value !== "number") throw mismatch();
+      if (typeof value !== "number" && typeof value !== "bigint") throw mismatch();
       // The exact value of the double: `String` would round a value above 2^53 to its shortest digits.
       return `${BigInt(value)}L`;
     case "number":
@@ -1783,7 +1819,7 @@ function construct(value: Json, schema: Schema, path: string[], types: Types, ow
       const judged = schema.additionalProperties;
       if (schema.patternProperties) {
         const others = Object.keys(own).filter((key) => !schema.properties.some((property) => property.name === key));
-        components.push(`java.util.Map.of(${others.map((key) => `${quote(key)}, json(${quote(JSON.stringify(own[key]))})`).join(", ")})`);
+        components.push(`java.util.Map.of(${others.map((key) => `${quote(key)}, json(${quote(toText(own[key]))})`).join(", ")})`);
       } else if (judged) {
         const others = Object.keys(own).filter((key) => !schema.properties.some((property) => property.name === key));
         const pairs = others.map((key) => `${quote(key)}, ${construct(own[key] as Json, judged, [...path, "additional"], types, owner)}`);
@@ -1822,6 +1858,14 @@ function memberFor(value: Json, schema: UnionSchema): number | undefined {
   return chosen !== undefined && (findViolation(schema, value) !== null || holds(chosen)) ? chosen : undefined;
 }
 
+/** Whether a generator draws from a range of 2^63 values or more. */
+function isWide(gen: Gen): boolean {
+  if (gen.g === "int") return BigInt(gen.max) - BigInt(gen.min) >= INT64_MAX;
+  if (gen.g === "array") return isWide(gen.item) || (gen.head !== undefined && isWide(gen.head));
+  if (gen.g === "object") return gen.fields.some((field) => isWide(field.gen));
+  return false;
+}
+
 function usesUnique(gen: Gen): boolean {
   if (gen.g === "array") return gen.unique === true || usesUnique(gen.item);
   if (gen.g === "object") return gen.fields.some((field) => usesUnique(field.gen));
@@ -1840,6 +1884,7 @@ function fits(value: Json, schema: Schema): boolean {
     case "string":
       return typeof value === "string";
     case "integer":
+      if (isInt64(schema)) return (typeof value === "bigint" || (typeof value === "number" && Number.isInteger(value))) && BigInt(value) <= INT64_MAX && BigInt(value) >= INT64_MIN;
       return typeof value === "number" && Number.isInteger(value) && BigInt(value) <= MAX_LONG && BigInt(value) >= -MAX_LONG;
     case "number":
       return typeof value === "number" && Number.isFinite(value);
@@ -1901,10 +1946,11 @@ function testFile(spec: Spec): GeneratedFile {
   const outputs = outputCases(spec, owner, declared);
   const finite = declared.types.uses.finite;
   const unique = declared.types.uses.unique;
+  const wide = [...plan.items.map(({ gen }) => gen), ...plan.violations.flatMap(({ gen }) => (gen === null ? [] : [gen]))].some(isWide);
   const w = new CodeWriter();
-  const readers = readersOf(inputTypes(spec));
+  const readers = readersOf(spec);
   const outputParts = Array.from({ length: Math.ceil(outputs.length / CASES_PER_METHOD) }, (_, index) => `outputs${index + 1}`);
-  const methodNames = new Names(["patterns", "decidesPattern", "check", "outputs", ...outputParts, "decidesOutput", "returnsTemplateUnchanged", "readsBoolean", "readsSafeIntegers", "refusesUnsafeIntegers", "refusesNonFiniteNumbers", "comparesElements"]);
+  const methodNames = new Names(["patterns", "decidesPattern", "check", "outputs", ...outputParts, "decidesOutput", "returnsTemplateUnchanged", "readsBoolean", "readsSafeIntegers", "refusesUnsafeIntegers", "readsLongIntegers", "refusesBeyondLong", "refusesNonFiniteNumbers", "comparesElements"]);
   const locationOf = (name: string): string => spec.items.find((item) => item.name === name)?.location as string;
   const node = (name: string): string => `input.get(${quote(locationOf(name))}).get(${quote(name)})`;
   // The item `$root` is the body of the input, so it is set and removed without a name.
@@ -1927,7 +1973,7 @@ function testFile(spec: Spec): GeneratedFile {
   for (const name of [
     "static org.junit.jupiter.api.Assertions.assertEquals",
     ...(finite || unique ? ["static org.junit.jupiter.api.Assertions.assertFalse", "static org.junit.jupiter.api.Assertions.assertTrue"] : []),
-    ...(readers.integer ? ["static org.junit.jupiter.api.Assertions.assertThrows"] : []),
+    ...(readers.integer || readers.integer64 ? ["static org.junit.jupiter.api.Assertions.assertThrows"] : []),
     "static org.junit.jupiter.api.Assertions.fail",
   ]) {
     w.line(`import ${name};`);
@@ -2128,6 +2174,22 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("    }");
     w.line();
   }
+  if (readers.integer64) {
+    w.line("    @Test");
+    w.line('    @DisplayName("reads an integer that a long holds")');
+    w.line("    void readsLongIntegers() throws " + owner + ".Mismatch {");
+    w.line(`        assertEquals(9223372036854775807L, ${owner}.integer64(json("9223372036854775807")));`);
+    w.line(`        assertEquals(-9223372036854775808L, ${owner}.integer64(json("-9223372036854775808")));`);
+    w.line("    }");
+    w.line();
+    w.line("    @Test");
+    w.line('    @DisplayName("refuses an integer that no long holds")');
+    w.line("    void refusesBeyondLong() {");
+    w.line(`        assertThrows(${owner}.Mismatch.class, () -> ${owner}.integer64(json("9223372036854775808")));`);
+    w.line(`        assertThrows(${owner}.Mismatch.class, () -> ${owner}.integer64(json("-9223372036854775809")));`);
+    w.line("    }");
+    w.line();
+  }
   if (finite) {
     w.line("    @Test");
     w.line('    @DisplayName("refuses NaN and the infinities as a finite number")');
@@ -2190,7 +2252,7 @@ function testFile(spec: Spec): GeneratedFile {
     for (const entry of rule.when) {
       const value = whenValue(spec, entry);
       const place = { location: locationOf(entry.item), name: entry.item };
-      w.line(`                changed = ${value === undefined ? removeItem("changed", place) : setItem("changed", place, `json(${quote(JSON.stringify(value))})`)};`);
+      w.line(`                changed = ${value === undefined ? removeItem("changed", place) : setItem("changed", place, `json(${quote(toText(value))})`)};`);
     }
     w.line(`                int way = random.nextInt(${options.length});`);
     options.forEach((option, index) => {
@@ -2213,7 +2275,7 @@ function testFile(spec: Spec): GeneratedFile {
   if (removesBody) {
     w.block(["    private static JsonNode withoutBody(JsonNode input) {", "        ObjectNode changed = (ObjectNode) input.deepCopy();", '        changed.remove("body");', "        return changed;", "    }", ""]);
   }
-  w.block(TEST_HELPERS);
+  w.block(TEST_HELPERS(wide));
   if (plan.items.some(({ gen }) => usesUnique(gen))) w.block(UNIQUE_HELPERS);
   w.line("}");
   return w.file(`test/java/${PACKAGE_PATH}/${testClass}.java`);
