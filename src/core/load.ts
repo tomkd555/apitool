@@ -28,6 +28,8 @@ import {
   type OAuthFlow,
   type ObjectSchema,
   JSON_TYPE,
+  TEXT_TYPE,
+  BINARY_TYPE,
   type NamedOutput,
   type OutputDef,
   type ResponseDef,
@@ -955,12 +957,21 @@ class Loader {
     if (headers.length > 0) def.headers = headers;
     const contentType = lookup(map, "contentType");
     if (contentType !== undefined) {
-      if (typeof contentType !== "string" || !(contentType === JSON_TYPE || JSON_SUFFIX_TYPE.test(contentType))) {
-        this.error([...path, "contentType"], `Write ${JSON_TYPE} or a media type that ends in +json for "contentType".`);
+      const plain = contentType === TEXT_TYPE || contentType === BINARY_TYPE;
+      if (typeof contentType !== "string" || !(contentType === JSON_TYPE || JSON_SUFFIX_TYPE.test(contentType) || plain)) {
+        this.error([...path, "contentType"], `Write ${JSON_TYPE}, a media type that ends in +json, ${TEXT_TYPE} or ${BINARY_TYPE} for "contentType".`);
       } else if (rawSchema === undefined) {
         this.error([...path, "contentType"], 'Write "contentType" for a response with a "schema".');
       } else {
         def.contentType = contentType;
+        const body = def.schema;
+        // The callback returns the text or the bytes themselves, so the schema holds nothing that JSON alone can write.
+        const keywords = body?.type === "string" && (body.minLength ?? body.maxLength ?? body.enum ?? body.pattern ?? body.format ?? body.const) !== undefined;
+        if (contentType === TEXT_TYPE && body && (body.type !== "string" || body.nullable)) {
+          this.error([...path, "schema"], `Write a schema of the type string without "nullable" for a response of the content type ${TEXT_TYPE}.`);
+        } else if (contentType === BINARY_TYPE && body && (body.type !== "string" || body.nullable || keywords || (body.formatHint ?? "binary") !== "binary")) {
+          this.error([...path, "schema"], `Write "{ type: string }" or "{ type: string, format: binary }" as the schema of a response of the content type ${BINARY_TYPE}.`);
+        }
       }
     }
     return this.errors.length === before ? def : undefined;

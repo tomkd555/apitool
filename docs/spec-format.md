@@ -919,7 +919,7 @@ A response has these keys:
 | `description` | no | The words for the response in the documents, a string of at least one character. The default is a text that says which response it is, such as `Response for an accepted input`. |
 | `schema` | no | The [schema](#schemas) of the response body. A response without `schema` has no body. |
 | `headers` | no | The headers of the response. Each header name maps to `required`, which is `true` or `false`, and to a `schema` of the type `string`, `integer`, `number` or `boolean`. |
-| `contentType` | no | The content type of the body: `application/json`, which is the default, or a type that ends in `+json`, such as `application/problem+json`. A response with `contentType` has a `schema`. |
+| `contentType` | no | The content type of the body. A response with `contentType` has a `schema`. The default is `application/json`. The other values are a type that ends in `+json`, such as `application/problem+json`, and the two types `text/plain` and `application/octet-stream`. |
 
 ```yaml
 output:
@@ -948,6 +948,8 @@ These rules apply to the responses of one spec:
 - A status range such as `4XX` is an error.
 - A header name holds the characters of an HTTP header name, and the header names of one response differ without regard to case.
 - `content-type` as a header name is an error. The handler writes that header from `contentType`.
+- A response with the `contentType` `text/plain` has a text as its body. Its `schema` has the type `string` and is written without `nullable`.
+- A response with the `contentType` `application/octet-stream` has bytes as its body. Its `schema` is `{ type: string }` or `{ type: string, format: binary }`.
 
 The schemas become the response sections of the OpenAPI and Markdown documents and the output types in the generated code. The generated tests give each output type a valid value and values that violate its constraints. The tool generates this test for each output type that has at least one valid value. Each generated test pattern records the `status` of the response it expects.
 
@@ -1052,7 +1054,7 @@ Every callback also receives the request object and the context of the platform,
 - Every response of the spec has a `schema`, the `response` of a rule included.
 - The spec has no response with `headers`.
 
-The response then has the status of the table, the header `content-type` with the `contentType` of the response, and a body with the return value written as JSON.
+The response then has the status of the table, the header `content-type` with the `contentType` of the response, and a body with the return value. The handler writes that value as JSON, or as the text or the bytes of the two content types below.
 
 **A reply.** In every other spec, the callbacks return a reply. A reply holds these parts of its response:
 
@@ -1063,6 +1065,8 @@ The response then has the status of the table, the header `content-type` with th
 The reply of `accepted` also names its response: `accepted`, `rejected` or a response under a name of your own. `rejected` and the callback of a rule answer with their own response. The handler writes a reply by these rules:
 
 - A response with a `schema` has the body as JSON and the header `content-type` with its `contentType`. A response without a `schema` has no body, and the handler leaves `content-type` out. For such a response, the AWS Lambda handler returns `""` as `body`, and the Azure Functions handler returns a response without a body. In Python, the `azure-functions` library then adds the header `content-type: text/plain; charset=utf-8` to it.
+- For a response of `text/plain`, the callback returns the text. The handler writes it as the body in UTF-8, with the header `content-type: text/plain; charset=utf-8`.
+- For a response of `application/octet-stream`, the callback returns the bytes: a `Uint8Array` in TypeScript, `bytes` in Python and `byte[]` in Java. The AWS Lambda handler returns them as Base64 text in `body` with `isBase64Encoded: true`. The Azure Functions handler returns them as the body.
 - A header value of the type string is written as it is. A value of another type is written as JSON text, such as `5` or `true`.
 - A header may be missing from the reply, or the reply may hold `null` for it. When its `required` is `false`, the handler leaves the header out of the response. When its `required` is `true`, the handler raises an error.
 - For the response with the status `default`, the handler raises an error for a status code outside the integers from 100 to 599.
@@ -1320,7 +1324,7 @@ A project that uses a handler needs the library of its platform, besides the lib
 }
 ```
 
-- `responses` holds one sample body for each response of the spec that has a body: `accepted`, `rejected`, `rule:<id>` for each rule with a `response`, and each response under a name of your own by that name.
+- `responses` holds one sample body for each response of the spec that has a body: `accepted`, `rejected`, `rule:<id>` for each rule with a `response`, and each response under a name of your own by that name. The sample of a response of `application/octet-stream` is the Base64 text of its bytes.
 - `headers`, present for a spec with response headers, holds one sample value for each header of each response, under the same names as `responses`.
 - In each case, `request` holds the text of the path, query and header items by name, and `body` holds the body text or `null` for no body. The cookies of a request are the text of its header `Cookie`. In a spec with a styled query item, a query name that the request repeats has a list of texts. `base64: true` marks a case whose body is sent as Base64 text. `status` is the status that the handler must give, and `response` names the callback that must answer. `input`, present on accepted cases, is the validator input the request must produce.
 - `select`, present where the callbacks return a reply, names the response of `output` that `accepted` returns in the case.

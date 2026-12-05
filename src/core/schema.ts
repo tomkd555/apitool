@@ -311,6 +311,20 @@ export function targetParts(target: string): { kind: "accepted" | "rejected" | "
 /** The content type that a response with a body is written with. */
 export const contentTypeOf = (def: ResponseDef): string => def.contentType ?? JSON_TYPE;
 
+export const TEXT_TYPE = "text/plain";
+export const BINARY_TYPE = "application/octet-stream";
+
+/** How a handler writes the body of a response: its value as JSON, the text itself, or bytes. */
+export function bodyForm(def: ResponseDef): "json" | "text" | "binary" {
+  return def.contentType === TEXT_TYPE ? "text" : def.contentType === BINARY_TYPE ? "binary" : "json";
+}
+
+/** The value of the header `content-type` of a response with a body. A text is written as UTF-8, and the header says so. */
+export const headerTypeOf = (def: ResponseDef): string => (bodyForm(def) === "text" ? `${TEXT_TYPE}; charset=utf-8` : contentTypeOf(def));
+
+/** The sample body of a binary response in the request case file: the Base64 text of the bytes 00 FF 61, which are no UTF-8 text. */
+export const BINARY_SAMPLE = "AP9h";
+
 /** The response of the status `default`, where the spec has one. */
 export const defaultResponse = (spec: Spec): NamedOutput | undefined => spec.output.others.find((other) => other.status === "default");
 

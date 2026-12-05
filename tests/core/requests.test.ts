@@ -3,6 +3,7 @@ import { parseSpec } from "../../src/core/load.js";
 import type { Pattern } from "../../src/core/patterns.js";
 import * as requests from "../../src/core/requests.js";
 import type { Json, Platform } from "../../src/core/schema.js";
+import { fixtureSpec } from "../helpers.js";
 
 const OUTPUT = `
 output:
@@ -809,5 +810,14 @@ output:
     { name: "no body for a text that is no JSON", body: "[", expected: {} },
   ])("returns $name", ({ body, expected }) => {
     expect(requests.decodeRequest(spec, { path: {}, query: {}, header: {}, body })).toEqual(expected);
+  });
+});
+
+describe("requestsJson for responses with text and bytes", () => {
+  it.each([
+    { name: "the Base64 text of the sample bytes for a response of bytes and a text for a text response", fixture: "response.media", expected: { accepted: "AP9h", rejected: "a" } },
+    { name: "a sample of each kind in the order of the responses", fixture: "response.mixed", expected: { accepted: { id: 0 }, rejected: "a", "rule:no-note-for-raw": "a", table: "a", archive: "AP9h" } },
+  ])("returns $name", ({ fixture, expected }) => {
+    expect(JSON.parse(requests.requestsJson(fixtureSpec(fixture), [])).responses).toEqual(expected);
   });
 });

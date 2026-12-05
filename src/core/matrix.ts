@@ -1,7 +1,7 @@
 import { edgeChoices } from "./edges.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, ruleHolds, ruleSatisfied, type State, stateToInput } from "./judge.js";
-import { type Item, type Json, propertySuffix, responsesOf, rootItem, type Rule, type Schema, type Spec } from "./schema.js";
+import { bodyForm, type Item, type Json, propertySuffix, responsesOf, rootItem, type Rule, type Schema, type Spec } from "./schema.js";
 import { baseValue, choices, hasValidBase, levelValue, padded, selected, selects, validValues, withHead } from "./values.js";
 import { enter, fits, holds, LEVEL_LIMIT, NO_WAY, refersToItself, type Way } from "./depth.js";
 
@@ -627,7 +627,8 @@ function placed(schema: Schema, value: Json, path: PathSegment[], leaf: Slot): S
  */
 export function outputRows(spec: Spec): OutputRow[] {
   const out: OutputRow[] = [];
-  const targets = responsesOf(spec).flatMap(({ target, def }): Array<[string, Schema]> => (def.schema ? [[target, def.schema]] : []));
+  // The body of a binary response is bytes, which no JSON value stands for.
+  const targets = responsesOf(spec).flatMap(({ target, def }): Array<[string, Schema]> => (def.schema && bodyForm(def) !== "binary" ? [[target, def.schema]] : []));
   for (const [target, schema] of targets) {
     const rows: Array<Omit<OutputRow, "id">> = [];
     try {

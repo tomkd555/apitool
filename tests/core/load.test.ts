@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as load from "../../src/core/load.js";
-import { type ArraySchema, hasReplies, type ObjectSchema, type Spec } from "../../src/core/schema.js";
+import { type ArraySchema, bodyForm, hasReplies, headerTypeOf, type ObjectSchema, type Spec } from "../../src/core/schema.js";
 import { fixtureText } from "../helpers.js";
 
 const OUTPUT = `
@@ -674,7 +674,7 @@ describe("parseSpec with the keys of a response", () => {
     { name: "a header of the type array", lines: "  made: { status: 201, headers: { X-Tags: { required: true, schema: { type: array, items: { type: string } } } } }", error: formatError("output.made.headers.X-Tags.schema.type") },
     { name: "a header without required", lines: "  made: { status: 201, headers: { X-Count: { schema: { type: integer } } } }", error: formatError("output.made.headers.X-Count.required") },
     { name: "a header without a schema", lines: "  made: { status: 201, headers: { X-Count: { required: true } } }", error: formatError("output.made.headers.X-Count") },
-    { name: "a content type outside JSON", lines: "  failed: { status: 500, contentType: text/plain, schema: { type: string } }", error: formatError("output.failed.contentType") },
+    { name: "a content type outside JSON", lines: "  failed: { status: 500, contentType: text/html, schema: { type: string } }", error: formatError("output.failed.contentType") },
     { name: "a content type for a response without a body", lines: "  failed: { status: 500, contentType: application/json }", error: formatError("output.failed.contentType") },
     { name: "the status default on two responses", lines: "  first: { status: default }\n  second: { status: default }", error: formatError("output.second.status") },
     { name: "a status range", lines: "  first: { status: 4XX }", error: formatError("output.first.status") },
@@ -1503,5 +1503,49 @@ describe("parseSpec of an item that takes null in require and forbid", () => {
     { name: "a union with a nullable member in require", text: coupon("{ anyOf: [{ type: string }, { type: integer, nullable: true }] }", "require"), error: formatError("rules[0].require[0]") },
   ])("raises $name", ({ text, error }) => {
     expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec with a content type of text or bytes", () => {
+  const other = (lines: string): string => `${BASIC}${lines}\n`;
+  const failed = (type: string, schema: string): string => other(`  failed: { status: 500, contentType: ${type}, schema: ${schema} }`);
+
+  it.each([
+    { name: "text/plain with a string schema", text: failed("text/plain", "{ type: string }"), expected: { contentType: "text/plain", schema: { type: "string" } } },
+    { name: "text/plain with a keyword on the string", text: failed("text/plain", "{ type: string, minLength: 1 }"), expected: { contentType: "text/plain", schema: { type: "string", minLength: 1 } } },
+    { name: "application/octet-stream with a string schema", text: failed("application/octet-stream", "{ type: string }"), expected: { contentType: "application/octet-stream", schema: { type: "string" } } },
+    {
+      name: "application/octet-stream with the format binary",
+      text: failed("application/octet-stream", "{ type: string, format: binary }"),
+      expected: { contentType: "application/octet-stream", schema: { type: "string", formatHint: "binary" } },
+    },
+  ])("returns $name", ({ text, expected }) => {
+    expect(load.parseSpec(text).output.others).toStrictEqual([{ name: "failed", status: 500, ...expected }]);
+  });
+
+  it.each([
+    { name: "text/plain with an integer schema", text: failed("text/plain", "{ type: integer }"), error: formatError("output.failed.schema") },
+    { name: "text/plain with a nullable string", text: failed("text/plain", "{ type: string, nullable: true }"), error: formatError("output.failed.schema") },
+    { name: "application/octet-stream with an object schema", text: failed("application/octet-stream", "{ type: object }"), error: formatError("output.failed.schema") },
+    { name: "application/octet-stream with a nullable string", text: failed("application/octet-stream", "{ type: string, nullable: true }"), error: formatError("output.failed.schema") },
+    { name: "application/octet-stream with a length", text: failed("application/octet-stream", "{ type: string, maxLength: 0 }"), error: formatError("output.failed.schema") },
+    { name: "application/octet-stream with a validated format", text: failed("application/octet-stream", "{ type: string, format: uuid }"), error: formatError("output.failed.schema") },
+    { name: "application/octet-stream with another format", text: failed("application/octet-stream", "{ type: string, format: byte }"), error: formatError("output.failed.schema") },
+    { name: "text/plain with parameters", text: failed('"text/plain; charset=utf-8"', "{ type: string }"), error: formatError("output.failed.contentType") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("bodyForm and headerTypeOf", () => {
+  const schema = { type: "string" } as const;
+
+  it.each([
+    { name: "json and application/json for a response without a content type", def: { schema }, expected: ["json", "application/json"] },
+    { name: "json and the type as written for a type that ends in +json", def: { schema, contentType: "application/problem+json" }, expected: ["json", "application/problem+json"] },
+    { name: "text and the type with the charset utf-8 for text/plain", def: { schema, contentType: "text/plain" }, expected: ["text", "text/plain; charset=utf-8"] },
+    { name: "binary and the type as written for application/octet-stream", def: { schema, contentType: "application/octet-stream" }, expected: ["binary", "application/octet-stream"] },
+  ])("return $name", ({ def, expected }) => {
+    expect([bodyForm(def), headerTypeOf(def)]).toEqual(expected);
   });
 });

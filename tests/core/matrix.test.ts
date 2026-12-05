@@ -549,3 +549,14 @@ describe("buildMatrix for a rule with present in when", () => {
     expect(row(name)).toEqual(expected);
   });
 });
+
+describe("outputRows of responses with text and bytes", () => {
+  const targets = (name: string) => [...new Set(matrix.outputRows(fixtureSpec(name)).map((row) => row.target))];
+
+  it.each([
+    { name: "rows of the text response and none of the response of bytes", fixture: "response.media", expected: ["rejected"] },
+    { name: "rows of each response with a JSON value or a text", fixture: "response.mixed", expected: ["accepted", "rejected", "rule:no-note-for-raw", "table"] },
+  ])("returns $name", ({ fixture, expected }) => {
+    expect(targets(fixture)).toEqual(expected);
+  });
+});

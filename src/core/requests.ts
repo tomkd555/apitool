@@ -3,7 +3,7 @@ import { fieldText, formPairs, formSteps, formText, INDEX, type Pair, readFields
 import { findViolation, isWellFormed, judgeInput } from "./judge.js";
 import { outputRows, validBase } from "./matrix.js";
 import type { Pattern } from "./patterns.js";
-import { hasReplies, type Item, type Json, type Platform, responsesOf, rootItem, type Schema, type Spec, styleElement } from "./schema.js";
+import { BINARY_SAMPLE, bodyForm, hasReplies, type Item, type Json, type Platform, responsesOf, rootItem, type Schema, type Spec, styleElement } from "./schema.js";
 import { baseValue, undeclaredName } from "./values.js";
 import { enter, holds, NO_WAY, type Way } from "./depth.js";
 
@@ -712,13 +712,17 @@ function writtenSample(schema: Schema, required = false, way: Way = NO_WAY): Jso
   return value;
 }
 
-/** One sample body for each response the spec defines with a body. */
+/** One sample body for each response the spec defines with a body: a JSON value, the text of a text response, or the Base64 text of the bytes of a binary one. */
 function sampleResponses(spec: Spec): { [name: string]: Json } {
   const rows = outputRows(spec);
   const out: { [name: string]: Json } = {};
   for (const { target, def } of responsesOf(spec)) {
     const schema = def.schema;
     if (schema === undefined) continue;
+    if (bodyForm(def) === "binary") {
+      out[target] = BINARY_SAMPLE;
+      continue;
+    }
     const written = hasWrittenForm(schema) ? writtenSample(schema) : undefined;
     const first = rows.find((row) => row.target === target && row.expected === "accept")?.value;
     out[target] = written !== undefined && findViolation(schema, written) === null ? written : (first ?? typeSample(schema));

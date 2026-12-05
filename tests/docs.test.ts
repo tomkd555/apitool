@@ -972,3 +972,16 @@ describe("markdownDocument for a rule with present in when", () => {
     expect(words("theme-with-visits", "visits")).not.toBe(words("limit-for-visits", "limit"));
   });
 });
+
+describe("openapiDocument for responses with text and bytes", () => {
+  const spec = fixtureSpec("response.mixed");
+  const responses = () => parse(docs.openapiDocument([{ spec, rows: buildMatrix(spec) }])).paths["/exports"].post.responses;
+
+  it.each([
+    { name: "the text schema under text/plain", status: "201", expected: { "text/plain": { schema: { type: "string" } } } },
+    { name: "the schema of bytes under application/octet-stream", status: "202", expected: { "application/octet-stream": { schema: { type: "string" } } } },
+    { name: "the JSON schema under application/json", status: "200", expected: { "application/json": { schema: { type: "object", properties: { id: { type: "integer" } }, required: ["id"] } } } },
+  ])("writes $name", ({ status, expected }) => {
+    expect(responses()[status].content).toEqual(expected);
+  });
+});

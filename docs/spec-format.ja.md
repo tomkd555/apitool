@@ -919,7 +919,7 @@ rules:
 | `description` | 任意 | 文書に出力する、レスポンスの説明。1文字以上の文字列です。既定値は、`Response for an accepted input` のように、どのレスポンスかを表す文です。 |
 | `schema` | 任意 | レスポンスボディの[スキーマ](#スキーマ)。`schema` のないレスポンスには、ボディがありません。 |
 | `headers` | 任意 | レスポンスのヘッダー。ヘッダー名ごとに、`true` または `false` の `required` と `schema` を記述します。この `schema` のデータ型は、`string`、`integer`、`number`、`boolean` のいずれかです。 |
-| `contentType` | 任意 | ボディのコンテンツタイプ。既定値の `application/json` か、`application/problem+json` のように `+json` で終わるタイプを記述します。`contentType` を記述するレスポンスには、`schema` が必要です。 |
+| `contentType` | 任意 | ボディのコンテンツタイプ。`contentType` を記述するレスポンスには、`schema` が必要です。既定値は `application/json` です。ほかに、`application/problem+json` のように `+json` で終わるタイプと、`text/plain`、`application/octet-stream` を記述できます。 |
 
 ```yaml
 output:
@@ -948,6 +948,8 @@ output:
 - `4XX` のようなステータスの範囲を記述すると、エラーになります。
 - ヘッダー名には、HTTP のヘッダー名に使用できる文字を使います。1つのレスポンスのヘッダー名は、大文字と小文字の違いを除いても互いに異なる必要があります。
 - ヘッダー名に `content-type` を記述すると、エラーになります。このヘッダーは、ハンドラーが `contentType` から出力します。
+- `contentType` が `text/plain` のレスポンスでは、文字列がボディになります。そのため、`schema` には、`nullable` のないデータ型 `string` のスキーマを記述します。
+- 一方、`contentType` が `application/octet-stream` のレスポンスでは、バイト列がボディになります。この場合の `schema` は、`{ type: string }` か `{ type: string, format: binary }` です。
 
 このスキーマは、OpenAPI と Markdown の仕様書のレスポンスの節と、生成されるコードの Output のデータ型になります。生成されるテストは、Output の各データ型に、有効な値と制約に違反する値を入力します。このテストは、有効な値が1つ以上あるデータ型について生成されます。また、生成される各テストパターンには、期待するレスポンスの `status` が記録されます。
 
@@ -1058,7 +1060,7 @@ AWS Lambda のハンドラーは、次のイベントに共通する5つのフ�
 - 条件の `response` を含め、仕様のすべてのレスポンスに `schema` があります。
 - `headers` のあるレスポンスは、仕様に1つもありません。
 
-この場合のレスポンスには、表のステータスと `content-type` ヘッダーが付き、ヘッダーの値はそのレスポンスの `contentType` です。また、ボディは戻り値を JSON で表した文字列になります。
+この場合のレスポンスには、表のステータスと `content-type` ヘッダーが付き、ヘッダーの値はそのレスポンスの `contentType` です。また、ボディは戻り値を JSON で表した文字列になります。ただし、後述の2つのコンテンツタイプでは、戻り値の文字列またはバイト列がボディになります。
 
 **リプライ。** それ以外の仕様では、コールバックはリプライを返します。リプライは、レスポンスの次の内容をまとめた値です。
 
@@ -1069,6 +1071,8 @@ AWS Lambda のハンドラーは、次のイベントに共通する5つのフ�
 `accepted` のリプライでは、レスポンスの名前も指定し、指定できる名前は、`accepted`、`rejected`、任意の名前のレスポンスです。一方、`rejected` と条件のコールバックは、自分のレスポンスで応答します。ハンドラーは、これらのリプライを次の規則で出力します。
 
 - `schema` のあるレスポンスでは、ボディを JSON で出力し、`content-type` ヘッダーにそのレスポンスの `contentType` を設定します。`schema` のないレスポンスにはボディがなく、ハンドラーは `content-type` を出力しません。この場合、AWS Lambda のハンドラーは、`body` に空文字列の `""` を返します。一方、Azure Functions のハンドラーは、ボディのないレスポンスを返します。なお、Python では、`azure-functions` ライブラリーがこのレスポンスにヘッダーを追加します。追加されるヘッダーは、`content-type: text/plain; charset=utf-8` です。
+- `text/plain` のレスポンスでは、コールバックが文字列を返します。ハンドラーは、この文字列を UTF-8 のボディとして出力し、ヘッダーに `content-type: text/plain; charset=utf-8` を設定します。
+- `application/octet-stream` のレスポンスでは、コールバックがバイト列を返します。戻り値は、TypeScript では `Uint8Array`、Python では `bytes`、Java では `byte[]` です。AWS Lambda のハンドラーは、このバイト列を Base64 の文字列にして `body` に設定し、`isBase64Encoded: true` を付けて返します。一方、Azure Functions のハンドラーは、バイト列をそのままボディとして返します。
 - データ型が文字列のヘッダーの値は、そのまま出力されます。それ以外のデータ型の値は、`5` や `true` のように JSON の文字列で出力されます。
 - リプライにヘッダーがない場合と、ヘッダーの値が `null` の場合、`required` が `false` のヘッダーはレスポンスに出力されません。`required` が `true` のヘッダーでは、ハンドラーがエラーを発生させます。
 - `status` が `default` のレスポンスでは、ステータスコードが 100 以上 599 以下の整数以外の場合に、ハンドラーがエラーを発生させます。
@@ -1354,7 +1358,7 @@ protected Reply accepted(JobsStartValidator.Input input, JsonNode event, Context
 }
 ```
 
-- `responses` には、ボディのあるレスポンスごとに1つ、ボディの見本が記録されます。キーは `accepted`、`rejected`、`response` のある条件ごとの `rule:<id>`、任意の名前のレスポンスの名前です。
+- `responses` には、ボディのあるレスポンスごとに1つ、ボディの見本が記録されます。キーは `accepted`、`rejected`、`response` のある条件ごとの `rule:<id>`、任意の名前のレスポンスの名前です。なお、`application/octet-stream` のレスポンスの見本は、バイト列を Base64 で表した文字列です。
 - `headers` は、レスポンスのヘッダーがある仕様に記録され、レスポンスの各ヘッダーの値の見本を、`responses` と同じキーで保持します。
 - 各ケースの `request` には、パス、クエリ、ヘッダーの項目の文字列が名前ごとに記録されます。リクエストの Cookie は、`Cookie` ヘッダーの文字列として記録されます。スタイルのあるクエリ項目を持つ仕様では、リクエストに複数回現れるクエリの名前に、文字列の配列が記録されます。`body` は、ボディの文字列か、ボディがないことを表す `null` です。
 - `base64: true` は、ボディを Base64 の文字列で送信するケースを表します。

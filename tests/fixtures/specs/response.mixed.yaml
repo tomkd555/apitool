@@ -1,0 +1,43 @@
+endpoint: response.mixed
+method: POST
+path: /exports
+input:
+  body:
+    kind:
+      required: true
+      schema: { type: string, enum: [csv, raw] }
+    note:
+      required: false
+      schema: { type: string, minLength: 1 }
+rules:
+  - id: no-note-for-raw
+    when: { kind: raw }
+    forbid: [note]
+    response:
+      status: 409
+      contentType: text/plain
+      schema: { type: string }
+output:
+  accepted:
+    status: 200
+    schema:
+      type: object
+      required: [id]
+      properties:
+        id: { type: integer }
+  rejected:
+    status: 400
+    contentType: text/plain
+    schema: { type: string, minLength: 1 }
+  table:
+    status: 201
+    contentType: text/plain
+    schema: { type: string }
+    headers:
+      x-rows: { required: true, schema: { type: integer } }
+  archive:
+    status: 202
+    contentType: application/octet-stream
+    schema: { type: string }
+    headers:
+      content-disposition: { required: false, schema: { type: string } }
