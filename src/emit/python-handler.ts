@@ -261,6 +261,33 @@ const plainItems = (spec: Spec, location: Location): Item[] => spec.items.filter
 /** Whether the handler of `spec` reads a table of the items of `location`: the location has an item without a style, or has no item. */
 const hasTable = (spec: Spec, location: Location): boolean => spec.locations.includes(location) && (plainItems(spec, location).length > 0 || !spec.items.some((item) => item.location === location));
 
+/** Whether an item that the handler reads without a style has a union for its schema. */
+const hasUnionItem = (spec: Spec): boolean => spec.items.some((item) => item.location !== "body" && item.style === undefined && (item.schema.type === "anyOf" || item.schema.type === "oneOf"));
+
+/** How the handler reads the text of an item without a style: `text` as received, `json` as JSON, `either` as JSON where the text parses and as received otherwise. */
+const modeOf = (item: Item): "text" | "json" | "either" => (item.schema.type === "string" ? "text" : item.schema.type === "anyOf" || item.schema.type === "oneOf" ? "either" : "json");
+
+/** The lines of `READ`; for a spec with a union item, `_item` takes the mode of the item in place of whether it is a string, with the branches that the modes of the items need. */
+function readLines(spec: Spec): string[] {
+  if (!hasUnionItem(spec)) return READ;
+  const modes = new Set(spec.items.filter((item) => item.location !== "body" && item.style === undefined).map(modeOf));
+  return [
+    ...READ.slice(0, READ.indexOf("def _item(text: str, is_string: bool) -> Any:")),
+    "def _item(text: str, mode: str) -> Any:",
+    '    """Return the value that the text of an item holds, as the ``mode`` of the item reads it.',
+    "",
+    "    A text is read as received for ``text``, as JSON for ``json`` and as JSON for ``either`` where it parses. Text that is",
+    "    not JSON gives ``_NOT_JSON`` for ``json``, which the validator rejects for the type of the item.",
+    '    """',
+    ...(modes.has("text") ? ['    if mode == "text":', "        return text"] : []),
+    "    value = _read(text)",
+    modes.has("json") ? '    return text if mode == "either" and value is _NOT_JSON else value' : "    return text if value is _NOT_JSON else value",
+  ];
+}
+
+/** `lines` of a module of `spec` with the mode of an item where the tables hold it, instead of whether it is a string. */
+const moded = (spec: Spec, lines: string[]): string[] => (hasUnionItem(spec) ? lines.map((line) => line.replaceAll("is_string", "mode").replace("tuple[str, bool]", "tuple[str, str]")) : lines);
+
 /** The query items with a style, in file order. */
 const styledItems = (spec: Spec): Item[] => spec.items.filter((item) => item.location === "query" && item.style !== undefined);
 
@@ -399,11 +426,12 @@ function answerLines(spec: Spec): string[] {
 }
 
 function constantLines(spec: Spec): string[] {
-  const lines = ["_Callback = Callable[..., Any]", "", "# The declared items of each location: the name the spec writes and whether the schema type is string."];
+  const lines = ["_Callback = Callable[..., Any]", "", `# The declared items of each location: the name the spec writes and ${hasUnionItem(spec) ? "how its text is read: text, json or either" : "whether the schema type is string"}.`];
   for (const location of ["path", "query", "header"] as const) {
     if (!hasTable(spec, location)) continue;
     const items = plainItems(spec, location);
-    lines.push(`${ITEMS_NAME[location]}: list[tuple[str, bool]] = [${items.map((item) => `(${quote(item.name)}, ${bool(item.schema.type === "string")})`).join(", ")}]`);
+    const isText = (item: Item): string => (hasUnionItem(spec) ? quote(modeOf(item)) : bool(item.schema.type === "string"));
+    lines.push(`${ITEMS_NAME[location]}: list[tuple[str, bool]] = [${items.map((item) => `(${quote(item.name)}, ${isText(item)})`).join(", ")}]`);
   }
   if (hasReplies(spec)) return lines;
   const typed = featuresOf(spec).typed;
@@ -518,7 +546,7 @@ function lambdaModule(spec: Spec): string[] {
     "",
     `from ${snakeName(spec.endpoint)}_validator import Input`,
   ];
-  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), READ];
+  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), readLines(spec)];
   if (hasTable(spec, "path") || hasTable(spec, "query")) blocks.push(PICK);
   if (spec.locations.includes("header")) {
     blocks.push([
@@ -618,7 +646,7 @@ function lambdaModule(spec: Spec): string[] {
     "",
     "    return handle",
   ]);
-  return [header(spec), `"""The ${TITLE["aws-lambda"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...join(blocks)];
+  return [header(spec), `"""The ${TITLE["aws-lambda"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...moded(spec, join(blocks))];
 }
 
 /** The route of the endpoint: its path without the leading slash. */
@@ -643,7 +671,7 @@ function azureModule(spec: Spec): string[] {
     "",
     `from ${snakeName(spec.endpoint)}_validator import Input`,
   ];
-  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), READ];
+  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), readLines(spec)];
   if (hasTable(spec, "path") || hasTable(spec, "query")) blocks.push(PICK);
   if (hasBody) {
     blocks.push([
@@ -732,7 +760,7 @@ function azureModule(spec: Spec): string[] {
     "",
     "    return bp",
   ]);
-  return [header(spec), `"""The ${TITLE["azure-functions"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...join(blocks)];
+  return [header(spec), `"""The ${TITLE["azure-functions"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...moded(spec, join(blocks))];
 }
 
 /** The model class of each response whose schema is an object and accepts its sample in the request case file text `requests`, as the validator module names it. */

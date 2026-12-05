@@ -416,3 +416,82 @@ describe("baseValue of a definition that holds itself under a required nullable 
     expect(values.baseValue(schema)).toEqual(expected);
   });
 });
+
+describe("choices of anyOf, oneOf and discriminator", () => {
+  const card: Schema = { type: "object", definition: "Card", required: ["kind", "number"], properties: [{ name: "kind", schema: { type: "string" } }, { name: "number", schema: { type: "string" } }] };
+  const bank: Schema = { type: "object", definition: "Bank", required: ["kind"], properties: [{ name: "kind", schema: { type: "string" } }] };
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "the value of each member, a value that no member accepts and their further values",
+      schema: { type: "anyOf", members: [{ type: "boolean" }, { type: "integer", minimum: 5 }] },
+      expected: [
+        valid("member-1", true),
+        valid("member-2", 5),
+        invalid("no-member", "x", "anyOf"),
+        valid("member-1:false", false),
+        invalid("member-2:min-1", 4, "anyOf"),
+        valid("member-2:min+1", 6),
+      ],
+    },
+    {
+      name: "a value of 2 members of oneOf under the kind two-members",
+      schema: { type: "oneOf", members: [{ type: "string", maxLength: 2 }, { type: "string", minLength: 2, maxLength: 3 }] },
+      expected: [
+        valid("member-1", "a"),
+        valid("member-2", "aaa"),
+        invalid("no-member", 0, "oneOf"),
+        invalid("two-members", "aa", "oneOf"),
+        invalid("member-2:max+1", "aaaa", "oneOf"),
+      ],
+    },
+    {
+      name: "the base value of the member of each key, and for each member a text outside mapping and a value without the property",
+      schema: { type: "oneOf", members: [card, bank], discriminator: { propertyName: "kind", mapping: [{ key: "card", member: 0 }, { key: "bank", member: 1 }, { key: "__invalid__", member: 1 }] } },
+      expected: [
+        valid("mapped-card", { kind: "card", number: "a" }),
+        valid("mapped-bank", { kind: "bank" }),
+        valid("mapped-__invalid__", { kind: "__invalid__" }),
+        invalid("not-mapped", { kind: "__invalid___", number: "a" }, "discriminator"),
+        invalid("not-mapped:member-2", { kind: "__invalid___" }, "discriminator"),
+        invalid("no-property", { number: "a" }, "discriminator"),
+        invalid("no-property:member-2", {}, "discriminator"),
+      ],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+
+  it("returns a text outside mapping without the underscore that a key of mapping would call for", () => {
+    const schema: Schema = { type: "oneOf", members: [card, bank], discriminator: { propertyName: "kind", mapping: [{ key: "card", member: 0 }, { key: "bank", member: 1 }] } };
+
+    expect(values.choices(schema).filter((choice) => !choice.valid)[0]).toEqual(invalid("not-mapped", { kind: "__invalid__", number: "a" }, "discriminator"));
+  });
+
+  it.each<{ name: string; schema: Schema; expected: unknown }>([
+    { name: "the value of the first member of anyOf", schema: { type: "anyOf", members: [{ type: "boolean" }, { type: "integer" }] }, expected: true },
+    { name: "the base value of the first member of oneOf whose base value no other member accepts", schema: { type: "oneOf", members: [{ type: "string", minLength: 2, maxLength: 3 }, { type: "string", maxLength: 2 }] }, expected: "a" },
+    { name: "a further value of a member of oneOf where 2 members accept each base value", schema: { type: "oneOf", members: [{ type: "string", minLength: 1, maxLength: 3 }, { type: "string", maxLength: 1 }] }, expected: "aa" },
+    { name: "the value of the first key of mapping", schema: { type: "oneOf", members: [card, bank], discriminator: { propertyName: "kind", mapping: [{ key: "bank", member: 1 }, { key: "card", member: 0 }] } }, expected: { kind: "bank" } },
+  ])("baseValue returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toEqual(expected);
+  });
+});
+
+describe("choices of a union that holds itself in the elements of a member", () => {
+  const value: Extract<Schema, { type: "anyOf" }> = { type: "anyOf", definition: "Value", members: [{ type: "string", minLength: 2 }] };
+  value.members.push({ type: "array", maxItems: 2, items: value });
+
+  it("returns the values of the array member with elements of the first member", () => {
+    expect(values.choices(value)).toEqual([
+      valid("member-1", "aa"),
+      valid("member-2", []),
+      invalid("no-member", "x", "anyOf"),
+      invalid("member-1:min-1", "a", "anyOf"),
+      valid("member-1:min+1", "aaa"),
+      invalid("member-1:wrong-type", 0, "anyOf"),
+      valid("member-2:max-1", ["aa"]),
+      valid("member-2:max", ["aa", "aa"]),
+      invalid("member-2:max+1", ["aa", "aa", "aa"], "anyOf"),
+    ]);
+  });
+});

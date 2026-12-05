@@ -2,7 +2,7 @@ import { edgeChoices } from "./edges.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, ruleHolds, ruleSatisfied, type State, stateToInput } from "./judge.js";
 import { type Item, type Json, propertySuffix, responsesOf, type Rule, type Schema, type Spec } from "./schema.js";
-import { baseValue, choices, hasValidBase, levelValue, validValues, withHead } from "./values.js";
+import { baseValue, choices, hasValidBase, keyOf, levelValue, validValues, withHead } from "./values.js";
 import { enter, fits, holds, LEVEL_LIMIT, NO_WAY, refersToItself, type Way } from "./depth.js";
 
 export interface Row {
@@ -16,7 +16,8 @@ export interface Row {
   status: number;
 }
 
-type PathSegment = { property: string } | { element: true };
+/** `member` is a step into the member of a union that its `discriminator` selects; the name of the node stays as it is. */
+type PathSegment = { property: string } | { element: true } | { member: number };
 
 /** An item, a property of an object item or the element of an array item. */
 export interface ItemNode {
@@ -34,6 +35,12 @@ export interface ItemNode {
 function childNodes(schema: Schema, name: string, path: PathSegment[], way: Way = NO_WAY): ItemNode[] {
   if (!holds(schema, way)) return [];
   const here = enter(way, schema);
+  if (schema.type === "anyOf" || schema.type === "oneOf") {
+    // A value that breaks one member may meet another, so the members have nodes where the value selects its member.
+    if (schema.discriminator === undefined) return [];
+    const selecting = `${name}${propertySuffix(schema.discriminator.propertyName)}`;
+    return schema.members.flatMap((member, index) => childNodes(member, name, [...path, { member: index }], here).filter((node) => node.name !== selecting));
+  }
   if (schema.type === "object") {
     return schema.properties
       .filter((property) => fits(property.schema, here))
@@ -91,7 +98,32 @@ function nestedValue(schema: Schema, path: PathSegment[], leaf: Slot): Slot {
   if ("element" in head && schema.type === "array") {
     return withHead(schema, nestedValue(schema.items, rest, leaf) as Json);
   }
+  if ("member" in head && schema.type === "oneOf" && schema.discriminator !== undefined) {
+    const inner = nestedValue(schema.members[head.member] as Schema, rest, leaf) as { [key: string]: Json };
+    return { ...inner, [schema.discriminator.propertyName]: keyOf(schema, head.member) };
+  }
   throw new Error("path does not match schema");
+}
+
+/**
+ * The test values of the nodes inside the members of a union without `discriminator`, as values of the union, each
+ * with a kind such as `member-2.name:min-1`. The union decides the verdict of each: a value that breaks one member
+ * may meet another.
+ */
+function memberNodeValues(schema: Schema): Array<[string, Json]> {
+  if ((schema.type !== "anyOf" && schema.type !== "oneOf") || schema.discriminator !== undefined) return [];
+  const out: Array<[string, Json]> = [];
+  schema.members.forEach((member, index) => {
+    const walk = (node: ItemNode): void => {
+      const put = (kind: string, leaf: Slot): void => void out.push([`${node.name}:${kind}`, nestedValue(member, node.path, leaf) as Json]);
+      if (node.required === true) put("missing", ABSENT);
+      if (node.required === false) put("optional", baseValue(node.schema));
+      for (const choice of choices(node.schema)) put(choice.kind, choice.value);
+      node.children.forEach(walk);
+    };
+    childNodes(member, `member-${index + 1}`, []).forEach(walk);
+  });
+  return out;
 }
 
 interface Draft {
@@ -178,6 +210,20 @@ function drafts(spec: Spec): Draft[] {
       };
       if (!choice.valid) draft.reason = `${choice.keyword}:${node.name}${choice.at ?? ""}`;
       out.push(draft);
+    }
+  });
+
+  eachNode((item, node) => {
+    for (const [kind, value] of memberNodeValues(node.schema)) {
+      const violation = findViolation(node.schema, value);
+      out.push({
+        row: `value:${node.name}:${kind}`,
+        state: withItem(item, nestedValue(item.schema, node.path, value)),
+        targets: [item.name],
+        expected: violation === null ? "accept" : "reject",
+        ...(violation === null ? {} : { reason: `${violation.keyword}:${node.name}${violation.at}` }),
+        status: violation === null ? accepted : rejected,
+      });
     }
   });
 
@@ -547,6 +593,12 @@ function placed(schema: Schema, value: Json, path: PathSegment[], leaf: Slot): S
     own[0] = inner as Json;
     return own;
   }
+  if ("member" in head && schema.type === "oneOf" && schema.discriminator !== undefined) {
+    const member = schema.members[head.member] as Schema;
+    const base = validBase(member);
+    if (base === undefined) return undefined;
+    return placed(member, { ...(base as { [key: string]: Json }), [schema.discriminator.propertyName]: keyOf(schema, head.member) }, rest, leaf);
+  }
   throw new Error("path does not match schema");
 }
 
@@ -589,6 +641,7 @@ export function outputRows(spec: Spec): OutputRow[] {
           const filled = (value: Json): Json => (Array.isArray(value) && element !== undefined ? value.map(() => structuredClone(element)) : value);
           for (const choice of choices(node.schema)) add(`value:${node.name}:${choice.kind}`, placed(schema, base, node.path, filled(choice.value)));
           for (const choice of edgeChoices(node.schema)) add(`edge:${node.name}:${choice.kind}`, placed(schema, base, node.path, choice.value));
+          for (const [kind, value] of memberNodeValues(node.schema)) add(`value:${node.name}:${kind}`, placed(schema, base, node.path, value));
         }
         node.children.forEach(walk);
       };

@@ -478,3 +478,43 @@ output:
     expect(matrix.buildMatrix(spec).find((entry) => entry.row === "optional:node")).toMatchObject({ input: { body: { node: { next: null } } }, expected: "accept" });
   });
 });
+
+describe("itemNode of a union", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Card: { type: object, required: [kind, number], properties: { kind: { type: string }, number: { type: string, minLength: 3 } } }
+  Bank: { type: object, required: [kind], properties: { kind: { type: string }, branch: { type: integer } } }
+input:
+  body:
+    any: { required: false, schema: { anyOf: [{ type: object, required: [a], properties: { a: { type: string } } }, { type: integer }] } }
+    source:
+      required: false
+      schema:
+        oneOf: [{ $ref: "#/definitions/Card" }, { $ref: "#/definitions/Bank" }]
+        discriminator: { propertyName: kind, mapping: { card: "#/definitions/Card", bank: "#/definitions/Bank" } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const names = (node: matrix.ItemNode): string[] => [node.name, ...node.children.flatMap(names)];
+  const row = (name: string) => matrix.buildMatrix(spec).find((entry) => entry.row === name);
+
+  it("returns no node inside a member of anyOf", () => {
+    expect(names(matrix.itemNode(spec.items[0] as never))).toEqual(["any"]);
+  });
+
+  it("returns the nodes of each member under a discriminator, without the property that selects", () => {
+    expect(names(matrix.itemNode(spec.items[1] as never))).toEqual(["source", "source.number", "source.branch"]);
+  });
+
+  it.each([
+    { name: "a missing property of the first member", row: "missing:source.number", expected: { input: { body: { source: { kind: "card" } } }, expected: "reject", reason: "required:source.number" } },
+    { name: "an optional property of the second member under its key", row: "optional:source.branch", expected: { input: { body: { source: { kind: "bank", branch: 0 } } }, expected: "accept" } },
+    { name: "a value of a property of the first member", row: "value:source.number:min-1", expected: { input: { body: { source: { kind: "card", number: "aa" } } }, expected: "reject", reason: "minLength:source.number" } },
+    { name: "a value that no member of anyOf accepts", row: "value:any:no-member", expected: { input: { body: { any: "x" } }, expected: "reject", reason: "anyOf:any" } },
+  ])("returns the row of $name", ({ row: name, expected }) => {
+    expect(row(name)).toMatchObject(expected);
+  });
+});

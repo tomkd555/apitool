@@ -28,6 +28,8 @@ function neededParts(schema: Schema): Schema[] {
 export function holds(schema: Schema, way: Way, bound = DEPTH_BOUND): boolean {
   if (schema.definition !== undefined && (way.get(schema.definition) ?? 0) >= bound) return false;
   const here = enter(way, schema);
+  // One member with a value is enough for a union.
+  if (schema.type === "anyOf" || schema.type === "oneOf") return schema.members.some((member) => fits(member, here, bound));
   return neededParts(schema).every((part) => fits(part, here, bound));
 }
 
@@ -54,9 +56,10 @@ export function levelsOf(value: Json): number {
   }
 }
 
-/** The schemas directly under `schema`: the properties, the other properties and the elements. */
+/** The schemas directly under `schema`: the properties, the other properties, the elements and the members. */
 export function partsOf(schema: Schema): Schema[] {
   if (schema.type === "array") return [schema.items];
+  if (schema.type === "anyOf" || schema.type === "oneOf") return schema.members;
   if (schema.type !== "object") return [];
   return [...schema.properties.map((property) => property.schema), ...(typeof schema.additionalProperties === "object" ? [schema.additionalProperties] : [])];
 }

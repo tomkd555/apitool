@@ -97,3 +97,54 @@ output:
     expect(testplan.testPlan(spec).items[0]?.gen).toEqual({ g: "object", fields: [{ name: "next", gen: ending, required: true }] });
   });
 });
+
+describe("testPlan of a union", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Card: { type: object, required: [kind, number], properties: { kind: { type: string }, number: { type: string, minLength: 3 } } }
+  Bank: { type: object, required: [kind], properties: { kind: { type: string } } }
+input:
+  body:
+    any: { required: false, schema: { anyOf: [{ type: boolean }, { type: integer, minimum: 5 }] } }
+    one: { required: false, schema: { oneOf: [{ type: string, maxLength: 2 }, { type: string, minLength: 2, maxLength: 3 }] } }
+    source:
+      required: false
+      schema:
+        oneOf: [{ $ref: "#/definitions/Card" }, { $ref: "#/definitions/Bank" }]
+        discriminator: { propertyName: kind, mapping: { card: "#/definitions/Card", bank: "#/definitions/Bank" } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const plan = testplan.testPlan(spec);
+  const valid = (name: string) => plan.items.find((entry) => entry.item.name === name)?.gen;
+  const violation = (node: string, keyword: string) => plan.violations.find((entry) => entry.node === node && entry.keyword === keyword)?.gen;
+
+  it.each([
+    { name: "the generator of the first member for anyOf", item: "any", expected: { g: "bool" } },
+    { name: "the valid test values for oneOf", item: "one", expected: { g: "oneOf", values: ["a", "aaa"] } },
+    { name: "the valid test values for a discriminator", item: "source", expected: { g: "oneOf", values: [{ kind: "card", number: "aaa" }, { kind: "bank" }] } },
+  ])("returns $name as the valid values", ({ item, expected }) => {
+    expect(valid(item)).toEqual(expected);
+  });
+
+  it.each([
+    { name: "the value that no member accepts for anyOf", node: "any", keyword: "anyOf", expected: { g: "const", value: "x" } },
+    { name: "the value that no member accepts for oneOf", node: "one", keyword: "oneOf", expected: { g: "const", value: 0 } },
+    { name: "the text outside mapping for a discriminator", node: "source", keyword: "discriminator", expected: { g: "const", value: { kind: "__invalid__", number: "aaa" } } },
+    {
+      name: "a property of a member under the key of that member",
+      node: "source.number",
+      keyword: "minLength",
+      expected: { g: "object", fields: [{ name: "number", gen: { g: "string", minLength: 0, maxLength: 2 }, required: true }, { name: "kind", gen: { g: "const", value: "card" }, required: true }] },
+    },
+  ])("returns $name as a violation", ({ node, keyword, expected }) => {
+    expect(violation(node, keyword)).toEqual(expected);
+  });
+
+  it("returns no violation of a type for a union", () => {
+    expect(plan.violations.filter((entry) => entry.node === "any").map((entry) => entry.keyword)).toEqual(["anyOf"]);
+  });
+});

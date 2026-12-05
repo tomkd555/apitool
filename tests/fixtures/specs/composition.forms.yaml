@@ -16,7 +16,27 @@ definitions:
         properties:
           name: { type: string, minLength: 1, maxLength: 20 }
           owner: { $ref: "#/definitions/Dog", nullable: true }
+  Card:
+    type: object
+    required: [kind, number]
+    properties:
+      kind: { type: string, enum: [card, credit] }
+      number: { type: string, minLength: 12 }
+  Bank:
+    type: object
+    required: [kind, iban]
+    properties:
+      kind: { type: string }
+      iban: { type: string, minLength: 15 }
+      branch: { type: integer, minimum: 1 }
 input:
+  query:
+    ref:
+      required: false
+      schema:
+        anyOf:
+          - { type: integer, minimum: 1 }
+          - { type: string, minLength: 2 }
   body:
     dog:
       required: true
@@ -31,10 +51,55 @@ input:
               indoor: { type: boolean }
         nullable: true
         description: A cat
+    source:
+      required: false
+      schema:
+        oneOf:
+          - { $ref: "#/definitions/Card" }
+          - { $ref: "#/definitions/Bank" }
+        discriminator:
+          propertyName: kind
+          mapping: { card: "#/definitions/Card", credit: "#/definitions/Card", bank: "#/definitions/Bank" }
+    contact:
+      required: false
+      schema:
+        anyOf:
+          - { type: string, minLength: 3 }
+          - { type: integer, minimum: 1 }
+          - { $ref: "#/definitions/Animal" }
+        nullable: true
+    amount:
+      required: false
+      schema:
+        oneOf:
+          - { type: integer, minimum: 0 }
+          - { type: string, maxLength: 2 }
+          - { type: string, minLength: 2, maxLength: 4 }
+          - { type: object, required: [value], properties: { value: { type: number } } }
 output:
   accepted:
     status: 201
-    schema: { $ref: "#/definitions/Dog" }
+    schema:
+      type: object
+      required: [dog]
+      properties:
+        dog: { $ref: "#/definitions/Dog" }
+        source:
+          oneOf:
+            - { $ref: "#/definitions/Card" }
+            - { $ref: "#/definitions/Bank" }
+          discriminator:
+            propertyName: kind
+            mapping: { card: "#/definitions/Card", credit: "#/definitions/Card", bank: "#/definitions/Bank" }
+        contact:
+          anyOf:
+            - { type: string, minLength: 3 }
+            - { $ref: "#/definitions/Animal" }
+          nullable: true
+        amount:
+          oneOf:
+            - { type: integer, minimum: 0 }
+            - { type: object, required: [value], properties: { value: { type: number } } }
   rejected:
     status: 400
     schema:

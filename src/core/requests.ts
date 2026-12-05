@@ -299,6 +299,12 @@ function ruleVariants(pairs: Pair[], indexed: Pair[], root: boolean, values: { [
     // `[]` after the elements under their indices is the next element: the last scalar element of the array takes it.
     const last = indexed.findLast(([name]) => name.startsWith(`${arrayPlace}[`) && formSteps(name).length === formSteps(arrayPlace).length + 1)?.[0];
     if (last !== undefined) out.push(indexed.map((pair): Pair => (pair[0] === last ? [`${arrayPlace}[]`, pair[1]] : pair)));
+    const elements = whole.get(arrayPlace);
+    if (last === undefined && Array.isArray(elements)) {
+      // The last element of an array of objects or arrays takes `[]` as one JSON text.
+      const own = `${arrayPlace}[${elements.length - 1}][`;
+      out.push([...indexed.filter(([name]) => !name.startsWith(own)), [`${arrayPlace}[]`, JSON.stringify(elements.at(-1))]]);
+    }
   }
   if (root) {
     more(["", "1"]);
@@ -567,6 +573,9 @@ function typeSample(schema: Schema): Json {
       return [];
     case "object":
       return {};
+    case "anyOf":
+    case "oneOf":
+      return typeSample(schema.members[0] as Schema);
   }
 }
 

@@ -1,7 +1,8 @@
 import { refersToItself, schemasOf } from "../core/depth.js";
+import { findViolation } from "../core/judge.js";
 import { outputRows } from "../core/matrix.js";
 import { translatePattern } from "../core/regex.js";
-import { camelName, className, type Definition, type Json, type Schema, type Spec } from "../core/schema.js";
+import { camelName, className, type Definition, type Json, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 import { handlerFiles, handlerTestFiles } from "./java-handler.js";
@@ -85,6 +86,9 @@ interface Defined {
   value?: { type: string; call: (node: string) => string };
 }
 
+/** Whether the Java type of a schema has a name of its own: a record or an interface. */
+const named = (schema: Schema): boolean => schema.type === "object" || schema.type === "anyOf" || schema.type === "oneOf";
+
 class Types {
   readonly records: string[][] = [];
   readonly readers: string[][] = [];
@@ -109,6 +113,9 @@ class Types {
     map: false,
     additional: false,
     levels: false,
+    meeting: false,
+    readAnyOf: false,
+    readOneOf: false,
   };
   readonly imports = new Set<string>();
   /** The record name of each declared path, keyed by the JSON of the path. */
@@ -117,6 +124,10 @@ class Types {
   readonly defined = new Map<string, Defined>();
   /** The schemas of the items that the reader limits to 100 levels of arrays and objects. */
   readonly limited = new Set<Schema>();
+  /** The lines of each record and the line that ends its header, for the interfaces that a union adds to a record after it is declared. */
+  private readonly ends = new Map<string, { lines: string[]; endLine: number }>();
+  /** The unions that list each record of a definition as a member. */
+  private readonly implementors = new Map<string, string[]>();
   private readonly names: Names;
 
   constructor(private readonly owner: string) {
@@ -144,7 +155,7 @@ class Types {
     for (const definition of definitions) {
       const root = rootOf(definition);
       const mode: Mode = definition.input === undefined ? "write" : definition.output === undefined ? "read" : "both";
-      this.defined.set(definition.name, { name: this.names.take(definition.name), wrapped: root.type !== "object" && refersToItself(root), mode, root });
+      this.defined.set(definition.name, { name: this.names.take(definition.name), wrapped: !named(root) && refersToItself(root), mode, root });
     }
   }
 
@@ -161,6 +172,8 @@ class Types {
     if (root.type === "object") {
       const judged = root.additionalProperties;
       this.record(path, root.properties, root.required, mode, { name, doc, closed: judged === false, ...(judged ? { additional: judged } : {}) });
+    } else if (root.type === "anyOf" || root.type === "oneOf") {
+      this.union(root, path, mode, name, doc);
     } else if (wrapped) {
       // The value of the record is the list itself: the schema without the mark that sends a place to the definition.
       const own = { ...root };
@@ -300,6 +313,8 @@ class Types {
         break;
       }
       case "object":
+      case "anyOf":
+      case "oneOf":
         this.imports.add("jakarta.validation.Valid");
         add("@Valid");
         break;
@@ -327,7 +342,7 @@ class Types {
     if (schema.definition !== undefined && !own) {
       const { name, wrapped, root } = this.defined.get(schema.definition) as Defined;
       const method = { reader: () => `${this.owner}::read${name}`, call: (node: string) => `${this.owner}.read${name}(${node})` };
-      return { type: root.type === "object" || wrapped ? name : this.valueOf(schema.definition).type, ...method };
+      return { type: named(root) || wrapped ? name : this.valueOf(schema.definition).type, ...method };
     }
     switch (schema.type) {
       case "any":
@@ -356,6 +371,80 @@ class Types {
         const name = this.record(path, schema.properties, schema.required, mode, { closed: judged === false, ...(judged ? { additional: judged } : {}) });
         return { type: name, reader: () => `${this.owner}::read${name}`, call: (node) => `${this.owner}.read${name}(${node})` };
       }
+      case "anyOf":
+      case "oneOf": {
+        const name = this.union(schema, path, mode);
+        return { type: name, reader: () => `${this.owner}::read${name}`, call: (node) => `${this.owner}.read${name}(${node})` };
+      }
+    }
+  }
+
+  /**
+   * Declares the sealed interface of a union, and the method that reads it. A member that is a reference to an object
+   * definition is the record of that definition. Any other member is a record inside the interface: an object written
+   * in place has its properties as components, a value of another kind the component `value`.
+   */
+  private union(schema: UnionSchema, path: string[], mode: Mode, wanted?: string, doc?: string): string {
+    const reads = mode !== "write";
+    const name = wanted ?? this.names.take(upperCamel(path.join(" ")) || "Value");
+    const slot = this.records.push([]) - 1;
+    const readerSlot = reads ? this.readers.push([]) - 1 : -1;
+    const nested: string[] = [];
+    const permits: string[] = [];
+    const members = schema.members.map((member, index) => {
+      const memberPath = [...path, `member${index + 1}`];
+      const defined = member.definition === undefined ? undefined : this.defined.get(member.definition);
+      if (defined !== undefined && defined.root.type === "object") {
+        permits.push(defined.name);
+        this.implementors.set(defined.name, [...(this.implementors.get(defined.name) ?? []), name]);
+        return this.typed(member, memberPath, mode).reader(1);
+      }
+      const options = { name: `Member${index + 1}`, qualified: `${name}.Member${index + 1}`, into: nested, implements: [name] };
+      permits.push(options.qualified);
+      if (member.type === "object") {
+        const judged = member.additionalProperties;
+        this.record(memberPath, member.properties, member.required, mode, { ...options, closed: judged === false, ...(judged ? { additional: judged } : {}) });
+      } else {
+        this.record(memberPath, [{ name: "value", schema: member }], ["value"], mode, { ...options, wrapped: true });
+      }
+      const reader = `${this.owner}::read${name}Member${index + 1}`;
+      if (member.type !== "object" || !member.nullable) return reader;
+      if (reads) this.uses.nullable = true;
+      return `nullable(${reader})`;
+    });
+    this.records[slot] = [
+      `    /** ${doc ?? "The value of a union: the record of the member that accepts it."} */`,
+      `    public sealed interface ${name} permits ${[...new Set(permits)].join(", ")}${nested.length === 0 ? " {}" : " {"}`,
+      ...(nested.length === 0 ? [] : [...nested, "    }"]),
+    ];
+    if (reads) {
+      this.uses.meeting = true;
+      const body: string[] = [`    private static ${name} read${name}(JsonNode node) throws Mismatch {`];
+      if (schema.discriminator !== undefined) {
+        const { propertyName, mapping } = schema.discriminator;
+        body.push(`        return switch (required(node, ${quote(propertyName)}, ${this.owner}::string)) {`);
+        schema.members.forEach((_, index) => {
+          const keys = mapping.filter(({ member }) => member === index).map(({ key }) => quote(key));
+          if (keys.length > 0) body.push(`            case ${keys.join(", ")} -> meeting(${members[index] as string}, node);`);
+        });
+        body.push("            default -> throw new Mismatch();", "        };");
+      } else {
+        this.uses[schema.type === "anyOf" ? "readAnyOf" : "readOneOf"] = true;
+        body.push(`        return ${schema.type}(node, List.of(${members.join(", ")}));`);
+      }
+      body.push("    }");
+      this.readers[readerSlot] = body;
+    }
+    return name;
+  }
+
+  /** Puts each record of a definition under the interfaces of the unions that list it. */
+  finish(): void {
+    for (const [record, interfaces] of this.implementors) {
+      const { lines, endLine } = this.ends.get(record) as { lines: string[]; endLine: number };
+      const line = lines[endLine] as string;
+      const at = line.lastIndexOf(") {") + 1;
+      lines[endLine] = `${line.slice(0, at)} implements ${interfaces.join(", ")}${line.slice(at)}`;
     }
   }
 
@@ -368,15 +457,29 @@ class Types {
     properties: Array<{ name: string; schema: Schema }>,
     required: string[],
     mode: Mode,
-    options: { name?: string; doc?: string; classAnnotations?: string[]; wrapped?: boolean; closed?: boolean; additional?: Schema } = {},
+    options: {
+      name?: string;
+      /** The name where the record is used, when it stands inside an interface. */
+      qualified?: string;
+      /** Where the lines of the record go, instead of the records of the class, and the interfaces it implements. */
+      into?: string[];
+      implements?: string[];
+      doc?: string;
+      classAnnotations?: string[];
+      wrapped?: boolean;
+      closed?: boolean;
+      additional?: Schema;
+    } = {},
   ): string {
     const reads = mode !== "write";
+    const tail = options.implements === undefined ? "" : ` implements ${options.implements.join(", ")}`;
     const writes = mode !== "read";
     const components: string[] = [];
     const readers: string[] = [];
     const names = new Names();
     const recordName = options.name ?? this.names.take(upperCamel(path.join(" ")) || "Value");
-    this.byPath.set(JSON.stringify(path), recordName);
+    const used = options.qualified ?? recordName;
+    this.byPath.set(JSON.stringify(path), used);
     // The slots keep a record ahead of the records of its components.
     const recordSlot = this.records.push([]) - 1;
     const readerSlot = reads ? this.readers.push([]) - 1 : -1;
@@ -387,7 +490,7 @@ class Types {
       const typeName = typed.type;
       const name = names.take(lowerCamel(property.name));
       const last = index === properties.length - 1 && options.additional === undefined;
-      const end = last ? (options.wrapped && writes ? ") {" : ") {}") : ",";
+      const end = last ? (options.wrapped && writes ? `)${tail} {` : `)${tail} {}`) : ",";
       if (writes) {
         // Jackson names an output component after the spec; a wrapped value is written and read as the bare value.
         this.imports.add(options.wrapped ? "com.fasterxml.jackson.annotation.JsonValue" : "com.fasterxml.jackson.annotation.JsonProperty");
@@ -426,7 +529,7 @@ class Types {
         components.push("        @JsonAnyGetter", "        @JsonAnySetter");
       }
       // A mapper binds a JSON key that equals a component name to that component, so the name differs from the key of the samples.
-      components.push(`        Map<String, ${element.join("")}${inner.type}> ${names.take("additionalProperties")}) {}`);
+      components.push(`        Map<String, ${element.join("")}${inner.type}> ${names.take("additionalProperties")})${tail} {}`);
       readers.push(`            additional(node, ${inner.reader(1)}${properties.map((property) => `, ${quote(property.name)}`).join("")}));`);
       if (reads) this.uses.additional = true;
     }
@@ -434,37 +537,45 @@ class Types {
     if (options.doc !== undefined) lines.push(`    /** ${options.doc} */`);
     for (const annotation of options.classAnnotations ?? []) lines.push(annotation);
     if (components.length === 0) {
-      lines.push(`    public record ${recordName}() {}`);
+      lines.push(`    public record ${recordName}()${tail} {}`);
     } else {
       lines.push(`    public record ${recordName}(`, ...components);
     }
+    const endLine = lines.length - 1;
     if (options.wrapped && writes) {
       this.imports.add("com.fasterxml.jackson.annotation.JsonCreator");
       lines.push("        @JsonCreator(mode = JsonCreator.Mode.DELEGATING)", `        public ${recordName} {}`, "    }");
     }
-    this.records[recordSlot] = lines;
+    this.ends.set(used, { lines, endLine });
+    if (options.into === undefined) {
+      this.records[recordSlot] = lines;
+    } else {
+      this.records.splice(recordSlot, 1);
+      if (options.into.length > 0) options.into.push("");
+      options.into.push(...lines.map((line) => `    ${line}`));
+    }
     if (reads) {
-      const body: string[] = [`    private static ${recordName} read${recordName}(JsonNode node) throws Mismatch {`];
+      const body: string[] = [`    private static ${used} read${used.replace(".", "")}(JsonNode node) throws Mismatch {`];
       if (options.closed) {
         this.uses.closed = true;
         body.push(`        closed(node${properties.map((property) => `, ${quote(property.name)}`).join("")});`);
       }
       if (options.wrapped) {
-        body.push(`        return new ${recordName}(${wrappedRead});`);
+        body.push(`        return new ${used}(${wrappedRead});`);
       } else if (readers.length === 0) {
         // `required` and `optional` refuse a node that is no object; a record without components reads no key.
         if (!options.closed) {
           this.uses.emptyObject = true;
           body.push("        object(node);");
         }
-        body.push(`        return new ${recordName}();`);
+        body.push(`        return new ${used}();`);
       } else {
-        body.push(`        return new ${recordName}(`, ...readers);
+        body.push(`        return new ${used}(`, ...readers);
       }
       body.push("    }");
       this.readers[readerSlot] = body;
     }
-    return recordName;
+    return used;
   }
 }
 
@@ -794,6 +905,61 @@ const READ_LEVELS = [
   "    }",
 ];
 
+const READ_MEETING = [
+  "    /** Reads {@code node} with {@code member}, and refuses a value that breaks a constraint of the member. */",
+  "    private static <T> T meeting(Reader<T> member, JsonNode node) throws Mismatch {",
+  "        T value = member.read(node);",
+  "        if (value != null && !VALIDATOR.validate(value).isEmpty()) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        return value;",
+  "    }",
+];
+
+const READ_ANY_OF = [
+  "    /** Reads {@code node} with the first of {@code members} that accepts it. */",
+  "    private static <T> T anyOf(JsonNode node, List<Reader<T>> members) throws Mismatch {",
+  "        for (Reader<T> member : members) {",
+  "            try {",
+  "                return meeting(member, node);",
+  "            } catch (Mismatch refused) {",
+  "                // The next member judges the value.",
+  "            }",
+  "        }",
+  "        throw new Mismatch();",
+  "    }",
+];
+
+const READ_ONE_OF = [
+  "    /** Reads {@code node} with the one of {@code members} that accepts it. The search for a second ends at the first one found. */",
+  "    private static <T> T oneOf(JsonNode node, List<Reader<T>> members) throws Mismatch {",
+  "        for (int first = 0; first < members.size(); first++) {",
+  "            T value;",
+  "            try {",
+  "                value = meeting(members.get(first), node);",
+  "            } catch (Mismatch refused) {",
+  "                continue;",
+  "            }",
+  "            for (Reader<T> other : members.subList(first + 1, members.size())) {",
+  "                if (accepts(other, node)) {",
+  "                    throw new Mismatch();",
+  "                }",
+  "            }",
+  "            return value;",
+  "        }",
+  "        throw new Mismatch();",
+  "    }",
+  "",
+  "    private static boolean accepts(Reader<?> member, JsonNode node) {",
+  "        try {",
+  "            meeting(member, node);",
+  "            return true;",
+  "        } catch (Mismatch refused) {",
+  "            return false;",
+  "        }",
+  "    }",
+];
+
 const READ_CLOSED = [
   "    /** Refuses a node that is no object, and an object with a key outside {@code names}. */",
   "    private static void closed(JsonNode node, String... names) throws Mismatch {",
@@ -1042,6 +1208,7 @@ function declareTypes(spec: Spec, owner: string) {
     output(other.name, name, `The response body of the response ${other.name}, status ${other.status}.`, other.schema);
   }
   const outputRecords = types.records.splice(0);
+  types.finish();
   return { types, inputRecords, definitionRecords, inputUses, outputRecords, outputs, responses };
 }
 
@@ -1078,7 +1245,7 @@ function validatorFile(spec: Spec): GeneratedFile {
     for (const name of ["Documented", "ElementType", "Retention", "RetentionPolicy", "Target"]) imports.add(`java.lang.annotation.${name}`);
   }
   if (needsInteger || uses.decimalMultiple) imports.add("java.math.BigDecimal");
-  if (uses.list || inputUses.closed || inputUses.additional || inputUses.levels) imports.add("java.util.List");
+  if (uses.list || inputUses.closed || inputUses.additional || inputUses.levels || inputUses.readAnyOf || inputUses.readOneOf) imports.add("java.util.List");
   if (inputUses.closed || uses.map) imports.add("java.util.Map");
   if (inputUses.additional) imports.add("java.util.LinkedHashMap");
   if (needsArray) imports.add("java.util.ArrayList");
@@ -1153,6 +1320,9 @@ function validatorFile(spec: Spec): GeneratedFile {
   };
   section(READ_HELPERS);
   if (inputUses.levels) section(READ_LEVELS);
+  if (inputUses.meeting) section(READ_MEETING);
+  if (inputUses.readAnyOf) section(READ_ANY_OF);
+  if (inputUses.readOneOf) section(READ_ONE_OF);
   if (inputUses.nullable) section(READ_NULLABLE);
   if (inputUses.any) section(READ_ANY);
   if (inputUses.closed) section(READ_CLOSED);
@@ -1478,7 +1648,34 @@ function construct(value: Json, schema: Schema, path: string[], types: Types, ow
       }
       return `new ${record(path)}(${components.join(", ")})`;
     }
+    case "anyOf":
+    case "oneOf": {
+      const index = memberFor(value, schema) as number;
+      const member = schema.members[index] as Schema;
+      const memberPath = [...path, `member${index + 1}`];
+      // A reference to an object definition is the record of the definition, and an object written in place is a record of the interface.
+      if (member.type === "object") return construct(value, member, memberPath, types, owner);
+      return `new ${record(memberPath)}(${construct(value, member, [...memberPath, "value"], types, owner)})`;
+    }
   }
+}
+
+/**
+ * The place of the member whose record holds `value`: the one that gives the verdict of the union. Where the union rejects
+ * `value`, a member that rejects it and whose Java types hold it. `undefined` where no record of one member can give the
+ * verdict, as for a value that 2 members of a `oneOf` accept.
+ */
+function memberFor(value: Json, schema: UnionSchema): number | undefined {
+  const places = schema.members.map((_, index) => index);
+  const accepts = (index: number): boolean => findViolation(schema.members[index] as Schema, value) === null;
+  const holds = (index: number): boolean => fits(value, schema.members[index] as Schema);
+  const chosen =
+    findViolation(schema, value) !== null
+      ? places.find((index) => !accepts(index) && holds(index))
+      : schema.discriminator === undefined
+        ? places.find(accepts)
+        : schema.discriminator.mapping.find(({ key }) => key === (value as { [key: string]: Json })[schema.discriminator?.propertyName as string])?.member;
+  return chosen !== undefined && (findViolation(schema, value) !== null || holds(chosen)) ? chosen : undefined;
 }
 
 function usesUnique(gen: Gen): boolean {
@@ -1518,6 +1715,9 @@ function fits(value: Json, schema: Schema): boolean {
         return fits(own[key] as Json, property.schema);
       });
     }
+    case "anyOf":
+    case "oneOf":
+      return memberFor(value, schema) !== undefined;
   }
 }
 

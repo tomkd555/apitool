@@ -126,9 +126,6 @@ const FIELDS = [
   "/** The shape of a place whose texts are read as received. */",
   "const AS_TEXT: Shape = {};",
   "",
-  "/** The shape of a place whose text is read as JSON. */",
-  "const AS_JSON: Shape = { json: true };",
-  "",
   "/** The places under an array or an object. */",
   "interface Branch {",
   "  array: boolean;",
@@ -569,9 +566,14 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   if (paired || form) w.line(PAIR_TYPE).line();
   if (lambda && paired) w.block(QUERY_PAIRS).line();
   if (deep || form) w.block(FIELDS).line();
+  const decoded = spec.items.filter((item) => item.style === "deepObject" || (form && item.location === "body"));
   // A definition has one shape, which the places that refer to it hold. It takes its places once every shape has its name.
-  const read = spec.items.filter((item) => item.style === "deepObject" || (form && item.location === "body")).flatMap((item) => schemasOf(item.schema));
+  const read = decoded.flatMap((item) => schemasOf(item.schema));
   const shaped = (spec.definitions ?? []).flatMap(({ name }) => read.find((schema) => schema.definition === name && schema.type !== "string") ?? []);
+  if ([propertyShapes(decoded), ...shaped.flatMap(shapeParts)].some((text) => text?.includes("AS_JSON"))) {
+    w.line("/** The shape of a place whose text is read as JSON. */");
+    w.line("const AS_JSON: Shape = { json: true };").line();
+  }
   for (const schema of shaped) w.line(`const ${schema.definition}Shape: Shape = { json: true };`);
   for (const schema of shaped) {
     const parts = shapeParts(schema);

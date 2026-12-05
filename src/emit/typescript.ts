@@ -1,7 +1,7 @@
 import { decOf } from "../core/decimal.js";
-import { partsOf, refersToItself, schemasOf } from "../core/depth.js";
+import { refersToItself, schemasOf } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { type Definition, responsesOf, type Rule, type Schema, type Spec } from "../core/schema.js";
+import { type Definition, responsesOf, type Rule, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
 import { outputRows } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
@@ -55,10 +55,6 @@ interface Place {
   roots: Map<string, Schema>;
   /** The definitions whose constants stand above the place. */
   above: Set<string>;
-  /** Present in the body of a getter, which runs after every constant has its value. */
-  deferred?: true;
-  /** Present for the object that a definition is: a property of it that refers below is a getter. */
-  root?: true;
   /** The properties whose values are checked for their levels before their schema judges them. */
   levelled?: Set<string>;
 }
@@ -72,10 +68,18 @@ function placeOf(spec: Spec): Place {
   };
 }
 
-/** Whether a place at or under `schema` refers to a definition whose constant stands below `place`. */
-function refersBelow(schema: Schema, place: Place): boolean {
-  if (schema.definition !== undefined) return !place.above.has(schema.definition);
-  return partsOf(schema).some((part) => refersBelow(part, place));
+/**
+ * The keys of `mapping` that select the member at `at` of a union, where the member needs them beside its own
+ * schema: `undefined` without a discriminator, and for a member whose property takes its keys alone.
+ */
+function keysOf(schema: UnionSchema, at: number): string[] | undefined {
+  if (schema.discriminator === undefined) return undefined;
+  const { propertyName, mapping } = schema.discriminator;
+  const keys = mapping.filter((entry) => entry.member === at).map((entry) => entry.key);
+  const member = schema.members[at] as Schema;
+  const property = member.type === "object" ? member.properties.find((candidate) => candidate.name === propertyName)?.schema : undefined;
+  const closed = property?.type === "string" && property.enum !== undefined && property.enum.every((text) => keys.includes(text));
+  return closed ? undefined : keys;
 }
 
 /** Whether a reference with `schema` accepts null where its definition refuses it. */
@@ -88,7 +92,8 @@ const addsNull = (schema: Schema, place: Place): boolean => schema.nullable === 
 function zodLines(schema: Schema, indent: string, place: Place): string[] {
   if (schema.definition === undefined) return ownLines(schema, indent, place);
   const name = place.names.get(schema.definition) as string;
-  const lines = [place.deferred || place.above.has(schema.definition) ? name : `z.lazy(() => ${name})`];
+  // A constant below the place has its value when a value is judged. The whole expression still runs as the module loads, as each test of the module needs it to.
+  const lines = [place.above.has(schema.definition) ? name : `z.lazy(() => ${name})`];
   if (addsNull(schema, place)) lines.push(`${indent}  .nullable()`);
   return lines;
 }
@@ -127,6 +132,14 @@ function ownType(schema: Schema, place: Place): string {
         const declared = fields.length === 0 ? "{}" : `{ ${fields.join("; ")} }`;
         return typeof schema.additionalProperties === "object" ? `${declared} & { [key: string]: ${typeText(schema.additionalProperties, place)} }` : declared;
       }
+      case "anyOf":
+      case "oneOf": {
+        const members = schema.members.map((part, at) => {
+          const keys = keysOf(schema, at);
+          return keys === undefined ? typeText(part, place) : `({ ${key(schema.discriminator?.propertyName as string)}: ${keys.map(quote).join(" | ")} } & ${typeText(part, place)})`;
+        });
+        return members.join(" | ");
+      }
     }
   };
   return schema.nullable ? `${text()} | null` : text();
@@ -134,7 +147,7 @@ function ownType(schema: Schema, place: Place): string {
 
 function typedLines(schema: Schema, indent: string, place: Place): string[] {
   const chain = (call: string): string => `${indent}  ${call}`;
-  const inside: Place = { names: place.names, roots: place.roots, above: place.above, ...(place.deferred ? { deferred: true } : {}) };
+  const inside: Place = { names: place.names, roots: place.roots, above: place.above };
   switch (schema.type) {
     case "any":
       return ["z.unknown()"];
@@ -186,9 +199,8 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
     case "object": {
       const lines: string[] = [schema.additionalProperties === false ? "z.strictObject({" : "z.object({"];
       for (const property of schema.properties) {
-        const getter = place.root && refersBelow(property.schema, place);
-        const within = getter ? `${indent}  ` : indent;
-        const judgedLines = zodLines(property.schema, `${within}  `, getter ? { ...inside, deferred: true } : inside);
+        const within = indent;
+        const judgedLines = zodLines(property.schema, `${within}  `, inside);
         // The check of the levels runs first, so that no schema walks a value of more levels.
         const inner = place.levelled?.has(property.name)
           ? [
@@ -203,11 +215,6 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
         if (!schema.required.includes(property.name)) {
           inner.push(`${within}    .optional()`);
         }
-        if (getter) {
-          inner.push(`${inner.pop() as string};`);
-          lines.push(`${indent}  get ${key(property.name)}() {`, `${indent}    return ${inner[0] as string}`, ...inner.slice(1), `${indent}  },`);
-          continue;
-        }
         inner.push(`${inner.pop() as string},`);
         lines.push(`${indent}  ${key(property.name)}: ${inner[0] as string}`, ...inner.slice(1));
       }
@@ -217,6 +224,28 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
         const inner = zodLines(judged, `${indent}    `, inside);
         lines.push(`${indent}  .catchall(`, `${indent}    ${inner[0] as string}`, ...inner.slice(1), `${indent}  )`);
       }
+      return lines;
+    }
+    case "anyOf":
+    case "oneOf": {
+      if (schema.discriminator !== undefined) {
+        const { propertyName, mapping } = schema.discriminator;
+        // Each member stands behind its keys: one member at most takes a value, the one that the property selects.
+        const guarded = schema.members.map((part, at) => {
+          const keys = keysOf(schema, at);
+          // A member under a discriminator is a reference alone, which is one line.
+          const own = zodLines(part, indent, inside)[0] as string;
+          return `${indent}  ${keys === undefined ? own : `z.object({ ${key(propertyName)}: z.enum(${list(keys)}) }).and(${own})`},`;
+        });
+        return ["z.union([", ...guarded, `${indent}])`];
+      }
+      const lines: string[] = [schema.type === "anyOf" ? "z.union([" : "z.xor(["];
+      for (const part of schema.members) {
+        const inner = zodLines(part, `${indent}  `, inside);
+        inner.push(`${inner.pop() as string},`);
+        lines.push(`${indent}  ${inner[0] as string}`, ...inner.slice(1));
+      }
+      lines.push(`${indent}])`);
       return lines;
     }
   }
@@ -352,9 +381,9 @@ function validatorFile(spec: Spec): GeneratedFile {
   const above = new Set<string>();
   for (const definition of spec.definitions ?? []) {
     const name = place.names.get(definition.name) as string;
-    const lines = ownLines(rootOf(definition), "", { ...place, above, root: true });
+    const lines = ownLines(rootOf(definition), "", { ...place, above });
     lines.push(`${lines.pop() as string};`);
-    // A reference below that stands outside a getter is read through `z.lazy`, and the constant then needs its type written out.
+    // TypeScript infers no type for a constant that refers below through `z.lazy`, so its type is written out.
     const written = lines.some((line) => line.includes("z.lazy("));
     w.line(`/** The definition \`${definition.name}\` of the spec. */`);
     if (written) w.line(`export type ${name} = ${ownType(rootOf(definition), place)};`);

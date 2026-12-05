@@ -1,7 +1,7 @@
 import { decOf } from "../core/decimal.js";
 import { refersToItself } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { camelName, type Definition, type Json, type Rule, type Schema, snakeName, type Spec } from "../core/schema.js";
+import { camelName, type Definition, type Json, type Rule, type Schema, snakeName, type Spec, type UnionSchema } from "../core/schema.js";
 import { outputRows } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
@@ -48,7 +48,16 @@ class Names {
 const rootOf = (definition: Definition): Schema => (definition.input ?? definition.output) as Schema;
 
 /** The names that a validator module takes from `typing`, `pydantic` and the standard library, and the keywords that start with a capital: a definition cannot take them. */
-const MODULE_NAMES = ["Annotated", "Any", "BaseModel", "ClassVar", "ConfigDict", "Field", "Fraction", "Literal", "Optional", "PlainValidator", "SerializerFunctionWrapHandler", "TypeAdapter", "TypeAliasType", "ValidationError", "AfterValidator", "BeforeValidator", "None", "True", "False"];
+const MODULE_NAMES = ["Annotated", "Any", "BaseModel", "ClassVar", "ConfigDict", "Field", "Fraction", "Literal", "Optional", "PlainValidator", "SerializerFunctionWrapHandler", "TypeAdapter", "TypeAliasType", "Union", "WrapValidator", "ValidationError", "AfterValidator", "BeforeValidator", "None", "True", "False"];
+
+/** Whether a model field of `schema` takes null: a field of any type, a nullable schema, or a union with a member that takes it. */
+function takesNull(schema: Schema, seen = new Set<Schema>()): boolean {
+  if (schema.nullable || schema.type === "any") return true;
+  if (schema.type !== "anyOf" && schema.type !== "oneOf") return false;
+  if (seen.has(schema)) return false;
+  seen.add(schema);
+  return schema.discriminator === undefined && schema.members.some((member) => takesNull(member, seen));
+}
 
 /** The name of the constant that holds the `TypeAdapter` of a definition. */
 const adapterName = (definition: string): string => `_${definition}_ADAPTER`;
@@ -56,7 +65,7 @@ const adapterName = (definition: string): string => `_${definition}_ADAPTER`;
 /** Builds the model classes of one validator module, nested models first. */
 class Models {
   readonly classes: string[][] = [];
-  readonly uses = { annotated: false, levels: false, reentered: false, adapter: false, aliasType: false, string: false, integer: false, number: false, multiple: false, date: false, dateTime: false, uuid: false, literal: false, optional: false, nullable: false, nullWritten: false, additional: false, member: false, unique: false };
+  readonly uses = { annotated: false, levels: false, reentered: false, adapter: false, aliasType: false, union: false, members: false, oneOf: false, selected: false, string: false, integer: false, number: false, multiple: false, date: false, dateTime: false, uuid: false, literal: false, optional: false, nullable: false, nullWritten: false, additional: false, member: false, unique: false };
   private readonly classNames = new Names();
   /** The name of the class or alias of each definition. */
   private readonly defined = new Map<string, string>();
@@ -147,8 +156,8 @@ class Models {
    */
   typeLines(schema: Schema, indent: string, path: string[]): string[] {
     const lines = schema.definition === undefined ? this.typedLines(schema, indent, path) : this.reference(schema.definition, indent);
-    // A model field of any type takes null, so the model lists it among its nullable names.
-    if (schema.type === "any") this.uses.nullable = true;
+    // A model field that takes null without being nullable is listed among the nullable names of the model.
+    if (takesNull(schema)) this.uses.nullable = true;
     if (!schema.nullable) return lines;
     this.uses.optional = true;
     this.uses.nullable = true;
@@ -236,7 +245,39 @@ class Models {
       }
       case "object":
         return [this.model(path, schema.properties, schema.required, closedConfig(schema), undefined, undefined, schema.additionalProperties || undefined)];
+      case "anyOf":
+      case "oneOf":
+        return this.union(schema, indent, path);
     }
+  }
+
+  /**
+   * The type of a union: the union of the member types, annotated with the check that decides which member judges a value.
+   * The members stand twice, as the type and as the argument of the check, so that each is written once and indented alike.
+   */
+  private union(schema: UnionSchema, indent: string, path: string[]): string[] {
+    this.uses.annotated = true;
+    this.uses.union = true;
+    const inner = `${indent}        `;
+    const members = schema.members.map((member, at) => this.typeLines(member, inner, [...path, `member${at + 1}`]));
+    const listed = (open: string, close: string): string[] => [
+      `${indent}    ${open}`,
+      ...members.flatMap((lines) => [`${inner}${lines[0] as string}`, ...lines.slice(1)].map((line, at, all) => (at === all.length - 1 ? `${line},` : line))),
+      `${indent}    ${close}`,
+    ];
+    const check = ((): string[] => {
+      if (schema.discriminator !== undefined) {
+        this.uses.members = this.uses.selected = true;
+        const { propertyName, mapping } = schema.discriminator;
+        return listed(`_selected(${quote(propertyName)}, {${mapping.map(({ key, member }) => `${quote(key)}: ${member}`).join(", ")}},`, "),");
+      }
+      if (schema.type === "oneOf") {
+        this.uses.members = this.uses.oneOf = true;
+        return listed("_alone(", "),");
+      }
+      return [`${indent}    Field(union_mode="left_to_right"),`];
+    })();
+    return ["Annotated[", ...listed("Union[", "],"), ...check, `${indent}]`];
   }
 
   model(
@@ -281,7 +322,7 @@ class Models {
         lines = this.annotate(lines, ["BeforeValidator(_levels)"], "    ");
       }
       const first = lines[0] as string;
-      if (property.schema.nullable || property.schema.type === "any") {
+      if (takesNull(property.schema)) {
         nullable.push(name);
         if (required.includes(property.name)) written.push(`${quote(name)}: ${quote(property.name)}`);
       }
@@ -479,6 +520,51 @@ const HELPERS = {
     "    known = {name: value for name, value in data.items() if name in declared}",
     '    return {**known, key: {name: value for name, value in data.items() if name not in declared and name != "__proto__"}}',
   ],
+  members: [
+    "def _adapter(member: Any) -> Any:",
+    '    """Return the adapter that validates a value as ``member`` does, with the strict types of the models."""',
+    "    bare = isinstance(member, type) and issubclass(member, BaseModel)",
+    "    return TypeAdapter(member, config=None if bare else _Model.model_config)",
+  ],
+  oneOf: [
+    "def _accepted(member: Any, value: Any) -> list[Any]:",
+    '    """Return the value as ``member`` validates it, in a list, or an empty list when ``member`` refuses ``value``."""',
+    "    try:",
+    "        return [member.validate_python(value)]",
+    "    except ValidationError:",
+    "        return []",
+    "",
+    "",
+    "def _one_of(members: list[Any], value: Any) -> Any:",
+    '    """Return the value as the one member that accepts ``value`` validates it."""',
+    "    # The search for a second member ends at the first one that accepts.",
+    "    accepting = (found for member in members for found in [_accepted(member, value)] if found)",
+    "    first = next(accepting, None)",
+    "    if first is None or next(accepting, None) is not None:",
+    '        raise ValueError("not exactly one member accepts the value")',
+    "    return first[0]",
+    "",
+    "",
+    "def _alone(*types: Any) -> WrapValidator:",
+    '    """Return the validator of a ``oneOf`` over the member ``types``."""',
+    "    members = [_adapter(member) for member in types]",
+    "    return WrapValidator(lambda value, handler: _one_of(members, value))",
+  ],
+  selected: [
+    "def _select(name: str, members: dict[str, Any], value: Any) -> Any:",
+    '    """Return the value as the member that the text of the property ``name`` selects validates it."""',
+    "    key = value.get(name) if isinstance(value, dict) else None",
+    "    if not isinstance(key, str) or key not in members:",
+    '        raise ValueError("no member is selected")',
+    "    return members[key].validate_python(value)",
+    "",
+    "",
+    "def _selected(name: str, places: dict[str, int], *types: Any) -> WrapValidator:",
+    '    """Return the validator of a ``oneOf`` with a discriminator: ``places`` holds the place of the member of each key in ``types``."""',
+    "    adapters = [_adapter(member) for member in types]",
+    "    members = {key: adapters[place] for key, place in places.items()}",
+    "    return WrapValidator(lambda value, handler: _select(name, members, value))",
+  ],
   levels: [
     "def _levels(value: Any) -> Any:",
     '    """Refuse a value that holds more than 100 levels of arrays and objects."""',
@@ -613,7 +699,7 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   if (uses.date || uses.uuid) w.line("import re");
   if (uses.multiple) w.line("from fractions import Fraction");
   if (uses.multiple || uses.member) w.line("from functools import partial");
-  const typing = [...(uses.annotated ? ["Annotated"] : []), "Any", ...(uses.nullable || uses.additional ? ["ClassVar"] : []), ...(uses.literal ? ["Literal"] : []), ...(uses.optional ? ["Optional"] : [])];
+  const typing = [...(uses.annotated ? ["Annotated"] : []), "Any", ...(uses.nullable || uses.additional ? ["ClassVar"] : []), ...(uses.literal ? ["Literal"] : []), ...(uses.optional ? ["Optional"] : []), ...(uses.union ? ["Union"] : [])];
   w.line(`from typing import ${typing.join(", ")}`);
   w.line();
   const pydantic = [
@@ -624,8 +710,9 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
     "Field",
     ...(uses.reentered ? ["PlainValidator"] : []),
     ...(uses.nullWritten || uses.additional ? ["SerializerFunctionWrapHandler"] : []),
-    ...(uses.adapter ? ["TypeAdapter"] : []),
+    ...(uses.adapter || uses.members ? ["TypeAdapter"] : []),
     "ValidationError",
+    ...(uses.oneOf || uses.selected ? ["WrapValidator"] : []),
     ...(uses.nullWritten || uses.additional ? ["model_serializer"] : []),
     "model_validator",
   ];
@@ -647,6 +734,9 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   helper(HELPERS.uuid, "uuid");
   helper(HELPERS.collect, "additional");
   helper(HELPERS.levels, "levels");
+  helper(HELPERS.members, "members");
+  helper(HELPERS.oneOf, "oneOf");
+  helper(HELPERS.selected, "selected");
   helper(HELPERS.model(uses.nullable, uses.nullWritten, uses.additional));
   for (const lines of [...definitionClasses, ...inputClasses, ...(rules.length > 0 ? [rules] : []), inputClass, ...outputClasses]) {
     w.line().line();
@@ -776,6 +866,14 @@ const CHECK_CASES: Array<{ helper: string; id: string; call: string; value: stri
   { helper: "_member", id: "member-of-the-list", call: "partial(_member, members=(1, 2))", value: "2" },
   { helper: "_unique", id: "unique-equal-integer-and-float", call: "_unique", value: "[1, 2, 1.0]", cause: "two elements are equal" },
   { helper: "_unique", id: "unique-distinct-elements", call: "_unique", value: "[1, 2, 3]" },
+  { helper: "_accepted", id: "accepted-text-for-strict-integer-member", call: "lambda value: _accepted(_adapter(int), value) or value", value: '"1"' },
+  { helper: "_one_of", id: "one-of-two-members-accept", call: "partial(_one_of, [TypeAdapter(int), TypeAdapter(int)])", value: "1", cause: "not exactly one member accepts the value" },
+  { helper: "_one_of", id: "one-of-no-member-accepts", call: "partial(_one_of, [TypeAdapter(int), TypeAdapter(int)])", value: '"x"', cause: "not exactly one member accepts the value" },
+  { helper: "_one_of", id: "one-of-one-member-accepts", call: "partial(_one_of, [TypeAdapter(int), TypeAdapter(str)])", value: "1" },
+  { helper: "_select", id: "select-value-that-is-no-mapping", call: 'partial(_select, "kind", {"a": TypeAdapter(dict)})', value: "[1]", cause: "no member is selected" },
+  { helper: "_select", id: "select-key-outside-the-mapping", call: 'partial(_select, "kind", {"a": TypeAdapter(dict)})', value: '{"kind": "b"}', cause: "no member is selected" },
+  { helper: "_select", id: "select-key-that-is-no-text", call: 'partial(_select, "kind", {"a": TypeAdapter(dict)})', value: '{"kind": ["a"]}', cause: "no member is selected" },
+  { helper: "_select", id: "select-member-of-the-key", call: 'partial(_select, "kind", {"a": TypeAdapter(dict)})', value: '{"kind": "a"}' },
   { helper: "_collect", id: "collect-value-that-is-no-mapping", call: 'partial(_collect, declared=frozenset({"a"}), key="b")', value: "[1]" },
   { helper: "_refuse_null", id: "null-for-key", call: "_refuse_null", value: 'SimpleNamespace(model_fields_set={"key"}, key=None)', cause: "null is not a value" },
 ];
@@ -832,9 +930,11 @@ def ${helper}(`)).map((entry) =>
     entry.helper === "_refuse_null" && validator.includes("model.NULLABLE") ? { ...entry, value: nullValue } : entry,
   );
   const checked = [...new Set(checks.map(({ helper }) => helper))];
+  // The checks of the union helpers build their members with `TypeAdapter`.
+  const adapted = checked.includes("_one_of") || checked.includes("_select");
   w.line("import json");
   if (checked.includes("_multiple_of")) w.line("from fractions import Fraction");
-  if (["_multiple_of", "_member", "_collect"].some((name) => checked.includes(name))) w.line("from functools import partial");
+  if (["_multiple_of", "_member", "_collect", "_one_of", "_select"].some((name) => checked.includes(name))) w.line("from functools import partial");
   w.line("from pathlib import Path");
   if (checked.includes("_refuse_null")) w.line("from types import SimpleNamespace");
   w.line();
@@ -851,14 +951,15 @@ def ${helper}(`)).map((entry) =>
     else outputTypes.set(target, `OTHER_RESPONSES[${quote(target)}]`);
   }
   if (outputs.length > 0) w.line("from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError");
-  else if (hasRules) w.line("from pydantic import ValidationError");
-  if (outputs.length > 0 || hasRules) w.line();
+  else if (hasRules || adapted) w.line(`from pydantic import ${[...(adapted ? ["TypeAdapter"] : []), ...(hasRules ? ["ValidationError"] : [])].join(", ")}`);
+  if (outputs.length > 0 || hasRules || adapted) w.line();
   const imported = [
     ...(outputTypes.has("accepted") ? ["Accepted"] : []),
     ...(hasRules ? ["Input"] : []),
     ...(outputTypes.has("rejected") ? ["Rejected"] : []),
     ...([...outputTypes.keys()].some((target) => target.startsWith("rule:")) ? ["RULE_RESPONSES"] : []),
     ...([...outputTypes.keys()].some((target) => target !== "accepted" && target !== "rejected" && !target.startsWith("rule:")) ? ["OTHER_RESPONSES"] : []),
+    ...(checked.includes("_accepted") ? ["_adapter"] : []),
     ...checked,
     "validate",
   ];

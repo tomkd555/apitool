@@ -323,7 +323,7 @@ A schema is a mapping with a `type` and the keywords of that type. The keywords 
 | `object` | `properties`, `required`, `additionalProperties` |
 | `any` | none |
 
-Schemas nest to any depth through `items` and `properties`. A schema is also written as a `$ref` to one of the [definitions](#definitions-and-ref) of the file, or as [`allOf`](#allof).
+Schemas nest to any depth through `items` and `properties`. A schema is also written as a `$ref` to one of the [definitions](#definitions-and-ref) of the file, or as [`allOf`](#allof), [`anyOf` or `oneOf`](#anyof-and-oneof).
 
 ### `title`
 
@@ -599,6 +599,61 @@ definitions:
 - apitool judges the value as one object with the properties and the required names of every member. A rejected value has the reason of the first member that rejects it, in the order of the list, such as `required:dog.name`.
 - The generated code has one data type with the properties of every member, and `export-openapi` writes the members under `allOf`.
 
+### `anyOf` and `oneOf`
+
+A schema written as `anyOf` or `oneOf` holds a list of 2 or more schemas, in place of `type`. `anyOf` accepts a value that at least one member accepts, and `oneOf` accepts a value that exactly one member accepts.
+
+```yaml
+contact:
+  required: false
+  schema:
+    anyOf:
+      - { type: string, minLength: 3 }
+      - { type: integer, minimum: 1 }
+    nullable: true
+```
+
+- `nullable` and the [keys for the documents](#keys-for-the-documents) stand beside the list. With `nullable: true`, the schema accepts `null` before it judges a member.
+- A rejected value has the reason `anyOf:<name>` or `oneOf:<name>`.
+- The validators judge the members in the order of the list. `anyOf` stops at the first member that accepts, and `oneOf` stops at the second.
+- A member of a `oneOf` needs a test value that this member alone accepts. A member whose test values all meet another member is an error, as an `integer` beside a `number` is. Add a `discriminator`, or a required property that the other members lack.
+- A query, path or header item with one of these forms is read as JSON text, and text that fails to parse as JSON stays text. `ref=1` is therefore the number 1.
+- A form field and an item of the style `deepObject` take a schema without these forms, and so does an item in the `when` of a rule.
+
+The test patterns hold these rows for an item or a property with one of the forms.
+
+| Row | Value | Expected |
+| --- | --- | --- |
+| `value:<name>:member-<n>` | A valid value of member `n` that the schema accepts | Accepted |
+| `value:<name>:member-<n>:<kind>` | A further test value of member `n` | The verdict of the schema for that value |
+| `value:<name>:member-<n>.<property>:<kind>` | A test value of a property or an element inside member `n` | The verdict of the schema for that value |
+| `value:<name>:no-member` | The first of `"x"`, `0`, `true`, `[]` and `{}` that the members all reject | Rejected |
+| `value:<name>:two-members` | For `oneOf`, the first test value of a member that 2 members accept | Rejected |
+
+### `discriminator`
+
+Beside `oneOf`, `discriminator` selects the member that judges a value by the text of one property.
+
+```yaml
+source:
+  required: true
+  schema:
+    oneOf:
+      - { $ref: "#/definitions/Card" }
+      - { $ref: "#/definitions/Bank" }
+    discriminator:
+      propertyName: kind
+      mapping: { card: "#/definitions/Card", bank: "#/definitions/Bank" }
+```
+
+- `propertyName` is the name of the property, and `mapping` leads from a text to the `$ref` of a member.
+- A member is a `$ref` alone to a definition of the type `object`. In that definition the property is required, has the type `string` and accepts its keys of `mapping`.
+- `mapping` covers the members exactly: each member is the value of at least one key, and each value is the `$ref` of a member.
+- The member of the key alone judges the value, and a rejected value has the reason of that member, such as `minLength:source.number`.
+- A value without the property, a text outside `mapping` and a value of another type than `object` are rejected with `discriminator:<name>`.
+
+The test patterns hold the row `value:<name>:mapped-<key>` for each key, with the base value of its member. The row `value:<name>:not-mapped` holds the text `__invalid__` in the property, and `value:<name>:no-property` leaves the property out. Both rows take the base value of the first member, and each further member has the same 2 rows under `not-mapped:member-<n>` and `no-property:member-<n>`. The properties of the members have rows of their own under the name of the item, such as `value:source.number:min-1`.
+
 ## Patterns
 
 A `pattern` is a regular expression in the subset below. apitool translates it for each target language so that the TypeScript, Python and Java validators decide the same matches.
@@ -782,6 +837,9 @@ A rejected input has one reason for each item that fails and one for each rule i
 | `<keyword>:<name>` | The value violates that keyword, such as `minimum:age` or `type:plan` |
 | `additionalProperties:<name>` | The object has a property outside its `properties` |
 | `uniqueItems:<name>` | The array has two equal elements |
+| `anyOf:<name>` | No member of the `anyOf` accepts the value |
+| `oneOf:<name>` | No member of the `oneOf` accepts the value, or 2 members accept it |
+| `discriminator:<name>` | The property of the `discriminator` selects no member |
 | `depth:<name>` | The value of an item with a definition that refers to itself has more than 100 levels of arrays and objects |
 | `rule:<id>` | The input breaks that rule |
 
@@ -1207,6 +1265,9 @@ The document is OpenAPI 3.1.0, and some keys of a spec take another form in it:
 | `type: any` | A schema without `type` |
 | `definitions` | `components.schemas`, with one schema for each name |
 | `allOf` | `allOf` with the members. With `nullable: true`, the list is a member of `anyOf` beside `type: "null"`. |
+| `anyOf` | `anyOf` with the members. With `nullable: true`, `type: "null"` is one more member. |
+| `oneOf` | `oneOf` with the members. With `nullable: true`, the list is a member of `anyOf` beside `type: "null"`. |
+| `discriminator` | `discriminator` beside `oneOf`, with each value of `mapping` as `#/components/schemas/<Name>` |
 | `$ref` | `$ref: "#/components/schemas/<Name>"`, with the keys for the documents beside it. With `nullable: true`, the reference is a member of `anyOf` beside `type: "null"`. |
 | `description` and `deprecated` of an item | The same keys of the parameter, or of the property for an item under `body` |
 | A response without `schema` | A response without `content` |

@@ -52,6 +52,12 @@ function writtenSchema(schema: Schema, definitions: Definition[]): JsonObject {
     const { allOf, ...beside } = out;
     return { anyOf: [{ allOf: allOf as Json }, { type: "null" }], ...beside };
   }
+  if (schema.type === "anyOf") return { ...out, anyOf: [...(out.anyOf as Json[]), { type: "null" }] };
+  if (schema.type === "oneOf") {
+    // Null is judged before the members, so it stands outside the list that takes exactly one of them.
+    const { oneOf, discriminator, ...beside } = out;
+    return { anyOf: [{ oneOf: oneOf as Json, ...(discriminator === undefined ? {} : { discriminator }) }, { type: "null" }], ...beside };
+  }
   // OpenAPI 3.1 writes a nullable value as a second type, and a closed list of values names null itself.
   out.type = [schema.type, "null"];
   if (Array.isArray(out.enum)) out.enum = [...out.enum, null];
@@ -102,6 +108,19 @@ function typedSchema(schema: Schema, definitions: Definition[]): JsonObject {
       if (schema.additionalProperties === false) out.additionalProperties = false;
       else if (schema.additionalProperties !== undefined) out.additionalProperties = jsonSchema(schema.additionalProperties, definitions);
       return out;
+    }
+    case "anyOf":
+    case "oneOf": {
+      const out: JsonObject = { [schema.type]: schema.members.map((member) => jsonSchema(member, definitions)) };
+      if (schema.discriminator !== undefined) {
+        const { propertyName, mapping } = schema.discriminator;
+        const target = (member: number): string => `#/components/schemas/${(schema.members[member] as Schema).definition}`;
+        out.discriminator = { propertyName, mapping: Object.fromEntries(mapping.map(({ key, member }) => [key, target(member)])) };
+      }
+      for (const key of DOCUMENT_KEYS) {
+        if (schema[key] !== undefined) out[key] = schema[key] as Json;
+      }
+      return withExamples(out, [schema.example]);
     }
   }
 }

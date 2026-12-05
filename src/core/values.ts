@@ -11,7 +11,7 @@ import {
   nextDouble,
 } from "./decimal.js";
 import { findViolation } from "./judge.js";
-import type { ArraySchema, Json, NumericSchema, ObjectSchema, Schema, StringSchema } from "./schema.js";
+import type { ArraySchema, Json, NumericSchema, ObjectSchema, Schema, StringSchema, UnionSchema } from "./schema.js";
 import { enter, fits, holds, levelsOf, NO_WAY, type Way } from "./depth.js";
 
 /** One value a pattern-table row tries for an item. */
@@ -239,7 +239,74 @@ export function baseValue(schema: Schema, way: Way = NO_WAY): Json {
       }
       return value;
     }
+    case "anyOf":
+    case "oneOf": {
+      if (schema.discriminator === undefined) {
+        // The base value of a member is the base value of the union where the union accepts it.
+        for (const member of schema.members) {
+          const own = holds(member, here, 1) ? baseValue(member, here) : undefined;
+          if (own !== undefined && findViolation(schema, own) === null) return own;
+        }
+      }
+      return memberValues(schema, way, 1).standing[0]?.[1] ?? null;
+    }
   }
+}
+
+/**
+ * The test values of the members of a union. `standing` holds the value that stands for each member: a value of its
+ * own that the union accepts, under the kind `member-<n>`. `further` holds each other test value of a member under
+ * `member-<n>:<kind>`. With `discriminator`, `standing` holds the base value of each member under each of its keys,
+ * as `mapped-<key>`.
+ */
+function memberValues(schema: UnionSchema, way: Way, bound?: number): { standing: Array<[string, Json]>; further: Array<[string, Json]> } {
+  const here = enter(way, schema);
+  if (schema.discriminator !== undefined) {
+    const { propertyName, mapping } = schema.discriminator;
+    const mapped = mapping.map(({ key, member }): [string, Json] => [`mapped-${key}`, { ...(baseValue(schema.members[member] as Schema, here) as object), [propertyName]: key }]);
+    return { standing: mapped, further: [] };
+  }
+  const standing: Array<[string, Json]> = [];
+  const further: Array<[string, Json]> = [];
+  schema.members.forEach((member, index) => {
+    if (!holds(member, here, bound)) return;
+    const own: Array<[string, Json]> = [["", baseValue(member, here)], ...choices(member, here).map((choice): [string, Json] => [choice.kind, choice.value])];
+    // The value that stands for the member is one that the union accepts through it.
+    const first = own.findIndex(([, value]) => findViolation(member, value) === null && findViolation(schema, value) === null);
+    if (first >= 0) standing.push([`member-${index + 1}`, (own[first] as [string, Json])[1]]);
+    own.forEach(([kind, value], at) => {
+      if (at !== first && kind !== "") further.push([`member-${index + 1}:${kind}`, value]);
+    });
+  });
+  return { standing, further };
+}
+
+/** The first key of `mapping` that selects the member at `member` of a union with `discriminator`. */
+export function keyOf(schema: UnionSchema, member: number): string {
+  return (schema.discriminator?.mapping.find((entry) => entry.member === member) as { key: string }).key;
+}
+
+/**
+ * The test values of a union. The values that stand for the members come first and the value that no member accepts
+ * next: a later kind gives way where two kinds hold one value.
+ */
+function unionValues(schema: UnionSchema, way: Way): Array<[string, Json]> {
+  const { standing, further } = memberValues(schema, way);
+  if (schema.discriminator !== undefined) {
+    const { propertyName, mapping } = schema.discriminator;
+    let outsider = "__invalid__";
+    while (mapping.some(({ key }) => key === outsider)) outsider += "_";
+    // The base value of each member shows that the property decides, whatever the member holds beside it.
+    const bases = schema.members.map((member, index): [string, { [key: string]: Json }] => [index === 0 ? "" : `:member-${index + 1}`, baseValue(member, enter(way, schema)) as { [key: string]: Json }]);
+    const outside = bases.map(([suffix, base]): [string, Json] => [`not-mapped${suffix}`, { ...base, [propertyName]: outsider }]);
+    const without = bases.map(([suffix, { [propertyName]: _selected, ...rest }]): [string, Json] => [`no-property${suffix}`, rest]);
+    return [...standing, ...outside, ...without];
+  }
+  const accepting = (value: Json): number => schema.members.filter((member) => findViolation(member, value) === null).length;
+  const twice = schema.type === "oneOf" ? further.findIndex(([, value]) => accepting(value) >= 2) : -1;
+  const named = further.map(([kind, value], index): [string, Json] => [index === twice ? "two-members" : kind, value]);
+  const refused = (["x", 0, true, [], {}] as Json[]).find((value) => accepting(value) === 0);
+  return [...standing, ...(refused === undefined ? [] : [["no-member", refused] as [string, Json]]), ...named];
 }
 
 export function hasValidBase(schema: Schema): boolean {
@@ -311,7 +378,7 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
     case "array": {
       const twice = schema.uniqueItems ? duplicated(schema) : undefined;
       return [
-        ...sizeValues(schema.minItems, schema.maxItems, (size) => arrayOf(schema, size)),
+        ...sizeValues(schema.minItems, schema.maxItems, (size) => arrayOf(schema, size, enter(way, schema))),
         ...(twice === undefined ? [] : [["duplicate", twice] as [string, Json]]),
         ["wrong-type", WRONG_TYPE_FOR_OTHERS],
       ];
@@ -330,6 +397,9 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
       if (refused) extra.push(["additional:proto", { ...(baseValue(schema) as object), ["__proto__"]: refused.value }]);
       return [...extra, ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
     }
+    case "anyOf":
+    case "oneOf":
+      return unionValues(schema, way);
   }
 }
 

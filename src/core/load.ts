@@ -40,9 +40,11 @@ import {
   type StringSchema,
   type Style,
   STYLES,
+  type Discriminator,
+  type UnionSchema,
 } from "./schema.js";
-import { fits, NO_WAY } from "./depth.js";
-import { hasValidBase } from "./values.js";
+import { fits, NO_WAY, schemasOf } from "./depth.js";
+import { baseValue, hasValidBase, validValues } from "./values.js";
 
 /** A key of a mapping, or the index of a sequence element. */
 type Segment = string | number;
@@ -645,6 +647,79 @@ class Loader {
     return this.errors.length === before ? schema : undefined;
   }
 
+  /** Reads a schema written as `anyOf` or `oneOf`, with `discriminator` beside `oneOf`. */
+  private union(raw: YamlMap, type: "anyOf" | "oneOf", path: Path, ctx: SchemaContext): Schema | undefined {
+    const before = this.errors.length;
+    this.map(raw, path, [type, "nullable", ...ANNOTATION_KEYS, ...(type === "oneOf" ? ["discriminator"] : [])]);
+    if (ctx.itemExamples?.value !== undefined) this.error(ctx.itemExamples.path, 'Write "examples" for an item that has a pattern.');
+    const list = lookup(raw, type);
+    if (!Array.isArray(list) || list.length < 2) {
+      this.error([...path, type], `Write "${type}" as a list of 2 or more schemas.`);
+      return undefined;
+    }
+    const members = list.map((member, index) => this.schema(member, [...path, type, index], this.inner(ctx)));
+    const schema: UnionSchema = { type, members: [] };
+    this.annotations(raw, path, schema);
+    if (this.errors.length > before) return undefined;
+    schema.members = members as Schema[];
+    const selecting = lookup(raw, "discriminator");
+    if (selecting !== undefined) this.discriminator(selecting, list, schema, path);
+    this.later(() => {
+      if (schema.discriminator !== undefined) this.mapped(schema, path);
+      else if (type === "oneOf" && selecting === undefined) this.apart(schema, path);
+      if (this.errors.length === before) this.values(raw, path, schema);
+    });
+    return this.errors.length === before ? schema : undefined;
+  }
+
+  /** Each member of a `oneOf` needs a test value that it alone accepts: the tests show the member by that value. */
+  private apart(schema: UnionSchema, path: Path): void {
+    schema.members.forEach((member, index) => {
+      const own = [baseValue(member), ...validValues(member)].filter((value) => findViolation(member, value) === null);
+      const alone = own.some((value) => schema.members.every((other) => other === member || findViolation(other, value) !== null));
+      if (!alone) {
+        this.error([...path, "oneOf", index], 'A test value of this member of "oneOf" meets another member as well. Add "discriminator", or a required property that the other members lack.');
+      }
+    });
+  }
+
+  /** Reads `discriminator`: `propertyName`, and `mapping` from a text to the `$ref` of a member, which covers the members exactly. */
+  private discriminator(raw: unknown, members: unknown[], schema: UnionSchema, path: Path): void {
+    const at = [...path, "discriminator"];
+    const map = this.map(raw, at, ["propertyName", "mapping"]);
+    if (!map) return;
+    const propertyName = lookup(map, "propertyName");
+    if (typeof propertyName !== "string" || propertyName === "") this.error([...at, "propertyName"], 'Write the name of a property for "propertyName".');
+    const rawMapping = lookup(map, "mapping") === undefined ? undefined : this.map(lookup(map, "mapping"), [...at, "mapping"]);
+    if (!rawMapping) {
+      if (lookup(map, "mapping") === undefined) this.error(at, 'Write "mapping" from a text to the "$ref" of each member.');
+      return;
+    }
+    const references = members.map((member) => (isMapValue(member) && entries(member).length === 1 ? lookup(member, "$ref") : undefined));
+    const mapping: Array<{ key: string; member: number }> = [];
+    for (const [key, target] of entries(rawMapping)) {
+      const member = typeof target === "string" ? references.indexOf(target) : -1;
+      if (member < 0) this.error([...at, "mapping", key], 'Write the "$ref" of a member of "oneOf" as the value of a key of "mapping". A member under "discriminator" is a "$ref" alone.');
+      else mapping.push({ key, member });
+    }
+    if (references.some((_, index) => !mapping.some((entry) => entry.member === index))) {
+      this.error([...at, "mapping"], 'Write a key of "mapping" for each member of "oneOf".');
+    }
+    if (typeof propertyName === "string") schema.discriminator = { propertyName, mapping };
+  }
+
+  /** A member that a `discriminator` maps to is an object definition whose required property is a string that takes the key. */
+  private mapped(schema: UnionSchema, path: Path): void {
+    const { propertyName, mapping } = schema.discriminator as Discriminator;
+    for (const { key, member } of mapping) {
+      const target = schema.members[member] as Schema;
+      const property = target.type === "object" && target.required.includes(propertyName) ? target.properties.find((candidate) => candidate.name === propertyName)?.schema : undefined;
+      if (target.nullable || property?.type !== "string" || findViolation(property, key) !== null) {
+        this.error([...path, "oneOf", member], `Write a member under "discriminator" as an object definition without "nullable" whose required property "${propertyName}" is a string that takes its key of "mapping": ${key}`);
+      }
+    }
+  }
+
   /** Reads `title`, `description`, the marks and `nullable` of `raw`, and returns the ones the file holds. */
   private annotations(raw: YamlMap, path: Path, schema: Schema): Partial<Common> {
     const own: Partial<Common> = {};
@@ -688,6 +763,8 @@ class Loader {
     }
     if (lookup(raw, "$ref") !== undefined) return this.reference(raw, path, ctx);
     if (lookup(raw, "allOf") !== undefined) return this.allOf(raw, path, ctx);
+    const union = (["anyOf", "oneOf"] as const).find((key) => lookup(raw, key) !== undefined);
+    if (union !== undefined) return this.union(raw, union, path, ctx);
     const type = lookup(raw, "type");
     if (!TYPES.includes(type as never)) {
       this.error(
@@ -1022,7 +1099,7 @@ class Loader {
         const item = items.find((candidate) => candidate.name === name);
         if (!item) {
           this.error(at, `"${name}" in "when" matches no item directly under a location.`);
-        } else if (item.schema.type === "array" || item.schema.type === "object" || item.schema.type === "any") {
+        } else if (!["string", "integer", "number", "boolean"].includes(item.schema.type)) {
           this.error(at, 'Write an item of type string, integer, number or boolean in "when".');
         } else if (
           (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") ||
@@ -1230,6 +1307,15 @@ class Loader {
     if (requestContentType === FORM_TYPE) {
       if (locations.includes("body")) spec.requestContentType = FORM_TYPE;
       else this.error(["requestContentType"], 'Write "requestContentType" for a spec with "body" under "input".');
+    }
+    // The decoding rule reads the text of a place by the one type of its schema.
+    for (const item of items) {
+      const decoded = item.style === "deepObject" || (requestContentType === FORM_TYPE && item.location === "body");
+      if (decoded && schemasOf(item.schema).some((part) => part.type === "anyOf" || part.type === "oneOf")) {
+        this.error(["input", item.location, item.name, "schema"], 'Write the schema of a form field and of an item of the style deepObject without "anyOf" and "oneOf".');
+      }
+    }
+    if (requestContentType === FORM_TYPE) {
       if (this.errors.length > 0) return undefined;
     }
     if (language !== undefined) spec.language = language as Lang;

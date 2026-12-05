@@ -1134,3 +1134,79 @@ describe("parseSpec allOf", () => {
     expect(() => load.parseSpec(using(a))).toThrow(formatError(location));
   });
 });
+
+describe("parseSpec anyOf, oneOf and discriminator", () => {
+  const DEFINITIONS =
+    "  Card: { type: object, required: [kind, number], properties: { kind: { type: string, enum: [card, credit] }, number: { type: string } } }\n" +
+    "  Bank: { type: object, required: [kind], properties: { kind: { type: string }, branch: { type: integer } } }\n" +
+    "  Loose: { type: object, properties: { kind: { type: string } } }\n" +
+    "  Count: { type: object, required: [kind], properties: { kind: { type: integer } } }\n";
+  /** A spec with the definitions above, more of them in `more`, and the body item `a`. */
+  const using = (a: string, more = "", head = ""): string =>
+    `endpoint: sample.check\nmethod: POST\npath: /sample\n${head}definitions:\n${DEFINITIONS}${more}input:\n  body:\n    a:\n      required: false\n      schema: ${a}\n${OUTPUT}`;
+  const CARD = '{ $ref: "#/definitions/Card" }';
+  const BANK = '{ $ref: "#/definitions/Bank" }';
+  const mapped = (members: string, mapping: string) => `{ oneOf: [${members}], discriminator: { propertyName: kind, mapping: ${mapping} } }`;
+  const schemaOfItem = (text: string) => load.parseSpec(text).items[0]?.schema;
+
+  it.each([
+    { name: "anyOf with its members in file order", a: "{ anyOf: [{ type: string }, { type: integer }] }", expected: { type: "anyOf", members: [{ type: "string" }, { type: "integer" }] } },
+    { name: "oneOf with its members in file order", a: "{ oneOf: [{ type: string }, { type: integer }] }", expected: { type: "oneOf", members: [{ type: "string" }, { type: "integer" }] } },
+    {
+      name: "nullable and a key for the documents beside the list",
+      a: "{ anyOf: [{ type: string }, { type: integer }], nullable: true, description: aaa }",
+      expected: { type: "anyOf", members: [{ type: "string" }, { type: "integer" }], nullable: true, description: "aaa" },
+    },
+  ])("returns $name", ({ a, expected }) => {
+    expect(schemaOfItem(using(a))).toEqual(expected);
+  });
+
+  it("returns each key of mapping with the place of its member", () => {
+    const schema = schemaOfItem(using(mapped(`${CARD}, ${BANK}`, '{ card: "#/definitions/Card", bank: "#/definitions/Bank", credit: "#/definitions/Card" }')));
+
+    expect(schema).toMatchObject({ type: "oneOf", discriminator: { propertyName: "kind", mapping: [{ key: "card", member: 0 }, { key: "bank", member: 1 }, { key: "credit", member: 0 }] } });
+  });
+
+  it("returns a definition that holds itself in one member of 2", () => {
+    const text = using('{ $ref: "#/definitions/Expr" }', '  Expr: { anyOf: [{ type: array, minItems: 1, items: { $ref: "#/definitions/Expr" } }, { type: integer }] }\n');
+
+    expect(load.parseSpec(text).definitions?.map((definition) => definition.name)).toContain("Expr");
+  });
+
+  it.each([
+    { name: "a list of 1 member", a: "{ anyOf: [{ type: string }] }", location: "input.body.a.schema.anyOf" },
+    { name: "a value that is no list", a: "{ oneOf: { type: string } }", location: "input.body.a.schema.oneOf" },
+    { name: "a type beside the list", a: "{ anyOf: [{ type: string }, { type: integer }], type: string }", location: "input.body.a.schema.type" },
+    { name: "a discriminator beside anyOf", a: `{ anyOf: [${CARD}, ${BANK}], discriminator: { propertyName: kind, mapping: {} } }`, location: "input.body.a.schema.discriminator" },
+    { name: "an error inside a member", a: "{ anyOf: [{ type: string }, { type: text }] }", location: "input.body.a.schema.anyOf[1].type" },
+    { name: "a member of oneOf whose values all meet another member", a: "{ oneOf: [{ type: string, minLength: 2 }, { type: string }] }", location: "input.body.a.schema.oneOf[0]" },
+    { name: "a default that no member accepts", a: "{ anyOf: [{ type: string }, { type: integer }], default: true }", location: "input.body.a.schema.default" },
+    { name: "a mapping that leaves a member out", a: mapped(`${CARD}, ${BANK}`, '{ card: "#/definitions/Card" }'), location: "input.body.a.schema.discriminator.mapping" },
+    { name: "a mapping to a definition outside the list", a: mapped(`${CARD}, ${BANK}`, '{ card: "#/definitions/Card", bank: "#/definitions/Bank", loose: "#/definitions/Loose" }'), location: "input.body.a.schema.discriminator.mapping.loose" },
+    { name: "a discriminator without mapping", a: `{ oneOf: [${CARD}, ${BANK}], discriminator: { propertyName: kind } }`, location: "input.body.a.schema.discriminator" },
+    { name: "a discriminator without propertyName", a: `{ oneOf: [${CARD}, ${BANK}], discriminator: { mapping: { card: "#/definitions/Card", bank: "#/definitions/Bank" } } }`, location: "input.body.a.schema.discriminator.propertyName" },
+    {
+      name: "a member under a discriminator that is written in place",
+      a: mapped(`${CARD}, { type: object, required: [kind], properties: { kind: { type: string } } }`, '{ card: "#/definitions/Card" }'),
+      location: "input.body.a.schema.discriminator.mapping",
+    },
+    { name: "a member whose property is optional", a: mapped(`${CARD}, { $ref: "#/definitions/Loose" }`, '{ card: "#/definitions/Card", loose: "#/definitions/Loose" }'), location: "input.body.a.schema.oneOf[1]" },
+    { name: "a member whose property is no string", a: mapped(`${CARD}, { $ref: "#/definitions/Count" }`, '{ card: "#/definitions/Card", count: "#/definitions/Count" }'), location: "input.body.a.schema.oneOf[1]" },
+    { name: "a member whose property rejects its key", a: mapped(`${CARD}, ${BANK}`, '{ debit: "#/definitions/Card", bank: "#/definitions/Bank" }'), location: "input.body.a.schema.oneOf[0]" },
+    {
+      name: "a definition that holds itself in each member",
+      a: '{ $ref: "#/definitions/Expr" }',
+      more: '  Expr: { anyOf: [{ type: array, minItems: 1, items: { $ref: "#/definitions/Expr" } }, { type: object, required: [of], properties: { of: { $ref: "#/definitions/Expr" } } }] }\n',
+      location: "definitions.Expr",
+    },
+    { name: "a union under a form field", a: "{ type: object, properties: { b: { anyOf: [{ type: string }, { type: integer }] } } }", head: "requestContentType: application/x-www-form-urlencoded\n", location: "input.body.a.schema" },
+  ])("raises $name", ({ a, more, head, location }) => {
+    expect(() => load.parseSpec(using(a, more, head))).toThrow(formatError(location));
+  });
+
+  it("raises a union in the when of a rule", () => {
+    const text = `${using("{ anyOf: [{ type: string }, { type: integer }] }")}rules:\n  - id: r\n    when: { a: x }\n    require: [a]\n`;
+
+    expect(() => load.parseSpec(text)).toThrow(formatError("rules[0].when.a"));
+  });
+});

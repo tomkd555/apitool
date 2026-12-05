@@ -723,3 +723,33 @@ describe("documents of a schema written as allOf", () => {
     expect(result.valid).toBe(true);
   });
 });
+
+describe("documents of anyOf, oneOf and discriminator", () => {
+  const spec = fixtureSpec("composition.forms");
+  const operation = () => parse(docs.openapiDocument([{ spec, rows: buildMatrix(spec) }])).paths["/pets"].post;
+  const body = () => operation().requestBody.content["application/json"].schema.properties;
+  const REF = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+  const TARGET = (name: string) => `#/components/schemas/${name}`;
+  /** The schema of the body item `a` of a spec, written as `schema`, in the OpenAPI document. */
+  const written = (schema: string) => {
+    const other = parseSpec(`endpoint: sample.check\nmethod: POST\npath: /sample\ninput:\n  body:\n    a: { required: false, schema: ${schema} }\noutput:\n  accepted: { status: 200, schema: { type: object } }\n  rejected: { status: 400, schema: { type: object } }\n`);
+    return parse(docs.openapiDocument([{ spec: other, rows: buildMatrix(other) }])).paths["/sample"].post.requestBody.content["application/json"].schema.properties.a;
+  };
+
+  it.each([
+    { name: "the members of anyOf for a query item", read: () => operation().parameters[0].schema, expected: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", minLength: 2 }] } },
+    {
+      name: "the members of oneOf with the discriminator and the place of each definition",
+      read: () => body().source,
+      expected: { oneOf: [REF("Card"), REF("Bank")], discriminator: { propertyName: "kind", mapping: { card: TARGET("Card"), credit: TARGET("Card"), bank: TARGET("Bank") } } },
+    },
+    { name: "null as one more member of a nullable anyOf", read: () => body().contact, expected: { anyOf: [{ type: "string", minLength: 3 }, { type: "integer", minimum: 1 }, REF("Animal"), { type: "null" }] } },
+    {
+      name: "null beside a nullable oneOf, outside its list",
+      read: () => written("{ oneOf: [{ type: string }, { type: integer }], nullable: true, description: aaa }"),
+      expected: { anyOf: [{ oneOf: [{ type: "string" }, { type: "integer" }] }, { type: "null" }], description: "aaa" },
+    },
+  ])("writes $name in the OpenAPI document", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+});

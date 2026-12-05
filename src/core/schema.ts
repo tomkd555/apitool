@@ -91,7 +91,24 @@ export interface AnySchema extends Common {
   type: "any";
 }
 
-export type Schema = StringSchema | NumericSchema | BooleanSchema | ArraySchema | ObjectSchema | AnySchema;
+/**
+ * A schema written as `anyOf` or `oneOf`: a value meets one member or more, or exactly one. With `discriminator`,
+ * the text of one property of the value selects the member that judges it.
+ */
+export interface UnionSchema extends Common {
+  type: "anyOf" | "oneOf";
+  /** In file order. */
+  members: Schema[];
+  discriminator?: Discriminator;
+}
+
+export interface Discriminator {
+  propertyName: string;
+  /** Each key with the place of its member in `members`, in file order. */
+  mapping: Array<{ key: string; member: number }>;
+}
+
+export type Schema = StringSchema | NumericSchema | BooleanSchema | ArraySchema | ObjectSchema | AnySchema | UnionSchema;
 
 export const STYLES = ["json", "form", "csv", "deepObject"] as const;
 /** A written form of a query array or object other than JSON text. */
