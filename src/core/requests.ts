@@ -621,7 +621,11 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
     // An integer that no double holds, as the text of a number item: a reader that keeps every digit for the integers of 64 bits hands it over as such an integer.
     const wide = spec.items.some((item) => schemasOf(item.schema).some(isInt64));
     const float = wide ? outsideBody.find((item) => item.schema.type === "number") : undefined;
-    if (float) add(wire(float, "9007199254740993"));
+    if (float) {
+      add(wire(float, "9007199254740993"));
+      // A number with a fraction is no integer text, so a reader that keeps every digit leaves it as a number.
+      add(wire(float, "1.5"));
+    }
     // When the first typed item is required, its missing text and its text that is no JSON both give a rejected response, so an optional typed item carries the text `abc` too.
     const optionalTyped = typed?.required ? outsideBody.find((item) => item.schema.type !== "string" && !item.required) : undefined;
     if (optionalTyped) add(wire(optionalTyped, "abc"));
@@ -669,9 +673,15 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
         add(put(parts.join(";")));
         add(put(` ${parts.join(" ;\t")}\t`));
         add(put(`;${parts.join(";;")};`));
-        // A part without "=" holds no cookie.
+        // More than one space or tab around a part, and spaces inside a text.
+        add(put(`  \t ${parts.join(" \t ; \t ")} \t  `));
+        add(put([`${name}=${text} ${text}`, ...others].join("; ")));
+        // A part without "=" holds no cookie, and leaves the cookie of its name as it is.
         add(put([...parts, "apitool"].join("; ")));
         add(put([name, ...others].join("; ")));
+        add(put([...parts, name].join("; ")));
+        // Another header before the one that holds the cookies.
+        add(derive(put(parts.join("; ")), (request) => void (request.header = { [unusedName(spec, "header", "X-Apitool-Unknown")]: "abc", ...request.header })));
         // The last text of a name that the header repeats.
         add(put([`${name}=apitool_x`, ...parts].join("; ")));
         add(put([...parts, `${name}=apitool_x`].join("; ")));
@@ -867,6 +877,9 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
     return request;
   };
   out.push(typed(`${MULTIPART_TYPE}; boundary=${BOUNDARY}`, asciiLower(CONTENT_TYPE)), typed(undefined));
+  const crowded = structuredClone(whole);
+  crowded.header = { [unusedName(spec, "header", "X-Apitool-Unknown")]: "abc", ...crowded.header };
+  out.push(crowded);
   for (const text of [
     `Multipart/Form-Data; Boundary=${BOUNDARY}`,
     `${MULTIPART_TYPE}; boundary="${BOUNDARY}"`,
@@ -881,8 +894,16 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
     `application/json; boundary=${BOUNDARY}`,
     `${MULTIPART_TYPE}; boundary=${BOUNDARY.slice(0, -1)}`,
     `${MULTIPART_TYPE}; boundary=${BOUNDARY}x`,
+    `  \t ${MULTIPART_TYPE} \t ;  \t boundary=${BOUNDARY} \t  `,
   ]) {
     out.push(typed(text));
+  }
+  // Boundaries with quotes and spaces: the quotes come off a boundary that starts and ends with one, and the boundary is empty only if its text is.
+  for (const [text, boundary] of [['"a b"', "a b"], ['x"', 'x"'], ['"x', '"x'], ['""', '""'], ["", ""], ['x"y"', 'x"y"'], ['"a"b', '"a"b']] as const) {
+    const request = structuredClone(whole);
+    putBytes(request, multipartBody(parts, boundary));
+    request.header[CONTENT_TYPE] = `${MULTIPART_TYPE}; boundary=${text}`;
+    out.push(request);
   }
 
   // The lines of the boundary: text before the first and after the last, a body that ends without the last, and line ends of another kind.
@@ -902,6 +923,8 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
     `${raw.slice(0, -last.length)}--${BOUNDARY}\r\n`,
     raw.replaceAll("\r\n", "\n"),
     raw.replace(`--${BOUNDARY}\r\n`, `--${BOUNDARY} \r\n`),
+    // Two characters in place of the line end after the boundary line.
+    raw.replace(`--${BOUNDARY}\r\n`, `--${BOUNDARY}xx`),
   ]) {
     out.push(body(bytes));
   }
@@ -928,6 +951,10 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
     [`X-Content-Disposition: form-data; name="apitool_x"`, line],
     [`Content-Disposition: form-data; name="apitool_x"`, line],
     [`Content-Disposition: attachment; ${quoted}`],
+    [`Content-Disposition: \t form-data \t ;  \t ${quoted} \t  `],
+    ["Content-Disposition", line],
+    [`Content-Disposition: form-data; name="${name}x`],
+    [`Content-Disposition: form-data; name=x${name}"`],
     ["Content-Disposition: form-data"],
     [`Content-Disposition: form-data; name=${name}`],
     [`Content-Disposition: form-data; name="${name}`],
@@ -939,6 +966,17 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
     [""],
   ]) {
     out.push(swapped({ head: head.join("\r\n"), content: chosen.content }));
+  }
+  // A part of another name, which the reading leaves out when it holds: the lines of its content are no headers, a part without an empty line after its headers is no part, and a colon in its name makes it another name.
+  const extra = partHead("apitool_x");
+  out.push(
+    send([...parts, { head: "Content-Type: text/plain", content: extra }]),
+    body(`${raw.slice(0, -last.length)}--${BOUNDARY}\r\n${extra}Z\r\n${last}`),
+    send([...parts, { head: `Content-Disposition: form-data; name=":${name}"`, content: "a" }]),
+  );
+  // Content that is no UTF-8 text, in each part of text.
+  for (const part of parts) {
+    if (!isFile(part)) out.push(send(parts.map((other) => (other === part ? { head: part.head, content: "ÿ" } : other))));
   }
   for (const content of ["", `${chosen.content}\r\n`, `${chosen.content}\r\n--`, `a--${BOUNDARY}`, "ÿ", toBytes("aé"), toBytes("﻿a"), "abc", '"1"', "1"]) {
     out.push(swapped({ head: chosen.head, content }));
