@@ -4,7 +4,7 @@ export type Location = (typeof LOCATIONS)[number];
 export const FORMATS = ["date", "date-time", "uuid"] as const;
 export type Format = (typeof FORMATS)[number];
 
-export const METHODS = ["GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE"] as const;
+export const METHODS = ["GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE", "QUERY"] as const;
 
 export const LANGS = ["typescript", "python", "java"] as const;
 export type Lang = (typeof LANGS)[number];
@@ -213,6 +213,8 @@ export interface Spec {
   deprecated?: boolean;
   /** The security schemes that grant access to the endpoint, any one of them, in file order. */
   security?: SecurityScheme[];
+  /** The URLs of the servers that offer the endpoint, in file order. Present only when the spec file has the key. */
+  servers?: string[];
   /** Present for a spec whose body is form text in place of JSON. */
   requestContentType?: typeof FORM_TYPE;
   /** The definitions of the spec file, in file order, each with its schema on the sides that refer to it. */

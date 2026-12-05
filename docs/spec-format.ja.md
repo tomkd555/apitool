@@ -87,6 +87,7 @@ output:
 | `tags` | 任意 | 文書でエンドポイントを分類するタグ |
 | `deprecated` | 任意 | 呼び出し側が使用をやめるべきエンドポイントは `true` |
 | `security` | 任意 | エンドポイントへのアクセスを許可するセキュリティスキーム |
+| `servers` | 任意 | エンドポイントを提供するサーバーの URL |
 | `requestContentType` | 任意 | リクエストボディの形式。既定値の `application/json` か、`application/x-www-form-urlencoded` を記述します。 |
 | `combination` | 任意 | `2` または `3`。既定値は `2` です。 |
 | `language` | 任意 | `typescript`、`python`、`java` のいずれか。生成するコードの言語です。 |
@@ -107,8 +108,10 @@ output:
 次のいずれかの HTTP メソッドを、英大文字で記述します。
 
 ```text
-GET  PUT  POST  DELETE  OPTIONS  HEAD  PATCH  TRACE
+GET  PUT  POST  DELETE  OPTIONS  HEAD  PATCH  TRACE  QUERY
 ```
+
+`QUERY` は、OpenAPI 3.2 のメソッドです。登録したエンドポイントに `QUERY` がある場合、`export-openapi` は OpenAPI 3.2.0 の文書を出力します。
 
 ### `path`
 
@@ -187,6 +190,20 @@ security:
 また、`oauth2` のスキームの `scopes` には、そのスキームのいずれかのフローが提供するスコープを記述します。
 
 `export-openapi` は、各スキームを `components.securitySchemes` に1回出力します。また、オペレーションの `security` には、エンドポイントのスキームとスコープを出力します。ただし、2つのエンドポイントが同じ `id` を異なる内容で定義している場合、`export-openapi` は失敗します。
+
+### `servers`
+
+`servers` には、エンドポイントを提供するサーバーの URL を列挙します。このキーは文書に出力され、生成されるコードは、キーの有無で変わりません。
+
+```yaml
+servers:
+  - https://api.example.com/v1
+  - https://sandbox.example.com/v1
+```
+
+- 値は、重複のない1つ以上の文字列の配列です。URL には、空白文字、`{`、`}` を記述できません。
+- `export-openapi` は、登録したすべてのエンドポイントの URL を、OpenAPI の文書の `servers` に出力します。各 URL は、エンドポイントの順に1回ずつ出力されます。
+- Markdown の文書は、エンドポイントの URL を、そのエンドポイントの節に列挙します。
 
 ### `requestContentType`
 
@@ -1031,10 +1048,10 @@ Azure Functions のハンドラーを生成するには、メソッドとボデ�
 
 | 条件 | 場所 | メッセージ |
 | --- | --- | --- |
-| `method` が `TRACE` 以外のメソッドであること | `method` | `Write a method other than TRACE for an Azure Functions handler.` |
+| `method` が `TRACE` と `QUERY` 以外のメソッドであること | `method` | `Write a method other than <method> for an Azure Functions handler.` |
 | `method` が `GET` または `HEAD` の仕様は、`input` に `body` を記述しないこと | `input.body` | `Leave "body" out of a GET or HEAD endpoint for an Azure Functions handler.` |
 
-この2つの条件は、`azure-functions` の場合に適用されます。`aws-lambda` の場合は、`TRACE` の仕様と、`GET` または `HEAD` で `body` を持つ仕様からも、ハンドラーが生成されます。
+この2つの条件は、`azure-functions` の場合に適用されます。`aws-lambda` の場合は、`TRACE` または `QUERY` の仕様と、`GET` または `HEAD` で `body` を持つ仕様からも、ハンドラーが生成されます。
 
 `register-endpoint` をはじめ、仕様を読み込むすべての操作は、仕様ファイルに記述した `platform` の条件を確認し、エラーを `line` 付きで返します。引数 `platform` でプラットフォームを指定した場合は、`generate-stubs`、`generate-tests`、`verify` がそのプラットフォームの条件を確認します。このエラーには `line` がありません。
 
@@ -1383,7 +1400,7 @@ Python のテストは、次のリクエストも送信します。
 
 `schema` と `examples` は、メディアタイプのオブジェクトに移ります。ほかのパラメーターと、`platform` のない仕様のパラメーターは、`schema` で出力されます。
 
-出力される文書は OpenAPI 3.1.0 で、仕様の次のキーは別の形式で出力されます。
+出力される文書は OpenAPI 3.1.0 で、`QUERY` のエンドポイントがある場合は 3.2.0 です。仕様の次のキーは、別の形式で出力されます。
 
 | 仕様の記述 | OpenAPI の文書での形式 |
 | --- | --- |

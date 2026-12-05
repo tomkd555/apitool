@@ -884,3 +884,48 @@ describe("documents of a schema written as not", () => {
     expect(row).toContain('"enum":["aaa","bbb"]');
   });
 });
+
+describe("documents of the method QUERY and of servers", () => {
+  const endpoint = (name: string, method: string, servers: string) => {
+    const spec = parseSpec(`endpoint: ${name}
+method: ${method}
+path: /${name.replace(".", "/")}
+${servers}output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+    return { spec, rows: buildMatrix(spec) };
+  };
+  const posting = [endpoint("aaa.bbb", "POST", "servers: [https://bbb.example/v1, https://aaa.example]\n"), endpoint("aaa.ccc", "POST", "servers: [https://aaa.example, https://ccc.example]\n"), endpoint("aaa.ddd", "POST", "")];
+  const querying = [endpoint("aaa.bbb", "QUERY", ""), endpoint("aaa.ccc", "POST", "")];
+
+  it.each([
+    { name: "the version 3.1.0 for endpoints without the method QUERY", read: () => parse(docs.openapiDocument(posting)).openapi, expected: "3.1.0" },
+    { name: "the version 3.2.0 for a document with the method QUERY", read: () => parse(docs.openapiDocument(querying)).openapi, expected: "3.2.0" },
+    { name: "the operation of the method QUERY under the key query of its path", read: () => parse(docs.openapiDocument(querying)).paths["/aaa/bbb"].query.operationId, expected: "aaa.bbb" },
+    {
+      name: "each URL of the endpoints once, in the order of its first endpoint",
+      read: () => parse(docs.openapiDocument(posting)).servers,
+      expected: [{ url: "https://bbb.example/v1" }, { url: "https://aaa.example" }, { url: "https://ccc.example" }],
+    },
+    { name: "no servers for endpoints without the key", read: () => Object.hasOwn(parse(docs.openapiDocument(querying)), "servers"), expected: false },
+  ])("writes $name in the OpenAPI document", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+
+  it.each([
+    { name: "a document of the version 3.2.0 with the method QUERY", given: querying },
+    { name: "a document with servers", given: posting },
+  ])("writes $name that the OpenAPI schema accepts", async ({ given }) => {
+    const result = await new Validator().validate(parse(docs.openapiDocument(given)));
+
+    expect(result).toMatchObject({ valid: true });
+  });
+
+  it.each([
+    { name: "the first URL of an endpoint", expected: "`https://bbb.example/v1`" },
+    { name: "the last URL of an endpoint", expected: "`https://ccc.example`" },
+  ])("returns $name in the Markdown document", ({ expected }) => {
+    expect(docs.markdownDocument(posting)).toContain(expected);
+  });
+});

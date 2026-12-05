@@ -330,7 +330,11 @@ export function openapiDocument(endpoints: Endpoint[]): string {
   if (schemas.size > 0) parts.schemas = Object.fromEntries([...schemas].map(([name, { object }]) => [name, object]));
   if (schemes.size > 0) parts.securitySchemes = Object.fromEntries([...schemes].map(([id, { object }]) => [id, object]));
   const components = Object.keys(parts).length === 0 ? {} : { components: parts };
-  return stringify({ openapi: "3.1.0", info: { title: "API specification", version: "1.0.0" }, paths, ...components }, { lineWidth: 0, aliasDuplicateObjects: false });
+  const urls = [...new Set(endpoints.flatMap(({ spec }) => spec.servers ?? []))];
+  const servers = urls.length === 0 ? {} : { servers: urls.map((url) => ({ url })) };
+  // A path item holds the method QUERY from OpenAPI 3.2 on.
+  const openapi = endpoints.some(({ spec }) => spec.method === "QUERY") ? "3.2.0" : "3.1.0";
+  return stringify({ openapi, info: { title: "API specification", version: "1.0.0" }, ...servers, paths, ...components }, { lineWidth: 0, aliasDuplicateObjects: false });
 }
 
 function constraints(schema: Schema): string {
@@ -454,6 +458,7 @@ export function markdownDocument(endpoints: Endpoint[]): string {
     if (spec.description !== undefined) lines.push(spec.description, "");
     if (spec.tags !== undefined) lines.push(`Tags: ${spec.tags.map((tag) => code(tag)).join(", ")}`, "");
     if (spec.deprecated === true) lines.push("Deprecated.", "");
+    if (spec.servers !== undefined) lines.push(`Servers: ${spec.servers.map((url) => code(url)).join(", ")}`, "");
     if (spec.requestContentType !== undefined) lines.push(`Request body: ${code(spec.requestContentType)}`, "");
     if (spec.security !== undefined) {
       lines.push("### Security", "", "Any one of these schemes grants access.", "");

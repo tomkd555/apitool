@@ -48,8 +48,9 @@ function isObject(value: unknown): value is { [key: string]: Json } {
 export function handlerProblems(spec: Spec, platform: Platform): ErrorItem[] {
   const problems: ErrorItem[] = [];
   if (platform === "azure-functions") {
-    if (spec.method === "TRACE") {
-      problems.push({ code: "spec_format", message: "Write a method other than TRACE for an Azure Functions handler.", location: "method" });
+    // The HTTP trigger of the Azure Functions libraries lists its methods, and these two are outside the list of one language or more.
+    if (spec.method === "TRACE" || spec.method === "QUERY") {
+      problems.push({ code: "spec_format", message: `Write a method other than ${spec.method} for an Azure Functions handler.`, location: "method" });
     }
     if ((spec.method === "GET" || spec.method === "HEAD") && spec.locations.includes("body")) {
       problems.push({ code: "spec_format", message: 'Leave "body" out of a GET or HEAD endpoint for an Azure Functions handler.', location: "input.body" });

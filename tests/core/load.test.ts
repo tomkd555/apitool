@@ -1373,3 +1373,43 @@ describe("parseSpec not", () => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
 });
+
+describe("parseSpec method QUERY", () => {
+  const querying = (more = ""): string => `endpoint: sample.check\nmethod: QUERY\npath: /sample\n${more}input:\n  body:\n    a:\n      required: true\n      schema: { type: boolean }\n${OUTPUT}`;
+
+  it.each([
+    { name: "QUERY without a platform", text: querying() },
+    { name: "QUERY under aws-lambda", text: querying("language: typescript\nplatform: aws-lambda\n") },
+  ])("returns the method of $name", ({ text }) => {
+    expect(load.parseSpec(text).method).toBe("QUERY");
+  });
+
+  it("raises the method QUERY under azure-functions", () => {
+    expect(() => load.parseSpec(querying("language: typescript\nplatform: azure-functions\n"))).toThrow(formatError("method"));
+  });
+});
+
+describe("parseSpec servers", () => {
+  const serving = (servers: string): string => specWith("a:\n  required: true\n  schema: { type: boolean }", `servers: ${servers}\n`);
+
+  it.each([
+    { name: "the URLs in file order", text: serving("[https://bbb.example/v1, https://aaa.example]"), expected: ["https://bbb.example/v1", "https://aaa.example"] },
+    { name: "a URL that is a path", text: serving("[/v1]"), expected: ["/v1"] },
+    { name: "undefined for a spec without the key", text: specWith("a:\n  required: true\n  schema: { type: boolean }"), expected: undefined },
+  ])("returns $name", ({ text, expected }) => {
+    expect(load.parseSpec(text).servers).toEqual(expected);
+  });
+
+  it.each([
+    { name: "a string as servers", text: serving("https://aaa.example"), error: formatError("servers") },
+    { name: "servers without a URL", text: serving("[]"), error: formatError("servers") },
+    { name: "a URL written twice", text: serving("[https://aaa.example, https://aaa.example]"), error: formatError("servers") },
+    { name: "a number among the URLs", text: serving("[https://aaa.example, 1]"), error: formatError("servers") },
+    { name: "an empty URL", text: serving('[""]'), error: formatError("servers") },
+    { name: "a mapping as a URL", text: serving("[{ url: https://aaa.example }]"), error: formatError("servers") },
+    { name: "a URL with a space", text: serving('["https://aaa.example/a b"]'), error: formatError("servers[0]") },
+    { name: "a URL with a variable in braces", text: serving('[https://aaa.example, "https://{region}.aaa.example"]'), error: formatError("servers[1]") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});

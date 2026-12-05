@@ -87,6 +87,7 @@ output:
 | `tags` | no | The tags that group the endpoint in the documents |
 | `deprecated` | no | `true` or `false`: whether the endpoint is deprecated |
 | `security` | no | The security schemes that grant access to the endpoint |
+| `servers` | no | The URLs of the servers that offer the endpoint |
 | `requestContentType` | no | `application/json`, which is the default, or `application/x-www-form-urlencoded`: the form of the request body |
 | `combination` | no | `2` or `3`; the default is `2` |
 | `language` | no | `typescript`, `python` or `java`: the language of the generated code |
@@ -107,8 +108,10 @@ The spec file and the generated files take their names from this identifier, and
 An HTTP method in upper case, one of:
 
 ```text
-GET  PUT  POST  DELETE  OPTIONS  HEAD  PATCH  TRACE
+GET  PUT  POST  DELETE  OPTIONS  HEAD  PATCH  TRACE  QUERY
 ```
+
+`QUERY` is a method of OpenAPI 3.2. When a registered endpoint has it, `export-openapi` writes the document as OpenAPI 3.2.0.
 
 ### `path`
 
@@ -187,6 +190,20 @@ The flows of an `oauth2` scheme are `implicit`, `password`, `clientCredentials` 
 Each scope under the `scopes` of an `oauth2` scheme is a scope that one of its flows offers.
 
 `export-openapi` writes each scheme once under `components.securitySchemes`, and the `security` of the operation holds the schemes of the endpoint with their scopes. It fails when two endpoints define one `id` in different ways.
+
+### `servers`
+
+`servers` lists the URLs of the servers that offer the endpoint. The key goes to the documents, and the generated code is the same with and without it.
+
+```yaml
+servers:
+  - https://api.example.com/v1
+  - https://sandbox.example.com/v1
+```
+
+- The value is a list of one or more strings that differ from each other. A URL with white space, `{` or `}` is an error.
+- `export-openapi` writes the URLs of all registered endpoints under `servers` of the OpenAPI document. Each URL appears once, in the order of the endpoints.
+- The Markdown document lists the URLs of an endpoint in the section of that endpoint.
 
 ### `requestContentType`
 
@@ -1025,10 +1042,10 @@ An Azure Functions handler also requires a method and a body that the platform a
 
 | Condition | Location | Message |
 | --- | --- | --- |
-| `method` is a method other than `TRACE` | `method` | `Write a method other than TRACE for an Azure Functions handler.` |
+| `method` is a method other than `TRACE` and `QUERY` | `method` | `Write a method other than <method> for an Azure Functions handler.` |
 | A spec whose `method` is `GET` or `HEAD` leaves `body` out of `input` | `input.body` | `Leave "body" out of a GET or HEAD endpoint for an Azure Functions handler.` |
 
-These two conditions apply to `azure-functions` alone. For `aws-lambda`, a spec with `TRACE`, or with `GET` or `HEAD` and a `body`, gets a handler.
+These two conditions apply to `azure-functions` alone. For `aws-lambda`, a spec with `TRACE` or `QUERY`, or with `GET` or `HEAD` and a `body`, gets a handler.
 
 `register-endpoint` and every other operation that reads the spec check the conditions for the `platform` that the spec file declares, and they report the errors with `line`. When the `platform` argument chooses the platform, `generate-stubs`, `generate-tests` and `verify` check the conditions for that platform and report the errors without `line`.
 
@@ -1346,7 +1363,7 @@ When the spec declares `platform`, `export-openapi` writes a path, query or head
 
 `schema` and `examples` move into the media type object. Every other parameter, and every parameter of a spec without `platform`, is written with `schema`.
 
-The document is OpenAPI 3.1.0, and some keys of a spec take another form in it:
+The document is OpenAPI 3.1.0, or 3.2.0 when an endpoint has the method `QUERY`. Some keys of a spec take another form in it:
 
 | In the spec | In the OpenAPI document |
 | --- | --- |

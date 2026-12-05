@@ -1273,6 +1273,7 @@ class Loader {
       "tags",
       "deprecated",
       "security",
+      "servers",
       "requestContentType",
       "combination",
       "language",
@@ -1320,6 +1321,11 @@ class Loader {
     const deprecated = lookup(root, "deprecated");
     if (deprecated !== undefined && typeof deprecated !== "boolean") this.error(["deprecated"], FLAG_MESSAGE("deprecated"));
     const security = this.security(root);
+    const servers = this.texts(root, "servers", []);
+    if (servers?.length === 0) this.error(["servers"], 'Write one or more URLs in "servers".');
+    servers?.forEach((url, index) => {
+      if (/[\s{}]/.test(url)) this.error(["servers", index], 'Write a URL without white space, "{" and "}" in "servers".');
+    });
     const requestContentType = lookup(root, "requestContentType") === undefined ? JSON_TYPE : this.member(root, "requestContentType", [], [JSON_TYPE, FORM_TYPE]);
 
     const rawDefinitions = lookup(root, "definitions");
@@ -1409,6 +1415,7 @@ class Loader {
     if (tags !== undefined) spec.tags = tags;
     if (typeof deprecated === "boolean") spec.deprecated = deprecated;
     if (security !== undefined) spec.security = security;
+    if (servers !== undefined) spec.servers = servers;
     if (definitions.length > 0) spec.definitions = definitions;
     if (requestContentType === FORM_TYPE) {
       if (locations.includes("body")) spec.requestContentType = FORM_TYPE;
