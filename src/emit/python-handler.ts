@@ -1,4 +1,5 @@
 import { shapedDefinitions } from "../core/depth.js";
+import { fromText } from "../core/json.js";
 import { findViolation } from "../core/judge.js";
 import { BINARY_TYPE, bodyForm, defaultResponse, hasFormBody, hasReplies, hasStyles, headerTypeOf, isBinary, type Item, type Json, type Location, MULTIPART_TYPE, type OutputDef, partSchema, type Platform, type ResponseDef, responsesOf, rootItem, type Schema, type Spec, snakeName, styleElement, targetParts, TEXT_TYPE } from "../core/schema.js";
 import { CodeWriter, featuresOf, type GeneratedFile, replyHolds, stylesOf } from "./code.js";
@@ -638,6 +639,7 @@ function multipartLines(spec: Spec): string[] {
 function lambdaModule(spec: Spec): string[] {
   const hasBody = spec.locations.includes("body");
   const root = rootItem(spec) !== undefined;
+  const required = spec.items.some((item) => item.location === "body" && item.required);
   const bytes = hasByteBody(spec);
   const { items: styled, paired, form } = stylesOf(spec);
   const imports = [
@@ -741,14 +743,14 @@ function lambdaModule(spec: Spec): string[] {
             "    if fields is not None:",
             '        value["body"] = fields',
           ]
-        : root
+        : root || required
           ? [
-              '    text = event.get("body")',
-              "    if text:",
-              '        decoded = _decode(text) if event.get("isBase64Encoded") is True else text',
-              "        parsed = _NOT_JSON if decoded is None else _read(decoded)",
-              "        if parsed is not _NOT_JSON:",
-              '            value["body"] = parsed',
+              // The empty text is no JSON, so a missing body takes its way and stays out of the input.
+              '    text = event.get("body") or str()',
+              '    decoded = _decode(text) if event.get("isBase64Encoded") is True else text',
+              "    parsed = _NOT_JSON if decoded is None else _read(decoded)",
+              "    if parsed is not _NOT_JSON:",
+              '        value["body"] = parsed',
             ]
           : [
             '    text = event.get("body")',
@@ -825,6 +827,7 @@ const routeOf = (spec: Spec): string => spec.path.replace(/^\//, "");
 function azureModule(spec: Spec): string[] {
   const hasBody = spec.locations.includes("body");
   const root = rootItem(spec) !== undefined;
+  const required = spec.items.some((item) => item.location === "body" && item.required);
   const bytes = hasByteBody(spec);
   const { items: styled, form } = stylesOf(spec);
   const imports = [
@@ -889,14 +892,13 @@ function azureModule(spec: Spec): string[] {
             "    if fields is not None:",
             '        value["body"] = fields',
           ]
-        : root
+        : root || required
           ? [
-              "    raw = req.get_body()",
-              "    if raw:",
-              "        decoded = _utf8(raw)",
-              "        parsed = _NOT_JSON if decoded is None else _read(decoded)",
-              "        if parsed is not _NOT_JSON:",
-              '            value["body"] = parsed',
+              // The empty text is no JSON, so the body stays out of the input as it does for a missing body.
+              "    decoded = _utf8(req.get_body() or bytes())",
+              "    parsed = _NOT_JSON if decoded is None else _read(decoded)",
+              "    if parsed is not _NOT_JSON:",
+              '        value["body"] = parsed',
             ]
           : [
             "    raw = req.get_body()",
@@ -953,7 +955,7 @@ function azureModule(spec: Spec): string[] {
 
 /** The model class of each response whose schema is an object and accepts its sample in the request case file text `requests`, as the validator module names it. */
 export function modelEntries(spec: Spec, requests: string): Array<[string, string]> {
-  return modelEntriesOf(spec, JSON.parse(requests) as CaseFile);
+  return modelEntriesOf(spec, fromText(requests) as unknown as CaseFile);
 }
 
 function modelEntriesOf(spec: Spec, file: CaseFile): Array<[string, string]> {
@@ -1400,6 +1402,21 @@ function lambdaFlavor(spec: Spec): Flavor {
             "    response = handler(**_callbacks(calls, False))(request, object())",
             '    assert response["statusCode"] == REJECTED_STATUS',
             '    assert [call[0] for call in calls] == ["rejected"]',
+            // An event that marks Base64 and holds no body: the handler reads the missing body as the empty text.
+            ...(spec.requestContentType === undefined && (rootItem(spec) !== undefined || spec.items.some((item) => item.location === "body" && item.required))
+              ? [
+                  "",
+                  "",
+                  ACCEPTED_PARAMETER,
+                  "def test_handler_base64_event_without_body_returns_rejected(case):",
+                  '    request = _event(case, "2.0")',
+                  "    request.update(body=None, isBase64Encoded=True)",
+                  "    calls = []",
+                  "    response = handler(**_callbacks(calls, False))(request, object())",
+                  '    assert response["statusCode"] == REJECTED_STATUS',
+                  '    assert [call[0] for call in calls] == ["rejected"]',
+                ]
+              : []),
             ...(hasFormBody(spec)
               ? [
                   "",
@@ -1582,7 +1599,7 @@ function azureFlavor(spec: Spec): Flavor {
 
 function testModule(spec: Spec, flavor: Flavor, requests: string): string[] {
   const module = `${snakeName(spec.endpoint)}_${SUFFIX[flavor.platform]}`;
-  const file = JSON.parse(requests) as CaseFile;
+  const file = fromText(requests) as unknown as CaseFile;
   const models = modelEntriesOf(spec, file);
   const kinds = new Set(models.map(([target]) => targetParts(target).kind));
   const imported = [...(kinds.has("accepted") ? ["Accepted"] : []), "Input", ...(kinds.has("rejected") ? ["Rejected"] : []), ...(kinds.has("rule") ? ["RULE_RESPONSES"] : []), ...(kinds.has("other") ? ["OTHER_RESPONSES"] : [])];

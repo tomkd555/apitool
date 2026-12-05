@@ -1,7 +1,7 @@
 import { decOf } from "../core/decimal.js";
 import { LEVEL_LIMIT, refersToItself } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { bodyForm, camelName, type Definition, definitionSchema, type Item, type Json, type ObjectSchema, type ResponseDef, rootItem, type Schema, snakeName, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
+import { bodyForm, camelName, type Definition, definitionSchema, isInt64, type Item, type Json, type ObjectSchema, type ResponseDef, rootItem, type Schema, snakeName, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
 import { outputRows, whenValue } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
@@ -13,7 +13,7 @@ export const quote = (text: string): string => JSON.stringify(text);
 function literal(value: Json): string {
   if (value === null) return "None";
   if (typeof value === "boolean") return value ? "True" : "False";
-  if (typeof value === "number") return String(value);
+  if (typeof value === "number" || typeof value === "bigint") return String(value);
   if (typeof value === "string") return quote(value);
   if (Array.isArray(value)) return `[${value.map(literal).join(", ")}]`;
   return `{${Object.entries(value)
@@ -70,7 +70,7 @@ const adapterName = (definition: string): string => `_${definition}_ADAPTER`;
 /** Builds the model classes of one validator module, nested models first. */
 class Models {
   readonly classes: string[][] = [];
-  readonly uses = { annotated: false, levels: false, reentered: false, adapter: false, aliasType: false, union: false, members: false, oneOf: false, selected: false, string: false, integer: false, number: false, multiple: false, date: false, dateTime: false, uuid: false, literal: false, optional: false, nullable: false, nullWritten: false, additional: false, collected: false, patterned: false, counted: false, negated: false, member: false, unique: false };
+  readonly uses = { annotated: false, levels: false, reentered: false, adapter: false, aliasType: false, union: false, members: false, oneOf: false, selected: false, string: false, integer: false, int64: false, number: false, multiple: false, date: false, dateTime: false, uuid: false, literal: false, optional: false, nullable: false, nullWritten: false, additional: false, collected: false, patterned: false, counted: false, negated: false, member: false, unique: false };
   private readonly classNames = new Names();
   /** The name of the class or alias of each definition. */
   private readonly defined = new Map<string, string>();
@@ -218,9 +218,11 @@ class Models {
       case "integer":
       case "number": {
         const integer = schema.type === "integer";
-        if (integer) this.uses.integer = true;
+        const check = !integer ? "_number" : isInt64(schema) ? "_int64" : "_integer";
+        if (check === "_integer") this.uses.integer = true;
+        else if (check === "_int64") this.uses.int64 = true;
         else this.uses.number = true;
-        const extras: string[] = [`BeforeValidator(${integer ? "_integer" : "_number"})`];
+        const extras: string[] = [`BeforeValidator(${check})`];
         if (schema.const !== undefined) {
           extras.push(field(`ge=${schema.const}, le=${schema.const}`));
           return annotated([integer ? "int" : "float"], extras);
@@ -481,6 +483,17 @@ const HELPERS = {
     "    if isinstance(value, float) and value.is_integer():",
     "        value = int(value)",
     "    if isinstance(value, int) and abs(value) > 9007199254740991:",
+    '        raise ValueError("the integer is out of range")',
+    "    return value",
+  ],
+  int64: [
+    "def _int64(value: Any) -> Any:",
+    '    """Turn a number without a fraction into an integer, and refuse booleans and integers out of the range of 64 bits."""',
+    "    if isinstance(value, bool):",
+    '        raise ValueError("a boolean is not an integer")',
+    "    if isinstance(value, float) and value.is_integer():",
+    "        value = int(value)",
+    "    if isinstance(value, int) and not -9223372036854775808 <= value <= 9223372036854775807:",
     '        raise ValueError("the integer is out of range")',
     "    return value",
   ],
@@ -830,7 +843,7 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   const pydantic = [
     ...(uses.date || uses.uuid || uses.multiple || uses.member || uses.unique || uses.negated ? ["AfterValidator"] : []),
     "BaseModel",
-    ...(uses.string || uses.integer || uses.number || uses.levels ? ["BeforeValidator"] : []),
+    ...(uses.string || uses.integer || uses.int64 || uses.number || uses.levels ? ["BeforeValidator"] : []),
     "ConfigDict",
     "Field",
     ...(uses.reentered ? ["PlainValidator"] : []),
@@ -850,6 +863,7 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   };
   helper(HELPERS.string, "string");
   helper(HELPERS.integer, "integer");
+  helper(HELPERS.int64, "int64");
   helper(HELPERS.number, "number");
   helper(HELPERS.multiple, "multiple");
   helper(HELPERS.member, "member");
@@ -983,6 +997,11 @@ const CHECK_CASES: Array<{ helper: string; id: string; call: string; value: stri
   { helper: "_integer", id: "integer-below-range", call: "_integer", value: "-9007199254740992", cause: "the integer is out of range" },
   { helper: "_integer", id: "integer-largest", call: "_integer", value: "9007199254740991" },
   { helper: "_integer", id: "integer-smallest", call: "_integer", value: "-9007199254740991" },
+  { helper: "_int64", id: "int64-boolean", call: "_int64", value: "True", cause: "a boolean is not an integer" },
+  { helper: "_int64", id: "int64-above-range", call: "_int64", value: "9223372036854775808", cause: "the integer is out of range" },
+  { helper: "_int64", id: "int64-below-range", call: "_int64", value: "-9223372036854775809", cause: "the integer is out of range" },
+  { helper: "_int64", id: "int64-largest", call: "_int64", value: "9223372036854775807" },
+  { helper: "_int64", id: "int64-smallest", call: "_int64", value: "-9223372036854775808" },
   { helper: "_number", id: "number-boolean", call: "_number", value: "True", cause: "a boolean is not a number" },
   { helper: "_number", id: "number-integer-above-float-range", call: "_number", value: "10**400", cause: "the number is out of range" },
   { helper: "_number", id: "number-infinity", call: "_number", value: 'float("inf")', cause: "the number is not finite" },
@@ -1167,7 +1186,13 @@ def ${helper}(`)).map((entry) =>
     w.line("    if isinstance(value, bool):");
     w.line("        return value");
     w.line("    if isinstance(value, int):");
-    w.line("        return float(value)");
+    if (validator.includes("\ndef _int64(")) {
+      // A float that differs from the integer is another number.
+      w.line("        as_float = float(value)");
+      w.line("        return as_float if as_float == value else value");
+    } else {
+      w.line("        return float(value)");
+    }
     w.line("    if isinstance(value, list):");
     w.line("        return [_as_floats(item) for item in value]");
     w.line("    if isinstance(value, dict):");
