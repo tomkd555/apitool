@@ -1,12 +1,18 @@
 import { CST, type Document, isAlias, isMap, isNode, isScalar, isSeq, Lexer, LineCounter, parseDocument, type Scalar } from 'yaml'
 import {
+  API_KEY_PLACES,
   emptyResponse,
   emptySchema,
+  emptyScheme,
+  FLOWS,
+  HTTP_SCHEMES,
   LOCATIONS,
   METHODS,
   PLATFORMS,
+  SCHEME_TYPES,
   TYPES,
   type ExamplesDraft,
+  type FlowDraft,
   type HeaderDraft,
   type ItemDraft,
   type LocationDraft,
@@ -15,6 +21,7 @@ import {
   type ResponseDraft,
   type RuleDraft,
   type SchemaDraft,
+  type SecurityDraft,
   type SpecDraft,
   type TypeName,
   type WhenDraft
@@ -369,8 +376,9 @@ class Reader {
 
   private response(node: unknown, location: string): ResponseDraft {
     const out = emptyResponse()
-    const map = this.formatMap(node, location, ['status', 'contentType', 'headers', 'schema'])
+    const map = this.formatMap(node, location, ['status', 'description', 'contentType', 'headers', 'schema'])
     if (map.has('status')) out.status = this.number(map.get('status'), join(location, 'status'), true)
+    if (map.has('description')) out.description = this.filled(map.get('description'), join(location, 'description'))
     // The form writes no key for an empty content type or for a schema without a type, so a file that holds one cannot be shown.
     if (map.has('contentType')) out.contentType = this.filled(map.get('contentType'), join(location, 'contentType'))
     if (map.has('headers')) {
@@ -434,6 +442,55 @@ class Reader {
     }
   }
 
+  /** Whether the node is a list or a map without an entry: the form writes no key for one, so a file that holds one cannot be shown. */
+  private isEmpty(node: unknown): boolean {
+    const value = this.res(node)
+    return (isSeq(value) || isMap(value)) && value.items.length === 0
+  }
+
+  private flow(name: FlowDraft['name'], node: unknown, location: string): FlowDraft {
+    const out: FlowDraft = { name, authorizationUrl: '', tokenUrl: '', refreshUrl: '', scopes: [] }
+    const map = this.formatMap(node, location, ['authorizationUrl', 'tokenUrl', 'refreshUrl', 'scopes'])
+    for (const key of ['authorizationUrl', 'tokenUrl', 'refreshUrl'] as const) {
+      if (map.has(key)) out[key] = this.filled(map.get(key), join(location, key))
+    }
+    // The form writes `scopes` for every flow, so a flow without the key cannot be shown.
+    if (!map.has('scopes')) {
+      this.bad(location, node)
+    } else {
+      const at = join(location, 'scopes')
+      out.scopes = this.names(map.get('scopes'), at).map((entry) => ({
+        name: entry.name,
+        description: this.string(entry.value, join(at, entry.name)) ?? ''
+      }))
+    }
+    return out
+  }
+
+  private scheme(node: unknown, location: string): SecurityDraft {
+    const out = emptyScheme()
+    const map = this.formatMap(node, location, ['id', 'type', 'in', 'name', 'scheme', 'bearerFormat', 'flows', 'openIdConnectUrl', 'scopes'])
+    if (map.has('id')) out.id = this.string(map.get('id'), join(location, 'id')) ?? ''
+    if (map.has('type')) out.type = this.select(map.get('type'), join(location, 'type'), SCHEME_TYPES, true)
+    if (map.has('in')) out.in = this.select(map.get('in'), join(location, 'in'), API_KEY_PLACES, false)
+    if (map.has('scheme')) out.scheme = this.select(map.get('scheme'), join(location, 'scheme'), HTTP_SCHEMES, false)
+    // The form writes no key for an empty text, so a file that holds one cannot be shown.
+    for (const key of ['name', 'bearerFormat', 'openIdConnectUrl'] as const) {
+      if (map.has(key)) out[key] = this.filled(map.get(key), join(location, key))
+    }
+    if (map.has('flows')) {
+      const at = join(location, 'flows')
+      const flows = this.formatMap(map.get('flows'), at, FLOWS)
+      if (this.isEmpty(map.get('flows'))) this.bad(at, map.get('flows'))
+      for (const [name, value] of flows) out.flows.push(this.flow(name as FlowDraft['name'], value, join(at, name)))
+    }
+    if (map.has('scopes')) {
+      out.scopes = this.strings(map.get('scopes'), join(location, 'scopes'))
+      if (this.isEmpty(map.get('scopes'))) this.bad(join(location, 'scopes'), map.get('scopes'))
+    }
+    return out
+  }
+
   spec(): SpecDraft {
     const out: SpecDraft = {
       endpoint: '',
@@ -444,10 +501,41 @@ class Reader {
       rules: [],
       output: { accepted: emptyResponse(), rejected: emptyResponse() }
     }
-    const root = this.formatMap(this.doc.contents, '', ['endpoint', 'method', 'path', 'combination', 'language', 'platform', 'input', 'rules', 'output'])
+    const root = this.formatMap(this.doc.contents, '', [
+      'endpoint',
+      'method',
+      'path',
+      'summary',
+      'description',
+      'tags',
+      'deprecated',
+      'security',
+      'combination',
+      'language',
+      'platform',
+      'input',
+      'rules',
+      'output'
+    ])
     if (root.has('endpoint')) out.endpoint = this.string(root.get('endpoint'), 'endpoint') ?? ''
     if (root.has('method')) out.method = this.select(root.get('method'), 'method', METHODS, true)
     if (root.has('path')) out.path = this.string(root.get('path'), 'path') ?? ''
+    // The form writes no key for an empty text, so a file that holds one cannot be shown.
+    if (root.has('summary')) out.summary = this.filled(root.get('summary'), 'summary')
+    if (root.has('description')) out.description = this.filled(root.get('description'), 'description')
+    if (root.has('tags')) {
+      out.tags = this.strings(root.get('tags'), 'tags')
+      if (this.isEmpty(root.get('tags'))) this.bad('tags', root.get('tags'))
+    }
+    if (root.has('deprecated')) {
+      const deprecated = this.flag(root.get('deprecated'), 'deprecated')
+      if (deprecated !== null) out.deprecated = deprecated
+    }
+    if (root.has('security')) {
+      const schemes = this.list(root.get('security'), 'security')
+      if (this.isEmpty(root.get('security'))) this.bad('security', root.get('security'))
+      out.security = schemes.map((scheme, index) => this.scheme(scheme, join('security', index)))
+    }
     if (root.has('combination')) {
       const scalar = this.res(root.get('combination'))
       if (isScalar(scalar) && (scalar.value === 2 || scalar.value === 3)) out.combination = scalar.value === 2 ? '2' : '3'

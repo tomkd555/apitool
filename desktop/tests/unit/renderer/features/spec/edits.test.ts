@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   addProperty,
   changeKind,
+  changeSchemeType,
   changeType,
   checklistNames,
   digitsOf,
@@ -17,17 +18,22 @@ import {
   setPropertyRequired,
   setWholeDigits,
   suggestedFileName,
+  toggleFlow,
   toggleName,
   whenItemNames,
   whenKind,
   withDeprecated,
   withContentType,
   withDescription,
+  withEndpointDeprecated,
   withHeaders,
   withInput,
-  withOthers
+  withOthers,
+  withSecurity,
+  withTags,
+  withText
 } from '../../../../../src/renderer/src/features/spec/edits'
-import { emptySchema, type LocationDraft, type SchemaDraft } from '../../../../../src/shared/spec/draft'
+import { emptyScheme, emptySchema, type FlowDraft, type LocationDraft, type SchemaDraft } from '../../../../../src/shared/spec/draft'
 import { item, response, rule, schema, validDraft } from '../../../shared/spec/helpers'
 
 const text = schema({ type: 'string' })
@@ -682,5 +688,73 @@ describe('withHeaders', () => {
 
   it('returns the response without the key for an empty list', () => {
     expect(withHeaders({ ...response('200'), headers: [header] }, [])).toStrictEqual(response('200'))
+  })
+})
+
+describe('withText', () => {
+  it('returns the holder with the text under the key', () => {
+    expect(withText(validDraft(), 'summary', 'aaa')).toStrictEqual(validDraft({ summary: 'aaa' }))
+  })
+
+  it('returns the holder without the key for an empty text', () => {
+    expect(withText(validDraft({ summary: 'aaa' }), 'summary', '')).toStrictEqual(validDraft())
+  })
+
+  it('returns a response with the text under the key', () => {
+    expect(withText(response('200'), 'description', 'bbb')).toStrictEqual({ ...response('200'), description: 'bbb' })
+  })
+})
+
+describe('withTags', () => {
+  it('returns the draft with the tags', () => {
+    expect(withTags(validDraft(), ['aaa', ''])).toStrictEqual(validDraft({ tags: ['aaa', ''] }))
+  })
+
+  it('returns the draft without the key for an empty list', () => {
+    expect(withTags(validDraft({ tags: ['aaa'] }), [])).toStrictEqual(validDraft())
+  })
+})
+
+describe('withEndpointDeprecated', () => {
+  it('returns the draft with the mark', () => {
+    expect(withEndpointDeprecated(validDraft(), true)).toStrictEqual(validDraft({ deprecated: true }))
+  })
+
+  it.each([
+    { name: 'a draft with the mark', draft: validDraft({ deprecated: true }) },
+    { name: 'a draft with the mark as false', draft: validDraft({ deprecated: false }) }
+  ])('returns the draft without the key once the mark is taken away from $name', ({ draft }) => {
+    expect(withEndpointDeprecated(draft, false)).toStrictEqual(validDraft())
+  })
+})
+
+describe('withSecurity', () => {
+  it('returns the draft with the schemes', () => {
+    expect(withSecurity(validDraft(), [emptyScheme()])).toStrictEqual(validDraft({ security: [emptyScheme()] }))
+  })
+
+  it('returns the draft without the key for an empty list', () => {
+    expect(withSecurity(validDraft({ security: [emptyScheme()] }), [])).toStrictEqual(validDraft())
+  })
+})
+
+describe('changeSchemeType', () => {
+  it('returns a scheme of the type with the id and without the keys of the earlier type', () => {
+    const earlier = { ...emptyScheme(), id: 'abc', type: 'apiKey' as const, in: 'header' as const, name: 'def' }
+
+    expect(changeSchemeType(earlier, 'http')).toStrictEqual({ ...emptyScheme(), id: 'abc', type: 'http' })
+  })
+})
+
+describe('toggleFlow', () => {
+  const flow = (name: FlowDraft['name'], tokenUrl = ''): FlowDraft => ({ name, authorizationUrl: '', tokenUrl, refreshUrl: '', scopes: [] })
+
+  it.each([
+    { name: 'a checked flow at the end', flows: [flow('password', 'abc')], flowName: 'implicit' as const, checked: true, expected: [flow('password', 'abc'), flow('implicit')] },
+    { name: 'the flows as they are for a flow they hold', flows: [flow('password', 'abc')], flowName: 'password' as const, checked: true, expected: [flow('password', 'abc')] },
+    { name: 'the flows without an unchecked flow', flows: [flow('password'), flow('implicit')], flowName: 'password' as const, checked: false, expected: [flow('implicit')] },
+    { name: 'the flows as they are for an unchecked flow they lack', flows: [flow('implicit')], flowName: 'password' as const, checked: false, expected: [flow('implicit')] }
+  ])('returns $name', ({ flows, flowName, checked, expected }) => {
+    expect(toggleFlow(flows, flowName, checked)).toStrictEqual(expected)
   })
 })

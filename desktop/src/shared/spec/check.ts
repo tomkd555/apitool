@@ -48,6 +48,17 @@ function duplicates(draft: SpecDraft): CheckError[] {
     }
     if (rule.response) propertyDuplicates(rule.response.schema, `rules[${index}].response.schema`, out)
   })
+  const schemes = draft.security ?? []
+  schemes.forEach((scheme, index) => {
+    for (const flow of scheme.flows) {
+      for (const name of repeated(flow.scopes.map((scope) => scope.name))) {
+        out.push({
+          location: `security[${index}].flows.${flow.name}.scopes.${name}`,
+          message: `The scope "${name}" appears more than once in one flow.`
+        })
+      }
+    }
+  })
   const others = draft.output.others ?? []
   for (const name of repeated(['accepted', 'rejected', ...others.map((other) => other.name)])) {
     out.push({ location: `output.${name}`, message: `The response name "${name}" appears more than once.` })

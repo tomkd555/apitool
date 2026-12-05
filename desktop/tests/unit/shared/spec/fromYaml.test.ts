@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseDocument } from 'yaml'
-import { emptyDraft, emptyResponse, emptySchema } from '../../../../src/shared/spec/draft'
+import { emptyDraft, emptyResponse, emptySchema, emptyScheme } from '../../../../src/shared/spec/draft'
 import { fromYaml } from '../../../../src/shared/spec/fromYaml'
 import { item, response, rule, schema, validDraft } from './helpers'
 
@@ -754,5 +754,144 @@ describe('fromYaml of the keys of a response', () => {
     }
   ])('returns a problem for $name', ({ rows, location, line, message }) => {
     expect(fromYaml(accepted(...rows))).toEqual({ ok: false, problems: [{ location, line, message }] })
+  })
+})
+
+describe('fromYaml of the keys of the endpoint for the documents', () => {
+  const accepted = (...rows: string[]): string =>
+    lines(...HEAD, 'output:', '  accepted:', ...rows.map((row) => `    ${row}`), '  rejected:', '    status: 400', '    schema: { type: string }')
+
+  it.each([
+    { name: 'a_summary_and_a_description', rows: ['summary: aaa', 'description: bbb'], expected: validDraft({ summary: 'aaa', description: 'bbb' }) },
+    { name: 'tags', rows: ['tags: [aaa, bbb]'], expected: validDraft({ tags: ['aaa', 'bbb'] }) },
+    { name: 'the_mark_deprecated', rows: ['deprecated: true'], expected: validDraft({ deprecated: true }) },
+    { name: 'the_mark_deprecated_as_false', rows: ['deprecated: false'], expected: validDraft({ deprecated: false }) }
+  ])('returns the draft for $name', ({ rows, expected }) => {
+    expect(fromYaml(doc(...rows))).toEqual({ ok: true, draft: expected, comments: false })
+  })
+
+  it('returns the draft for the description of a response', () => {
+    const expected = validDraft({ output: { accepted: { ...response('200'), description: 'ccc' }, rejected: response('400') } })
+
+    expect(fromYaml(accepted('status: 200', 'description: ccc', 'schema: { type: string }'))).toEqual({ ok: true, draft: expected, comments: false })
+  })
+
+  it.each([
+    { name: 'an_empty_summary', rows: ['summary: ""'], location: 'summary' },
+    { name: 'a_number_as_the_summary', rows: ['summary: 5'], location: 'summary' },
+    { name: 'an_empty_description', rows: ['description: ""'], location: 'description' },
+    { name: 'an_empty_list_of_tags', rows: ['tags: []'], location: 'tags' },
+    { name: 'a_text_as_the_tags', rows: ['tags: aaa'], location: 'tags' },
+    { name: 'a_number_as_a_tag', rows: ['tags: [aaa, 5]'], location: 'tags[1]' },
+    { name: 'a_number_as_the_only_tag', rows: ['tags: [5]'], location: 'tags[0]' },
+    { name: 'a_mark_outside_true_and_false', rows: ['deprecated: 1'], location: 'deprecated' }
+  ])('returns a problem for $name', ({ rows, location }) => {
+    expect(fromYaml(doc(...rows))).toEqual({ ok: false, problems: [{ location, line: 4, message: BAD }] })
+  })
+
+  it('returns a problem for an empty description of a response', () => {
+    expect(fromYaml(accepted('status: 200', 'description: ""', 'schema: { type: string }'))).toEqual({
+      ok: false,
+      problems: [{ location: 'output.accepted.description', line: 7, message: BAD }]
+    })
+  })
+})
+
+describe('fromYaml of security', () => {
+  const scheme = (fields: object) => ({ ...emptyScheme(), ...fields })
+  const secured = (...rows: string[]): string => doc('security:', ...rows)
+
+  it.each([
+    { name: 'an_api_key', rows: ['  - { id: k, type: apiKey, in: header, name: X-Key }'], expected: [scheme({ id: 'k', type: 'apiKey', in: 'header', name: 'X-Key' })] },
+    {
+      name: 'an_http_scheme',
+      rows: ['  - { id: h, type: http, scheme: bearer, bearerFormat: JWT }'],
+      expected: [scheme({ id: 'h', type: 'http', scheme: 'bearer', bearerFormat: 'JWT' })]
+    },
+    {
+      name: 'an_openid_connect_scheme',
+      rows: ['  - { id: c, type: openIdConnect, openIdConnectUrl: "https://a.example/c", scopes: [read] }'],
+      expected: [scheme({ id: 'c', type: 'openIdConnect', openIdConnectUrl: 'https://a.example/c', scopes: ['read'] })]
+    },
+    {
+      name: 'an_oauth2_scheme_with_two_flows',
+      rows: [
+        '  - id: o',
+        '    type: oauth2',
+        '    flows:',
+        '      password:',
+        '        tokenUrl: "https://a.example/t"',
+        '        scopes: {}',
+        '      authorizationCode:',
+        '        authorizationUrl: "https://a.example/a"',
+        '        tokenUrl: "https://a.example/t"',
+        '        refreshUrl: "https://a.example/r"',
+        '        scopes: { read: aaa, write: "" }',
+        '    scopes: [read]'
+      ],
+      expected: [
+        scheme({
+          id: 'o',
+          type: 'oauth2',
+          flows: [
+            { name: 'password', authorizationUrl: '', tokenUrl: 'https://a.example/t', refreshUrl: '', scopes: [] },
+            {
+              name: 'authorizationCode',
+              authorizationUrl: 'https://a.example/a',
+              tokenUrl: 'https://a.example/t',
+              refreshUrl: 'https://a.example/r',
+              scopes: [
+                { name: 'read', description: 'aaa' },
+                { name: 'write', description: '' }
+              ]
+            }
+          ],
+          scopes: ['read']
+        })
+      ]
+    },
+    { name: 'a_scheme_without_a_type', rows: ['  - { id: k }'], expected: [scheme({ id: 'k' })] },
+    {
+      name: 'two_schemes_in_the_order_of_the_file',
+      rows: ['  - { id: h, type: http, scheme: basic }', '  - { id: k, type: apiKey, in: query, name: key }'],
+      expected: [scheme({ id: 'h', type: 'http', scheme: 'basic' }), scheme({ id: 'k', type: 'apiKey', in: 'query', name: 'key' })]
+    }
+  ])('returns the schemes for $name', ({ rows, expected }) => {
+    expect(fromYaml(secured(...rows))).toEqual({ ok: true, draft: validDraft({ security: expected }), comments: false })
+  })
+
+  it.each([
+    { name: 'a_type_outside_the_list', row: '  - { id: k, type: mutualTLS }', location: 'security[0].type', message: BAD },
+    { name: 'a_place_outside_the_list', row: '  - { id: k, type: apiKey, in: body, name: key }', location: 'security[0].in', message: BAD },
+    { name: 'an_http_scheme_outside_the_list', row: '  - { id: h, type: http, scheme: digest }', location: 'security[0].scheme', message: BAD },
+    { name: 'an_empty_name', row: '  - { id: k, type: apiKey, in: header, name: "" }', location: 'security[0].name', message: BAD },
+    { name: 'a_key_outside_the_format', row: '  - { id: k, type: apiKey, other: 1 }', location: 'security[0].other', message: unknown('other') },
+    { name: 'a_flow_outside_the_list', row: '  - { id: o, type: oauth2, flows: { device: { scopes: {} } } }', location: 'security[0].flows.device', message: unknown('device') },
+    { name: 'an_empty_map_of_flows', row: '  - { id: o, type: oauth2, flows: {} }', location: 'security[0].flows', message: BAD },
+    { name: 'a_flow_without_scopes', row: '  - { id: o, type: oauth2, flows: { password: { tokenUrl: "https://a.example/t" } } }', location: 'security[0].flows.password', message: BAD },
+    {
+      name: 'a_number_as_the_description_of_a_scope',
+      row: '  - { id: o, type: oauth2, flows: { password: { tokenUrl: "https://a.example/t", scopes: { read: 5 } } } }',
+      location: 'security[0].flows.password.scopes.read',
+      message: BAD
+    },
+    { name: 'an_empty_list_of_scopes', row: '  - { id: c, type: openIdConnect, openIdConnectUrl: "https://a.example/c", scopes: [] }', location: 'security[0].scopes', message: BAD },
+    { name: 'a_number_as_the_only_scope', row: '  - { id: c, type: openIdConnect, openIdConnectUrl: "https://a.example/c", scopes: [5] }', location: 'security[0].scopes[0]', message: BAD },
+    { name: 'a_text_as_a_scheme', row: '  - aaa', location: 'security[0]', message: BAD }
+  ])('returns a problem for $name', ({ row, location, message }) => {
+    expect(fromYaml(secured(row))).toEqual({ ok: false, problems: [{ location, line: 5, message }] })
+  })
+
+  it.each([
+    { name: 'an_empty_list_of_schemes', row: 'security: []' },
+    { name: 'a_text_as_security', row: 'security: aaa' }
+  ])('returns a problem for $name', ({ row }) => {
+    expect(fromYaml(doc(row))).toEqual({ ok: false, problems: [{ location: 'security', line: 4, message: BAD }] })
+  })
+
+  it('returns a problem for a flow written twice', () => {
+    const text = secured('  - id: o', '    type: oauth2', '    flows:', '      password: { tokenUrl: "https://a.example/t", scopes: {} }', '      password: { tokenUrl: "https://a.example/t", scopes: {} }')
+
+    expect(fromYaml(text)).toEqual({ ok: false, problems: [{ location: 'security[0].flows.password', line: 9, message: duplicate('password') }] })
   })
 })

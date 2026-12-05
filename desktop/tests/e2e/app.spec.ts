@@ -522,3 +522,57 @@ test.describe('language', () => {
     expect(accepted).toBe(false)
   })
 })
+
+test.describe('basic', () => {
+  const basic = () => page.locator('[data-category="basic"]')
+
+  test('writes the summary, a tag and the mark deprecated of the endpoint', async () => {
+    await basic().getByRole('textbox', { name: 'summary', exact: true }).fill('あああ')
+    await basic().getByRole('group', { name: 'tags' }).getByRole('button', { name: '値を追加' }).click()
+    await basic().getByRole('textbox', { name: 'tags 1', exact: true }).fill('いいい')
+    await basic().getByRole('checkbox', { name: 'deprecated' }).click()
+
+    await expect(yamlPane()).toContainText('summary: あああ')
+    await expect(yamlPane()).toContainText('- いいい')
+    await expect(yamlPane()).toContainText('deprecated: true')
+  })
+
+  test('writes an API key scheme added under security', async () => {
+    await basic().getByRole('button', { name: '行を追加' }).click()
+    await basic().getByRole('textbox', { name: 'id', exact: true }).fill('key')
+    await basic().getByRole('combobox', { name: 'type', exact: true }).click()
+    await page.getByRole('option', { name: 'apiKey', exact: true }).click()
+    await basic().getByRole('combobox', { name: 'in', exact: true }).click()
+    await page.getByRole('option', { name: 'header', exact: true }).click()
+    await basic().getByRole('textbox', { name: 'name', exact: true }).fill('X-Key')
+
+    await expect(yamlPane()).toContainText('- id: key')
+    await expect(yamlPane()).toContainText('type: apiKey')
+    await expect(yamlPane()).toContainText('in: header')
+    await expect(yamlPane()).toContainText('name: X-Key')
+  })
+
+  test('writes a flow of an OAuth 2.0 scheme with its token URL and a scope', async () => {
+    await basic().getByRole('button', { name: '行を追加' }).click()
+    await basic().getByRole('textbox', { name: 'id', exact: true }).fill('oauth')
+    await basic().getByRole('combobox', { name: 'type', exact: true }).click()
+    await page.getByRole('option', { name: 'oauth2', exact: true }).click()
+    await basic().getByRole('checkbox', { name: 'password' }).click()
+    await basic().getByRole('textbox', { name: 'tokenUrl', exact: true }).fill('https://a.example/t')
+    await basic().getByRole('button', { name: '行を追加' }).nth(1).click()
+    await basic().getByRole('textbox', { name: '物理名', exact: true }).fill('read')
+
+    await expect(yamlPane()).toContainText('type: oauth2')
+    await expect(yamlPane()).toContainText('password:')
+    await expect(yamlPane()).toContainText('tokenUrl: https://a.example/t')
+    await expect(yamlPane()).toContainText('read: ""')
+  })
+
+  test('writes the description of the accepted response', async () => {
+    await category('レスポンス').click()
+    const output = page.locator('[data-category="output"]')
+    await output.getByRole('textbox', { name: 'description', exact: true }).first().fill('ううう')
+
+    await expect(yamlPane()).toContainText('description: ううう')
+  })
+})

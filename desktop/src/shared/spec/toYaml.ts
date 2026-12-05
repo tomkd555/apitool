@@ -6,6 +6,7 @@ import {
   type ResponseDraft,
   type RuleDraft,
   type SchemaDraft,
+  type SecurityDraft,
   type SpecDraft
 } from './draft'
 
@@ -147,6 +148,7 @@ function itemNode(item: ItemDraft): MapNode {
 
 function responseNode(response: ResponseDraft): MapNode {
   const map: Entry[] = [['status', number(response.status)]]
+  if (response.description !== undefined) map.push(['description', text(response.description)])
   if (response.contentType !== undefined) map.push(['contentType', text(response.contentType)])
   if (response.headers !== undefined) {
     const headers = response.headers.map((header): Entry => {
@@ -159,6 +161,27 @@ function responseNode(response: ResponseDraft): MapNode {
   }
   // A response whose schema has no type has no body, and the file has no `schema` key for it.
   if (response.schema.type !== '') map.push(['schema', schemaNode(response.schema, false)])
+  return { map }
+}
+
+function schemeNode(scheme: SecurityDraft): MapNode {
+  const map: Entry[] = [['id', text(scheme.id)], ['type', text(scheme.type)]]
+  for (const key of ['in', 'name', 'scheme', 'bearerFormat'] as const) {
+    if (scheme[key] !== '') map.push([key, text(scheme[key])])
+  }
+  if (scheme.flows.length > 0) {
+    const flows = scheme.flows.map((flow): Entry => {
+      const entry: Entry[] = []
+      for (const key of ['authorizationUrl', 'tokenUrl', 'refreshUrl'] as const) {
+        if (flow[key] !== '') entry.push([key, text(flow[key])])
+      }
+      entry.push(['scopes', { map: flow.scopes.map((scope): Entry => [scope.name, text(scope.description)]) }])
+      return [flow.name, { map: entry }]
+    })
+    map.push(['flows', { map: flows }])
+  }
+  if (scheme.openIdConnectUrl !== '') map.push(['openIdConnectUrl', text(scheme.openIdConnectUrl)])
+  if (scheme.scopes.length > 0) map.push(['scopes', { seq: scheme.scopes.map(text) }])
   return { map }
 }
 
@@ -213,6 +236,11 @@ export function toYaml(draft: SpecDraft): string {
     ['method', text(draft.method)],
     ['path', text(draft.path)]
   ]
+  if (draft.summary !== undefined) root.push(['summary', text(draft.summary)])
+  if (draft.description !== undefined) root.push(['description', text(draft.description)])
+  if (draft.tags !== undefined) root.push(['tags', { seq: draft.tags.map(text) }])
+  if (draft.deprecated !== undefined) root.push(['deprecated', flag(draft.deprecated)])
+  if (draft.security !== undefined) root.push(['security', { seq: draft.security.map(schemeNode) }])
   if (draft.combination !== '') root.push(['combination', draft.combination])
   if (draft.language !== undefined) root.push(['language', draft.language])
   if (draft.platform !== undefined) root.push(['platform', draft.platform])

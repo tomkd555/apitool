@@ -2,7 +2,9 @@ import { LANGS } from '../../../../shared/api'
 import { METHODS, PLATFORMS, type SpecDraft } from '../../../../shared/spec/draft'
 import { useStrings } from '@/i18n'
 import { LANG_LABELS } from '@/lib/lang-labels'
-import { Section, SelectField, TextField, type Change } from './fields'
+import { withEndpointDeprecated, withTags, withText } from './edits'
+import { CheckField, Section, SelectField, TextAreaField, TextField, type Change } from './fields'
+import { SecurityFields, TextListField } from './SecurityFields'
 
 const METHOD_OPTIONS = METHODS.map((method) => ({ value: method, label: method }))
 const PLATFORM_LABELS: Record<(typeof PLATFORMS)[number], string> = { 'aws-lambda': 'AWS Lambda', 'azure-functions': 'Azure Functions' }
@@ -25,7 +27,7 @@ function withPlatform(draft: SpecDraft, platform: SpecDraft['platform'] | ''): S
   return platform === '' || platform === undefined ? rest : { ...rest, platform }
 }
 
-/** The category of the endpoint itself: `endpoint`, `method`, `path`, `combination`, `language` and `platform`. */
+/** The category of the endpoint itself: its identifier, method and path, the keys for the documents, `combination`, `language`, `platform` and `security`. */
 export function BasicFields({ draft, onChange }: { draft: SpecDraft; onChange: Change<SpecDraft> }) {
   const { form } = useStrings()
   return (
@@ -84,6 +86,16 @@ export function BasicFields({ draft, onChange }: { draft: SpecDraft; onChange: C
           className="min-w-36 flex-1"
         />
       </div>
+      <TextField label="summary" value={draft.summary ?? ''} location="summary" onChange={(summary, key) => onChange(withText(draft, 'summary', summary), key)} />
+      <TextAreaField
+        label="description"
+        value={draft.description ?? ''}
+        location="description"
+        onChange={(description, key) => onChange(withText(draft, 'description', description), key)}
+      />
+      <TextListField name="tags" members={draft.tags ?? []} location="tags" onChange={(tags, key) => onChange(withTags(draft, tags), key)} />
+      <CheckField label="deprecated" checked={draft.deprecated === true} location="deprecated" onChange={(deprecated) => onChange(withEndpointDeprecated(draft, deprecated))} />
+      <SecurityFields draft={draft} onChange={onChange} />
     </Section>
   )
 }

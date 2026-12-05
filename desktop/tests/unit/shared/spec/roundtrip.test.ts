@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { parseSpec } from '@apitool/core/load'
-import { emptyDraft, type SpecDraft } from '../../../../src/shared/spec/draft'
+import { emptyDraft, emptyScheme, type SpecDraft } from '../../../../src/shared/spec/draft'
 import { fromYaml } from '../../../../src/shared/spec/fromYaml'
 import { toYaml } from '../../../../src/shared/spec/toYaml'
 import { item, response, rule, schema, validDraft } from './helpers'
@@ -477,6 +477,58 @@ describe('fromYaml of toYaml of a draft with the keys of a response', () => {
       rules: [rule({ when: [{ item: 'abc', value: 'def', kind: 'string' }], forbid: ['ghi'], response: changed })],
       output: { accepted: changed, rejected: response('400'), others: [{ name: 'other', ...changed }] }
     })
+
+    expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
+  })
+})
+
+describe('fromYaml of toYaml of a draft with the keys for the documents and security', () => {
+  const scheme = (fields: object) => ({ ...emptyScheme(), ...fields })
+
+  it.each(['responses.get', 'responses.delete'])('gives the spec apitool reads from the file: %s', (name) => {
+    const text = fixture(name)
+
+    expect(parseSpec(toYaml(read(text)))).toEqual(parseSpec(text))
+  })
+
+  it.each([
+    { name: 'summary_and_description', fields: { summary: 'aaa', description: 'bbb\nccc: ddd' } },
+    { name: 'summary_that_reads_as_a_number', fields: { summary: '5' } },
+    { name: 'tags', fields: { tags: ['aaa', '', 'true'] } },
+    { name: 'deprecated_true', fields: { deprecated: true } },
+    { name: 'deprecated_false', fields: { deprecated: false } },
+    { name: 'response_description', fields: { output: { accepted: { ...response('200'), description: 'eee' }, rejected: response('400') } } },
+    { name: 'new_scheme', fields: { security: [scheme({})] } },
+    { name: 'api_key', fields: { security: [scheme({ id: 'k', type: 'apiKey', in: 'cookie', name: '5' })] } },
+    { name: 'http', fields: { security: [scheme({ id: 'h', type: 'http', scheme: 'bearer', bearerFormat: 'JWT' })] } },
+    { name: 'openid_connect', fields: { security: [scheme({ id: 'c', type: 'openIdConnect', openIdConnectUrl: 'https://a.example/c', scopes: ['read', ''] })] } },
+    {
+      name: 'oauth2',
+      fields: {
+        security: [
+          scheme({
+            id: 'o',
+            type: 'oauth2',
+            flows: [
+              { name: 'implicit', authorizationUrl: '', tokenUrl: '', refreshUrl: '', scopes: [] },
+              {
+                name: 'authorizationCode',
+                authorizationUrl: 'https://a.example/a',
+                tokenUrl: 'https://a.example/t',
+                refreshUrl: 'https://a.example/r',
+                scopes: [
+                  { name: 'read', description: 'aaa: bbb' },
+                  { name: '', description: '' }
+                ]
+              }
+            ],
+            scopes: ['read']
+          })
+        ]
+      }
+    }
+  ])('returns the same draft: $name', ({ fields }) => {
+    const draft = validDraft(fields)
 
     expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
   })

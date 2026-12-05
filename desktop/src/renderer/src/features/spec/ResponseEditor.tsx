@@ -1,10 +1,10 @@
 import { emptyResponse, emptySchema, type HeaderDraft, type NamedResponseDraft, type ResponseDraft, type SpecDraft } from '../../../../shared/spec/draft'
 import { useStrings } from '@/i18n'
-import { withContentType, withHeaders, withOthers } from './edits'
+import { withContentType, withHeaders, withOthers, withText } from './edits'
 import { ActionButton, BlockErrors, RemoveButton, Section, TextField, useNewRow, type Change } from './fields'
 import { SchemaHeader, SchemaRow } from './SchemaRows'
 
-/** A response: its status code, its content type, its headers and the schema of its body. */
+/** A response: its status code, its content type, its description, its headers and the schema of its body. */
 export function ResponseEditor({
   response,
   onChange,
@@ -39,6 +39,13 @@ export function ResponseEditor({
           location={`${location}.contentType`}
           onChange={(contentType, key) => onChange(withContentType(response, contentType), key)}
           className="w-72"
+        />
+        <TextField
+          label="description"
+          value={response.description ?? ''}
+          location={`${location}.description`}
+          onChange={(description, key) => onChange(withText(response, 'description', description), key)}
+          className="min-w-48 flex-1"
         />
       </div>
       <div className="flex flex-col gap-2">
