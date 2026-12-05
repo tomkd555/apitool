@@ -1,0 +1,62 @@
+endpoint: query.styles
+method: GET
+path: /items
+input:
+  query:
+    ids:
+      required: true
+      style: form
+      schema:
+        type: array
+        minItems: 1
+        maxItems: 3
+        items: { type: integer, minimum: 1 }
+    tags:
+      required: false
+      style: csv
+      schema:
+        type: array
+        maxItems: 2
+        items: { type: string, minLength: 1 }
+    filter:
+      required: false
+      style: deepObject
+      schema:
+        type: object
+        properties:
+          status: { type: string, enum: [open, closed] }
+          limit: { type: integer, minimum: 1 }
+    expand:
+      required: false
+      style: deepObject
+      schema:
+        type: array
+        maxItems: 2
+        items: { type: string, minLength: 1 }
+    sort:
+      required: false
+      schema:
+        type: array
+        maxItems: 1
+        items: { type: string, enum: [asc, desc] }
+    page:
+      required: false
+      schema: { type: integer, minimum: 1 }
+    q:
+      required: false
+      schema: { type: string, minLength: 1 }
+output:
+  accepted:
+    status: 200
+    schema:
+      type: object
+      properties:
+        total: { type: integer }
+  rejected:
+    status: 400
+    schema:
+      type: object
+      properties:
+        errors:
+          type: array
+          items: { type: string }

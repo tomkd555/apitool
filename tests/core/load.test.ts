@@ -892,3 +892,59 @@ describe("parseSpec with names that hold separators", () => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
 });
+
+describe("parseSpec style of a query item", () => {
+  const styled = (schema: string, style?: string, location = "query"): string =>
+    `endpoint: sample.check\nmethod: POST\npath: /sample\ninput:\n  ${location}:\n    a:\n      required: false\n${style === undefined ? "" : `      style: ${style}\n`}      schema: ${schema}\n${OUTPUT}`;
+  const array = (items: string): string => `{ type: array, items: ${items} }`;
+
+  it.each([
+    { name: "form for an array of strings", text: styled(array("{ type: string }"), "form"), expected: "form" },
+    { name: "form for an array of integers", text: styled(array("{ type: integer }"), "form"), expected: "form" },
+    { name: "form for an array of numbers", text: styled(array("{ type: number }"), "form"), expected: "form" },
+    { name: "form for an array of booleans", text: styled(array("{ type: boolean }"), "form"), expected: "form" },
+    { name: "csv for an array of strings", text: styled(array("{ type: string }"), "csv"), expected: "csv" },
+    { name: "deepObject for an object", text: styled("{ type: object }", "deepObject"), expected: "deepObject" },
+    { name: "deepObject for an array of objects", text: styled(array("{ type: object }"), "deepObject"), expected: "deepObject" },
+    { name: "no style for the style json", text: styled(array("{ type: string }"), "json"), expected: undefined },
+    { name: "no style for an item without the key", text: styled(array("{ type: string }")), expected: undefined },
+  ])("returns $name", ({ text, expected }) => {
+    expect(load.parseSpec(text).items[0]?.style).toBe(expected);
+  });
+
+  it.each([
+    { name: "a style outside the list", text: styled(array("{ type: string }"), "pipeDelimited"), error: formatError("input.query.a.style") },
+    { name: "a style on an item under body", text: styled(array("{ type: string }"), "form", "body"), error: formatError("input.body.a.style") },
+    { name: "a style on an item under header", text: styled(array("{ type: string }"), "csv", "header"), error: formatError("input.header.a.style") },
+    { name: "form for a string", text: styled("{ type: string }", "form"), error: formatError("input.query.a.style") },
+    { name: "form for an array of objects", text: styled(array("{ type: object }"), "form"), error: formatError("input.query.a.style") },
+    { name: "csv for an array of arrays", text: styled(array(array("{ type: string }")), "csv"), error: formatError("input.query.a.style") },
+    { name: "csv for an object", text: styled("{ type: object }", "csv"), error: formatError("input.query.a.style") },
+    { name: "deepObject for an integer", text: styled("{ type: integer }", "deepObject"), error: formatError("input.query.a.style") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec requestContentType", () => {
+  const typed = (type: string): string => `${BASIC}requestContentType: ${type}\n`;
+
+  it.each([
+    { name: "the form type for a spec with a body", text: typed("application/x-www-form-urlencoded"), expected: "application/x-www-form-urlencoded" },
+    { name: "no type for application/json", text: typed("application/json"), expected: undefined },
+    { name: "no type for a spec without the key", text: BASIC, expected: undefined },
+  ])("returns $name", ({ text, expected }) => {
+    expect(load.parseSpec(text).requestContentType).toBe(expected);
+  });
+
+  it.each([
+    { name: "a type outside the list", text: typed("multipart/form-data"), error: formatError("requestContentType") },
+    {
+      name: "the form type for a spec without a body",
+      text: `endpoint: sample.check\nmethod: GET\npath: /sample\nrequestContentType: application/x-www-form-urlencoded\n${OUTPUT}`,
+      error: formatError("requestContentType"),
+    },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});

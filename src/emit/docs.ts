@@ -169,20 +169,26 @@ function operation({ spec, rows }: Endpoint): JsonObject {
       }
     }
     const schema = jsonSchema(item.schema);
-    // A handler reads an array or object parameter as JSON text, which OpenAPI writes as a media type.
-    const asJson = spec.platform !== undefined && (item.schema.type === "array" || item.schema.type === "object");
+    // A handler reads an array or object parameter without a style as JSON text, which OpenAPI writes as a media type.
+    const asJson = item.style === undefined && spec.platform !== undefined && (item.schema.type === "array" || item.schema.type === "object");
     const parameter: JsonObject = { name: item.name, in: item.location, required: item.required };
     if (item.description !== undefined) parameter.description = item.description;
     if (item.deprecated !== undefined) parameter.deprecated = item.deprecated;
+    if (item.style !== undefined) {
+      parameter.style = item.style === "deepObject" ? "deepObject" : "form";
+      parameter.explode = item.style !== "csv";
+    }
     parameters.push(asJson ? { ...parameter, content: { "application/json": { schema, examples } } } : { ...parameter, schema, examples });
   }
   if (parameters.length > 0) out.parameters = parameters;
   if (spec.locations.includes("body")) {
     const items = spec.items.filter((item) => item.location === "body");
+    // The fields of a form body that hold an object or an array are written with brackets.
+    const bracketed = spec.requestContentType === undefined ? [] : items.filter((item) => item.schema.type === "object" || item.schema.type === "array");
     out.requestBody = {
       required: items.some((item) => item.required),
       content: {
-        "application/json": {
+        [spec.requestContentType ?? JSON_TYPE]: {
           schema: jsonSchema({
             type: "object",
             properties: items.map((item) => {
@@ -194,6 +200,7 @@ function operation({ spec, rows }: Endpoint): JsonObject {
             required: items.filter((item) => item.required).map((item) => item.name),
           }),
           examples: Object.fromEntries(rows.map((row) => [`P${row.no}`, { summary: row.row, value: row.input.body ?? {} }])),
+          ...(bracketed.length === 0 ? {} : { encoding: Object.fromEntries(bracketed.map((item) => [item.name, { style: "deepObject", explode: true }])) }),
         },
       },
     };
@@ -299,7 +306,8 @@ function itemRows(spec: Spec): string[][] {
     const walk = (node: ItemNode): void => {
       const required = node.required === null ? "" : node.required ? "required" : "optional";
       const own = node.path.length === 0 ? item : undefined;
-      const values = [constraints(node.schema), node.schema.deprecated || own?.deprecated ? "deprecated" : ""].filter((part) => part !== "").join(", ");
+      const style = own?.style === undefined ? "" : `style ${code(own.style)}`;
+      const values = [constraints(node.schema), style, node.schema.deprecated || own?.deprecated ? "deprecated" : ""].filter((part) => part !== "").join(", ");
       const title = node.schema.title === undefined ? "" : code(node.schema.title);
       rows.push([code(node.name), item.location, required, node.schema.type, values, title, prose(own?.description ?? node.schema.description ?? "")]);
       node.children.forEach(walk);
@@ -356,6 +364,7 @@ export function markdownDocument(endpoints: Endpoint[]): string {
     if (spec.description !== undefined) lines.push(spec.description, "");
     if (spec.tags !== undefined) lines.push(`Tags: ${spec.tags.map((tag) => code(tag)).join(", ")}`, "");
     if (spec.deprecated === true) lines.push("Deprecated.", "");
+    if (spec.requestContentType !== undefined) lines.push(`Request body: ${code(spec.requestContentType)}`, "");
     if (spec.security !== undefined) {
       lines.push("### Security", "", "Any one of these schemes grants access.", "");
       lines.push(...table(["Scheme", "Type", "Details", "Scopes"], spec.security.map(securityRow)), "");
