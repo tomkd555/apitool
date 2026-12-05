@@ -1626,3 +1626,22 @@ describe("parseSpec of an integer with the format int64", () => {
     expect(numeric("{ type: integer, format: int64, enum: [9007199254740993, 9007199254740992] }")).toHaveProperty("enum", [9007199254740993n, 9007199254740992]);
   });
 });
+
+describe("parseSpec of a when value for an integer with the format int64", () => {
+  const ruled = (value: string): string =>
+    `endpoint: sample.check\nmethod: POST\npath: /sample\ninput:\n  body:\n    a: { required: false, schema: { type: integer, format: int64 } }\n    b: { required: false, schema: { type: string } }\nrules:\n  - id: r\n    when: { a: ${value} }\n    forbid: [b]\n${OUTPUT}`;
+
+  it.each([
+    { name: "the integer that the file writes where the nearest double is another one", value: "9007199254740993", expected: 9007199254740993n },
+    { name: "a number for an integer that a double holds", value: "5", expected: 5 },
+  ])("returns $name", ({ value, expected }) => {
+    expect(load.parseSpec(ruled(value)).rules[0]?.when).toStrictEqual([{ item: "a", value: expected }]);
+  });
+
+  it.each([
+    { name: "a value above the largest integer of 64 bits", value: "9223372036854775808" },
+    { name: "a value with a fraction", value: "1.5" },
+  ])("raises $name", ({ value }) => {
+    expect(() => load.parseSpec(ruled(value))).toThrow(formatError("rules[0].when.a"));
+  });
+});

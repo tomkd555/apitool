@@ -5,11 +5,14 @@ input:
   path:
     account:
       required: true
-      schema: { type: integer, format: int64, minimum: 1 }
+      schema: { type: integer, format: int64, minimum: 9007199254740993 }
   query:
     after:
       required: false
       schema: { type: integer, format: int64 }
+    ratio:
+      required: false
+      schema: { type: number }
   body:
     amount:
       required: true
@@ -26,6 +29,10 @@ input:
     marker:
       required: false
       schema: { type: integer, format: int64, const: 9007199254740993 }
+rules:
+  - id: no-marker-for-last-kind
+    when: { kind: 9223372036854775807 }
+    forbid: [marker]
 output:
   accepted:
     status: 200

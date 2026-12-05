@@ -47,7 +47,6 @@ import {
   ROOT,
   rootItem,
   type Rule,
-  type Scalar,
   isScalarSchema,
   type Schema,
   type SecurityScheme,
@@ -1271,14 +1270,17 @@ class Loader {
           }
         } else if (!isScalarSchema(item.schema)) {
           this.error(at, 'Write an item of type string, integer, number or boolean in "when".');
-        } else if (
-          (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") ||
-          findViolation(item.schema, value) !== null
-        ) {
-          this.error(at, `Write a valid value of the item "${name}" in "when".`);
         } else {
-          use(name, at);
-          when.push({ item: name, value: value as Scalar });
+          // The value of an integer of the format int64 is the integer that the file writes.
+          const text = isInt64(item.schema) && typeof value === "number" ? this.source(at) : undefined;
+          const exact = text !== undefined && DECIMAL.test(text) ? written(text) : undefined;
+          const read: unknown = exact !== undefined && exact.s === 0 ? numOf(exact.m) : value;
+          if ((typeof read !== "string" && typeof read !== "number" && typeof read !== "bigint" && typeof read !== "boolean") || findViolation(item.schema, read) !== null) {
+            this.error(at, `Write a valid value of the item "${name}" in "when".`);
+          } else {
+            use(name, at);
+            when.push({ item: name, value: read });
+          }
         }
       }
 

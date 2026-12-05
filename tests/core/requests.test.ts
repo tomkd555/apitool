@@ -966,3 +966,12 @@ describe("decodeRequest and requestsJson for integers with the format int64", ()
     expect(text).toContain('"amount": -9223372036854775808');
   });
 });
+
+describe("requestCases for a number item beside an integer with the format int64", () => {
+  it("returns an accepted case whose number item carries an integer that no double holds", async () => {
+    const spec = fixtureSpec("numbers.int64");
+    const cases = requests.requestCases(spec, await buildPatterns(spec, buildMatrix(spec)));
+
+    expect(cases.filter((entry) => entry.request.query.ratio === "9007199254740993").map((entry) => [entry.response, (entry.input as { query: { ratio: unknown } }).query.ratio])).toEqual([["accepted", 9007199254740993n]]);
+  });
+});

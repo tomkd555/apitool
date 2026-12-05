@@ -1409,6 +1409,7 @@ A project that uses a handler needs the library of its platform, besides the lib
     - a text that is no JSON for a cookie of another type than `string`
   - the bodies `null`, empty text, `{` and `[]`, and a body in Base64
   - for a body of bytes, a body of text
+  - for a spec with an integer of the format `int64`, an integer above 9007199254740991 as the text of an item of the type `number`
   - for a multipart body, one case for each row of its rule and for each kind of body that the rule cannot read, parts of other names, a second part of each item, and a body whose files hold text
   - the empty text for each query item of the style `csv`, and a place written twice for each query item of the style `deepObject`
   - the text `null` under the item name for each query item of the style `deepObject` whose schema has `nullable: true`

@@ -11,6 +11,7 @@ import {
   FORM_TYPE,
   hasReplies,
   isBinary,
+  isInt64,
   type Item,
   type Json,
   MULTIPART_TYPE,
@@ -23,7 +24,7 @@ import {
   styleElement,
 } from "./schema.js";
 import { baseValue, undeclaredName } from "./values.js";
-import { enter, holds, NO_WAY, type Way } from "./depth.js";
+import { enter, holds, NO_WAY, schemasOf, type Way } from "./depth.js";
 
 /**
  * The text a request carries, by location. A query name that the request repeats has its texts as a list.
@@ -617,6 +618,10 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
       add(wire(typed, "abc"));
       add(wire(typed, '"1"'));
     }
+    // An integer that no double holds, as the text of a number item: a reader that keeps every digit for the integers of 64 bits hands it over as such an integer.
+    const wide = spec.items.some((item) => schemasOf(item.schema).some(isInt64));
+    const float = wide ? outsideBody.find((item) => item.schema.type === "number") : undefined;
+    if (float) add(wire(float, "9007199254740993"));
     // When the first typed item is required, its missing text and its text that is no JSON both give a rejected response, so an optional typed item carries the text `abc` too.
     const optionalTyped = typed?.required ? outsideBody.find((item) => item.schema.type !== "string" && !item.required) : undefined;
     if (optionalTyped) add(wire(optionalTyped, "abc"));
