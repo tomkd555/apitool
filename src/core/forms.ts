@@ -23,7 +23,8 @@ export function formPairs(text: string): Pair[] | undefined {
 }
 
 const BRACKETED = /^([^[\]]+)((?:\[[^[\]]*\])*)$/;
-const INDEX = /^(?:0|[1-9][0-9]*)?$/;
+/** A step that stands for an array element: an index without a leading zero, or the empty step. */
+export const INDEX = /^(?:0|[1-9][0-9]*)?$/;
 
 /** The steps of a name: `a[b][]` gives `a`, `b` and the empty step. A name outside the bracket form is one step. */
 export function formSteps(name: string): string[] {

@@ -1046,6 +1046,7 @@ A project that uses a handler needs the library of its platform, besides the lib
   - the bodies `null`, empty text, `{` and `[]`, and a body in Base64
   - the empty text for each query item of the style `csv`, and a place written twice for each query item of the style `deepObject`
   - the text `null` under the item name for each query item of the style `deepObject` whose schema has `nullable: true`
+  - for each query item of the style `deepObject` and for a form body, one case for each row of the decoding rule. The cases start from a value that holds every declared property and 2 elements in each array. When the handler rejects a request with that value, they start from the value of the first accepted case.
   - for a form body, the first accepted body with every array element under its index, and a string field with a space written as `+` beside a percent sequence
   - one body for each kind that the decoding rule of a form body cannot read. The kinds are a broken percent sequence, a field written twice, an index after a gap and a field written in two ways.
   - a request that breaks a rule with a `response` and lacks a required item; it must take the `rejected` response

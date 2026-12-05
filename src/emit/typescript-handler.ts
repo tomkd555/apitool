@@ -95,7 +95,7 @@ const QUERY_PAIRS = [
   '  if ("rawQueryString" in request) {',
   "    return Array.from(new URLSearchParams(request.rawQueryString));",
   "  }",
-  "  return Object.entries(request.multiValueQueryStringParameters ?? {}).flatMap(([name, texts]) => (texts ?? []).map((text): Pair => [name, text]));",
+  "  return Object.entries(request.multiValueQueryStringParameters ?? {}).flatMap(([name, texts]) => (texts as string[]).map((text): Pair => [name, text]));",
   "}",
 ];
 
@@ -114,11 +114,27 @@ const PAIRS_OF = [
 ];
 
 const FIELDS = [
-  "/** How the texts of a field are read: `true` as received, `false` as JSON, or by the shape of an array or an object. */",
-  "type Shape = boolean | { items: Shape } | { properties: { [name: string]: Shape }; other?: Shape };",
+  "/** How the texts under a place are read: as JSON with `json`, else as received. `items`, `properties` and `other` hold the shapes of the places under an array and an object that are read as JSON or hold such a place. */",
+  "interface Shape {",
+  "  json?: true;",
+  "  items?: Shape;",
+  "  properties?: Map<string, Shape>;",
+  "  other?: Shape;",
+  "}",
   "",
-  "/** A text, or the places under an object or an array. */",
-  "type Node = string | { array: boolean; children: Map<string, Node> };",
+  "/** The shape of a place whose texts are read as received. */",
+  "const AS_TEXT: Shape = {};",
+  "",
+  "/** The shape of a place whose text is read as JSON. */",
+  "const AS_JSON: Shape = { json: true };",
+  "",
+  "/** The places under an array or an object. */",
+  "interface Branch {",
+  "  array: boolean;",
+  "  children: Map<string, Node>;",
+  "}",
+  "",
+  "type Node = Branch | { array: null; text: string };",
   "",
   "/** The steps of a name: `a[b][]` gives `a`, `b` and the empty step. A name outside the bracket form is one step. */",
   "function steps(name: string): string[] {",
@@ -129,100 +145,117 @@ const FIELDS = [
   '  return [match[1], ...match[2].slice(1, -1).split("][")];',
   "}",
   "",
-  "/** Puts `text` at `path` under `holder`. Returns false for a place that holds a value already or a value of another kind. */",
-  "function place(holder: Map<string, Node>, inArray: boolean, path: string[], text: string): boolean {",
-  '  const key = inArray && path[0] === "" ? String(holder.size) : path[0];',
-  "  const found = holder.get(key);",
-  "  if (path.length === 1) {",
-  "    if (found !== undefined) {",
+  "/** Puts `text` at the place that `path` leads to under `root`. Returns false for a place that holds a value already or a value of another kind. */",
+  "function place(root: Map<string, Node>, path: string[], text: string): boolean {",
+  "  let holder = root;",
+  "  let key = path[0];",
+  "  for (const step of path.slice(1)) {",
+  "    const array = /^(?:0|[1-9][0-9]*)?$/.test(step);",
+  "    const next: Node = holder.get(key) ?? { array, children: new Map<string, Node>() };",
+  "    if (next.array !== array) {",
   "      return false;",
   "    }",
-  "    holder.set(key, text);",
-  "    return true;",
+  "    holder.set(key, next);",
+  "    holder = (next as Branch).children;",
+  "    // An empty step stands for the next element of the array.",
+  '    key = step === "" ? String(holder.size) : step;',
   "  }",
-  "  const array = /^(?:0|[1-9][0-9]*)?$/.test(path[1]);",
-  "  const next = found ?? { array, children: new Map<string, Node>() };",
-  '  if (typeof next === "string" || next.array !== array) {',
+  "  if (holder.has(key)) {",
   "    return false;",
   "  }",
-  "  holder.set(key, next);",
-  "  return place(next.children, array, path.slice(1), text);",
+  "  holder.set(key, { array: null, text });",
+  "  return true;",
   "}",
   "",
-  "/** The value of `node`, read by `shape`: a text as received for `true` and outside a shape, else as JSON. Throws for an array whose indices leave a gap. */",
-  "function valueOf(node: Node, shape: Shape | undefined): unknown {",
-  '  if (typeof node === "string") {',
-  "    return shape === true || shape === undefined ? node : read(node);",
+  "/** Whether each array at or under `node` holds its elements under the indices from 0 on. */",
+  "function whole(node: Node): boolean {",
+  "  if (node.array === null) {",
+  "    return true;",
+  "  }",
+  "  return Array.from(node.children).every(([, child], index) => (node.array === false || node.children.has(String(index))) && whole(child));",
+  "}",
+  "",
+  "/** The value of `node`: a text is read by `shape`, and the places under an array or an object by the shapes that `shape` holds for them. */",
+  "function valueOf(node: Node, shape: Shape): unknown {",
+  "  if (node.array === null) {",
+  "    return shape.json ? read(node.text) : node.text;",
   "  }",
   "  if (node.array) {",
-  '    const items = typeof shape === "object" && "items" in shape ? shape.items : undefined;',
-  "    return Array.from(node.children.keys(), (_, index) => {",
-  "      const child = node.children.get(String(index));",
-  "      if (child === undefined) {",
-  "        throw new Error();",
-  "      }",
-  "      return valueOf(child, items);",
-  "    });",
+  "    return Array.from(node.children, (_, index) => valueOf(node.children.get(String(index)) as Node, shape.items ?? AS_TEXT));",
   "  }",
-  '  const held = typeof shape === "object" && "properties" in shape ? shape : undefined;',
-  "  const inner = (name: string): Shape | undefined => (held === undefined ? undefined : Object.hasOwn(held.properties, name) ? held.properties[name] : held.other);",
-  "  return Object.fromEntries(Array.from(node.children, ([name, child]) => [name, valueOf(child, inner(name))]));",
+  "  return Object.fromEntries(Array.from(node.children, ([name, child]) => [name, valueOf(child, shape.properties?.get(name) ?? shape.other ?? AS_TEXT)]));",
   "}",
   "",
-  "/** The fields that `pairs` hold, read by `shapes`, or `undefined` when the decoding rule cannot read the pairs. */",
-  "function fields(pairs: Pair[], shapes: { [field: string]: Shape }): { [field: string]: unknown } | undefined {",
-  "  const root = new Map<string, Node>();",
+  "/** The value of the fields that `pairs` hold, read by `shape`, or `undefined` when the decoding rule cannot read the pairs. */",
+  "function fields(pairs: Pair[], shape: Shape): { [field: string]: unknown } | undefined {",
+  "  const root: Branch = { array: false, children: new Map<string, Node>() };",
   "  for (const [name, text] of pairs) {",
-  "    if (!place(root, false, steps(name), text)) {",
+  "    if (!place(root.children, steps(name), text)) {",
   "      return undefined;",
   "    }",
   "  }",
-  "  try {",
-  "    return valueOf({ array: false, children: root }, { properties: shapes }) as { [field: string]: unknown };",
-  "  } catch {",
-  "    return undefined;",
-  "  }",
+  "  return whole(root) ? (valueOf(root, shape) as { [field: string]: unknown }) : undefined;",
   "}",
 ];
 
 const PARSE_FORM = [
-  "/** The fields of the form text `body`, or `undefined` when the decoding rule cannot read it. `base64` says that `body` holds Base64 text of UTF-8 text. */",
+  "/** The fields of the form text `body`; their value is `undefined` when the decoding rule cannot read the pairs. `undefined` for a body that fails to decode. `base64` says that `body` holds Base64 text of UTF-8 text. */",
   "function parseBody(body: string, base64: boolean): { value: unknown } | undefined {",
+  "  let pairs: Pair[];",
   "  try {",
-  "    const value = fields(pairsOf(base64 ? decode(body) : body), bodyShapes);",
-  "    if (value !== undefined) {",
-  "      return { value };",
-  "    }",
+  "    pairs = pairsOf(base64 ? decode(body) : body);",
   "  } catch {",
   "    // The body fails to decode as Base64 of UTF-8 text, or a percent sequence is broken.",
+  "    return undefined;",
   "  }",
-  "  return undefined;",
+  "  return { value: fields(pairs, BODY) };",
   "}",
 ];
 
 const PARSE_FORM_BYTES = [
-  "/** The fields of the form text that `bytes` hold as UTF-8, or `undefined` when the decoding rule cannot read it. */",
+  "/** The fields of the form text that `bytes` hold as UTF-8; their value is `undefined` when the decoding rule cannot read the pairs. `undefined` for bytes that fail to decode. */",
   "function parseBody(bytes: ArrayBuffer): { value: unknown } | undefined {",
+  "  let pairs: Pair[];",
   "  try {",
-  '    const value = fields(pairsOf(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)), bodyShapes);',
-  "    if (value !== undefined) {",
-  "      return { value };",
-  "    }",
+  '    pairs = pairsOf(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));',
   "  } catch {",
   "    // The bytes fail to decode as UTF-8 text, or a percent sequence is broken.",
+  "    return undefined;",
   "  }",
-  "  return undefined;",
+  "  return { value: fields(pairs, BODY) };",
   "}",
 ];
 
-/** The shape by which the texts of a value of `schema` are read. */
-function shapeOf(schema: Schema): string {
-  if (schema.type === "string") return "true";
-  if (schema.type === "array") return `{ items: ${shapeOf(schema.items)} }`;
-  if (schema.type !== "object") return "false";
-  const properties = schema.properties.map((property) => `${key(property.name)}: ${shapeOf(property.schema)}`);
-  const other = typeof schema.additionalProperties === "object" ? `, other: ${shapeOf(schema.additionalProperties)}` : "";
-  return `{ properties: {${properties.length === 0 ? "" : ` ${properties.join(", ")} `}}${other} }`;
+/** The parts of the shape of a value of `schema` beside `json`: the shapes of the places under it that are read as JSON or hold such a place. */
+function shapeParts(schema: Schema): string[] {
+  const parts: string[] = [];
+  if (schema.type === "array") {
+    const items = shapeOf(schema.items);
+    if (items !== undefined) parts.push(`items: ${items}`);
+  }
+  if (schema.type === "object") {
+    const properties = propertyShapes(schema.properties);
+    if (properties !== undefined) parts.push(properties);
+    const other = typeof schema.additionalProperties === "object" ? shapeOf(schema.additionalProperties) : undefined;
+    if (other !== undefined) parts.push(`other: ${other}`);
+  }
+  return parts;
+}
+
+/** The entry `properties` of a shape for the named schemas whose texts are read as JSON, or `undefined` when there is none. */
+function propertyShapes(properties: Array<{ name: string; schema: Schema }>): string | undefined {
+  const shapes = properties.flatMap((property) => {
+    const shape = shapeOf(property.schema);
+    return shape === undefined ? [] : [`[${quote(property.name)}, ${shape}]`];
+  });
+  return shapes.length === 0 ? undefined : `properties: new Map([${shapes.join(", ")}])`;
+}
+
+/** The shape by which the texts of a value of `schema` are read, or `undefined` for a string, whose text is read as received. */
+function shapeOf(schema: Schema): string | undefined {
+  if (schema.type === "string") return undefined;
+  const parts = shapeParts(schema);
+  return parts.length === 0 ? "AS_JSON" : `{ json: true, ${parts.join(", ")} }`;
 }
 
 /** The lines that put the value of a query item with a style into `query`; `find` is the expression of its one text. */
@@ -234,7 +267,7 @@ function styledLines(item: Item, find: string, missing: string): string[] {
       "    {",
       `      const own = pairs.filter(([name]) => steps(name)[0] === ${quote(item.name)});`,
       "      if (own.length > 0) {",
-      `        const held = fields(own, { ${key(item.name)}: ${shapeOf(item.schema)} });`,
+      `        const held = fields(own, { ${propertyShapes([item]) as string} });`,
       "        // Pairs that the rule cannot read give the first text, which the schema rejects.",
       `        ${target} = held === undefined ? own[0][1] : held${member(item.name)};`,
       "      }",
@@ -532,8 +565,9 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   if (lambda && paired) w.block(QUERY_PAIRS).line();
   if (deep || form) w.block(FIELDS).line();
   if (form) {
-    const shapes = itemsOf(spec, "body").map((item) => `${key(item.name)}: ${shapeOf(item.schema)}`);
-    w.line(`const bodyShapes: { [field: string]: Shape } = {${shapes.length === 0 ? "" : ` ${shapes.join(", ")} `}};`).line();
+    const shapes = propertyShapes(itemsOf(spec, "body"));
+    w.line("/** The shape of the fields of the body. */");
+    w.line(`const BODY: Shape = {${shapes === undefined ? "" : ` ${shapes} `}};`).line();
     w.block(PAIRS_OF).line();
     w.block(lambda ? PARSE_FORM : PARSE_FORM_BYTES).line();
     if (lambda) w.block(DECODE).line();
