@@ -22,6 +22,10 @@ describe("openapiDocument", () => {
     expect({ valid: result.valid, version: validator.version }).toEqual(expected);
   });
 
+  it("writes a value that 2 examples hold in full at both places", () => {
+    expect(docs.openapiDocument(endpoints)).not.toMatch(/: [&*]a[0-9]+$/m);
+  });
+
   it.each([
     {
       name: "the input, output and request examples of users.create",

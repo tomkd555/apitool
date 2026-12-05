@@ -295,7 +295,7 @@ export function openapiDocument(endpoints: Endpoint[]): string {
   if (schemas.size > 0) parts.schemas = Object.fromEntries([...schemas].map(([name, { object }]) => [name, object]));
   if (schemes.size > 0) parts.securitySchemes = Object.fromEntries([...schemes].map(([id, { object }]) => [id, object]));
   const components = Object.keys(parts).length === 0 ? {} : { components: parts };
-  return stringify({ openapi: "3.1.0", info: { title: "API specification", version: "1.0.0" }, paths, ...components }, { lineWidth: 0 });
+  return stringify({ openapi: "3.1.0", info: { title: "API specification", version: "1.0.0" }, paths, ...components }, { lineWidth: 0, aliasDuplicateObjects: false });
 }
 
 function constraints(schema: Schema): string {
