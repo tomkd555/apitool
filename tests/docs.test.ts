@@ -602,7 +602,7 @@ describe("documents of the query styles and of a form body", () => {
     {
       name: "the fields of a form body that hold an object or an array with the style deepObject",
       read: () => requestBody().content["application/x-www-form-urlencoded"].encoding,
-      expected: { metadata: { style: "deepObject", explode: true }, items: { style: "deepObject", explode: true }, lines: { style: "deepObject", explode: true } },
+      expected: { metadata: { style: "deepObject", explode: true }, labels: { style: "deepObject", explode: true }, items: { style: "deepObject", explode: true }, lines: { style: "deepObject", explode: true } },
     },
   ])("writes $name in the OpenAPI document", ({ read, expected }) => {
     expect(read()).toEqual(expected);
