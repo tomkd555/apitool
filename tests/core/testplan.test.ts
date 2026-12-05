@@ -42,3 +42,38 @@ output:
     });
   });
 });
+
+describe("testPlan of a map and an array that hold their own definitions", () => {
+  const spec = (definition: string) =>
+    parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Tree: ${definition}
+input:
+  body:
+    tree:
+      required: false
+      schema: { $ref: "#/definitions/Tree" }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const violation = (definition: string, node: string, keyword: string) => testplan.testPlan(spec(definition)).violations.find((entry) => entry.node === node && entry.keyword === keyword)?.gen;
+
+  it("returns the violation of the type of the second tree under an undeclared key", () => {
+    expect(violation('{ type: object, additionalProperties: { $ref: "#/definitions/Tree" } }', "tree.additional", "type")).toEqual({
+      g: "object",
+      fields: [{ name: "additional", gen: { g: "const", value: "x" }, required: true }],
+    });
+  });
+
+  it("returns the violation of maxItems with elements of the second tree", () => {
+    expect(violation('{ type: array, maxItems: 1, items: { $ref: "#/definitions/Tree" } }', "tree", "maxItems")).toEqual({
+      g: "array",
+      item: { g: "const", value: [] },
+      minLength: 2,
+      maxLength: 4,
+    });
+  });
+});

@@ -1,6 +1,7 @@
 import { decIsMultiple, decOf, MAX_SAFE } from "./decimal.js";
 import { compilePattern } from "./regex.js";
 import { type Json, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
+import { LEVEL_LIMIT, levelsOf, refersToItself } from "./depth.js";
 
 /** A violated constraint. `at` is the suffix after the item name: ``, `.city`, `["a.b"]` or `[]`. */
 export interface Violation {
@@ -182,6 +183,10 @@ export function judgeInput(spec: Spec, input: Json): string[] {
     }
     const value = container[item.name] as Json;
     state.set(item.name, value);
+    if (refersToItself(item.schema) && levelsOf(value) > LEVEL_LIMIT) {
+      reasons.push(`depth:${item.name}`);
+      continue;
+    }
     const violation = findViolation(item.schema, value);
     if (violation) reasons.push(`${violation.keyword}:${item.name}${violation.at}`);
   }

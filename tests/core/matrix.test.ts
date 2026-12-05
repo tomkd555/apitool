@@ -424,3 +424,33 @@ output:\n  accepted: { status: 200, schema: { type: object } }\n  rejected: { st
     expect(matrix.buildMatrix(spec).find((entry) => entry.row === "missing:folder.children[].name")).toMatchObject({ expected: "reject", reason: "required:folder.children[].name" });
   });
 });
+
+describe("buildMatrix for an item with a definition that refers to itself", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Folder: { type: object, properties: { parent: { $ref: "#/definitions/Folder" } } }
+input:
+  body:
+    folder: { required: false, schema: { $ref: "#/definitions/Folder" } }
+    plain: { required: false, schema: { type: object, properties: { parent: { type: object } } } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const folder = (levels: number): object => (levels === 1 ? {} : { parent: folder(levels - 1) });
+  const row = (name: string) => matrix.buildMatrix(spec).find((entry) => entry.row === name);
+
+  it("returns an accepted row with a value of 100 levels", () => {
+    expect(row("value:folder:levels-100")).toMatchObject({ input: { body: { folder: folder(100) } }, expected: "accept", status: 200 });
+  });
+
+  it("returns a rejected row with a value of 101 levels", () => {
+    expect(row("value:folder:levels-101")).toMatchObject({ input: { body: { folder: folder(101) } }, expected: "reject", reason: "depth:folder", status: 422 });
+  });
+
+  it("returns no row of levels for an item without such a definition", () => {
+    expect(matrix.buildMatrix(spec).filter((entry) => entry.row.startsWith("value:plain:levels-"))).toEqual([]);
+  });
+});

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as judge from "../../src/core/judge.js";
+import { parseSpec } from "../../src/core/load.js";
 import { fixtureSpec } from "../helpers.js";
 
 const conformance = fixtureSpec("conformance.cases");
@@ -171,5 +172,33 @@ describe("judgeInput with property names that hold separators", () => {
     { name: "a missing property inside a name in brackets", input: value({ "p:q": {} }), expected: ['required:value["p:q"]["r.s"]'] },
   ])("returns $name", ({ input, expected }) => {
     expect(judge.judgeInput(names, input)).toEqual(expected);
+  });
+});
+
+describe("judgeInput of an item with a definition that refers to itself", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Folder: { type: object, properties: { name: { type: string }, parent: { $ref: "#/definitions/Folder" } } }
+input:
+  body:
+    folder: { required: false, schema: { $ref: "#/definitions/Folder" } }
+    other: { required: false, schema: { type: any } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  /** A folder of `levels` levels, whose last folder holds `last`. */
+  const folder = (levels: number, last: object = {}): object => (levels === 1 ? last : { parent: folder(levels - 1, last) });
+
+  it.each([
+    { name: "no reason for a value of 100 levels", body: { folder: folder(100) }, expected: [] },
+    { name: "depth for a value of 101 levels", body: { folder: folder(101) }, expected: ["depth:folder"] },
+    { name: "the reason of the schema for a value of 100 levels that breaks it", body: { folder: folder(100, { name: 1 }) }, expected: [`type:folder${".parent".repeat(99)}.name`] },
+    { name: "depth alone for a value of 101 levels that breaks the schema", body: { folder: folder(101, { name: 1 }) }, expected: ["depth:folder"] },
+    { name: "no reason for 101 levels in an item without such a definition", body: { other: folder(101) }, expected: [] },
+  ])("returns $name", ({ body, expected }) => {
+    expect(judge.judgeInput(spec, { body })).toEqual(expected);
   });
 });

@@ -217,8 +217,12 @@ function numericViolation(schema: NumericSchema, keyword: string): Gen | null {
     : decimalGen(max + 1n, max + BigInt(SPREAD), mantissa, scale, limit);
 }
 
-/** `at` is the place of the violation inside the value, such as `.additional`; absent for the value itself. */
-function ownViolations(schema: Schema): Array<{ keyword: string; gen: Gen; at?: string }> {
+/**
+ * `at` is the place of the violation inside the value, such as `.additional`; absent for the value itself.
+ * `way` holds the definitions above `schema`. A part that would hold one of them a third time has no violation.
+ */
+function ownViolations(schema: Schema, way: Way = NO_WAY): Array<{ keyword: string; gen: Gen; at?: string }> {
+  const here = enter(way, schema);
   const out: Array<{ keyword: string; gen: Gen; at?: string }> = [];
   const add = (keyword: string, gen: Gen | null): void => {
     if (gen) out.push({ keyword, gen });
@@ -244,7 +248,8 @@ function ownViolations(schema: Schema): Array<{ keyword: string; gen: Gen; at?: 
       if (schema.format !== undefined) add("format", { g: "const", value: "invalid" });
       break;
     case "array": {
-      const item = validGen(schema.items);
+      if (!fits(schema.items, here)) break;
+      const item = validGen(schema.items, here);
       if (schema.minItems !== undefined && schema.minItems > 0) {
         add("minItems", { g: "array", item, minLength: 0, maxLength: schema.minItems - 1 });
       }
@@ -261,12 +266,12 @@ function ownViolations(schema: Schema): Array<{ keyword: string; gen: Gen; at?: 
       const judged = schema.additionalProperties;
       if (judged === undefined) break;
       const name = undeclaredName(schema);
-      const declared = (validGen(schema) as Extract<Gen, { g: "object" }>).fields.filter((field) => field.name !== name);
+      const declared = (validGen(schema, way) as Extract<Gen, { g: "object" }>).fields.filter((field) => field.name !== name);
       const with_ = (gen: Gen): Gen => ({ g: "object", fields: [...declared, { name, gen, required: true }] });
       if (judged === false) {
         add("additionalProperties", with_({ g: "const", value: "x" }));
-      } else {
-        for (const inner of ownViolations(judged)) out.push({ keyword: inner.keyword, gen: with_(inner.gen), at: `${propertySuffix(name)}${inner.at ?? ""}` });
+      } else if (fits(judged, here)) {
+        for (const inner of ownViolations(judged, here)) out.push({ keyword: inner.keyword, gen: with_(inner.gen), at: `${propertySuffix(name)}${inner.at ?? ""}` });
       }
       break;
     }

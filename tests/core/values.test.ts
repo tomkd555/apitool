@@ -369,3 +369,36 @@ describe("baseValue of a definition that refers to itself", () => {
     expect(values.baseValue(schema)).toEqual(expected);
   });
 });
+
+describe("levelValue", () => {
+  const folder: Extract<Schema, { type: "object" }> = { type: "object", definition: "Folder", required: ["name"], properties: [{ name: "name", schema: { type: "string" } }] };
+  folder.properties.push({ name: "children", schema: { type: "array", items: folder } });
+  const pair: Schema = { type: "array", minItems: 2, items: { type: "array", items: { type: "integer" } } };
+
+  it.each<{ name: string; schema: Schema; levels: number; expected: unknown }>([
+    { name: "the base value of a scalar for 0 levels", schema: { type: "integer" }, levels: 0, expected: 0 },
+    { name: "no value of a scalar for 1 level", schema: { type: "integer" }, levels: 1, expected: undefined },
+    { name: "no value of an object for 0 levels", schema: folder, levels: 0, expected: undefined },
+    { name: "the base value of an object for 1 level", schema: folder, levels: 1, expected: { name: "a" } },
+    { name: "an empty array a level down for 2 levels", schema: folder, levels: 2, expected: { name: "a", children: [] } },
+    { name: "an element a level down for 3 levels", schema: folder, levels: 3, expected: { name: "a", children: [{ name: "a" }] } },
+    { name: "each element under minItems a level down", schema: pair, levels: 2, expected: [[], []] },
+    { name: "no value above the levels of the schema", schema: pair, levels: 3, expected: undefined },
+    { name: "the key of a map a level down", schema: { type: "object", properties: [], required: [], additionalProperties: { type: "array", items: { type: "integer" } } }, levels: 2, expected: { additional: [] } },
+  ])("returns $name", ({ schema, levels, expected }) => {
+    expect(values.levelValue(schema, levels)).toEqual(expected);
+  });
+});
+
+describe("choices of a map that holds its own definition", () => {
+  const tree: Extract<Schema, { type: "object" }> = { type: "object", definition: "Tree", properties: [], required: [] };
+  tree.additionalProperties = tree;
+
+  it("returns the choices of the second tree under an undeclared key, and none of a third tree", () => {
+    expect(values.choices(tree)).toEqual([
+      { ...invalid("additional:wrong-type", { additional: "x" }, "type"), at: ".additional" },
+      valid("additional:proto", { ["__proto__"]: "x" }),
+      invalid("wrong-type", "x", "type"),
+    ]);
+  });
+});

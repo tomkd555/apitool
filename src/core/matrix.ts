@@ -2,8 +2,8 @@ import { edgeChoices } from "./edges.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, ruleHolds, ruleSatisfied, type State, stateToInput } from "./judge.js";
 import { type Item, type Json, propertySuffix, responsesOf, type Rule, type Schema, type Spec } from "./schema.js";
-import { baseValue, choices, hasValidBase, validValues, withHead } from "./values.js";
-import { enter, fits, NO_WAY, type Way } from "./depth.js";
+import { baseValue, choices, hasValidBase, levelValue, validValues, withHead } from "./values.js";
+import { enter, fits, LEVEL_LIMIT, NO_WAY, refersToItself, type Way } from "./depth.js";
 
 export interface Row {
   /** The row number: 1 for P1. */
@@ -179,6 +179,23 @@ function drafts(spec: Spec): Draft[] {
       out.push(draft);
     }
   });
+
+  for (const item of spec.items) {
+    if (!refersToItself(item.schema)) continue;
+    for (const levels of [LEVEL_LIMIT, LEVEL_LIMIT + 1]) {
+      const value = levelValue(item.schema, levels);
+      if (value === undefined) continue;
+      const within = levels === LEVEL_LIMIT;
+      out.push({
+        row: `value:${item.name}:levels-${levels}`,
+        state: withItem(item, value),
+        targets: [item.name],
+        expected: within ? "accept" : "reject",
+        ...(within ? {} : { reason: `depth:${item.name}` }),
+        status: within ? accepted : rejected,
+      });
+    }
+  }
 
   const itemByName = new Map(spec.items.map((item) => [item.name, item]));
   for (const rule of spec.rules) {

@@ -12,7 +12,7 @@ import {
 } from "./decimal.js";
 import { findViolation } from "./judge.js";
 import type { ArraySchema, Json, NumericSchema, ObjectSchema, Schema, StringSchema } from "./schema.js";
-import { enter, fits, NO_WAY, type Way } from "./depth.js";
+import { enter, fits, levelsOf, NO_WAY, type Way } from "./depth.js";
 
 /** One value a pattern-table row tries for an item. */
 export interface Choice {
@@ -261,13 +261,13 @@ function notMultiple(schema: NumericSchema): Array<[string, Json]> {
   return findViolation({ ...schema, multipleOf: undefined }, value) === null ? [["not-multiple", value]] : [];
 }
 
-function candidateValues(schema: Schema): Array<[string, Json]> {
-  const own = typedValues(schema);
+function candidateValues(schema: Schema, way: Way): Array<[string, Json]> {
+  const own = typedValues(schema, way);
   // `null` stands before the value of another type, which stays the last choice.
   return schema.nullable ? [...own.slice(0, -1), ["null", null], ...own.slice(-1)] : own;
 }
 
-function typedValues(schema: Schema): Array<[string, Json]> {
+function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
   switch (schema.type) {
     case "any":
       return ANY_VALUES;
@@ -318,13 +318,15 @@ function typedValues(schema: Schema): Array<[string, Json]> {
     case "object": {
       const with_ = (value: Json): Json => ({ ...(baseValue(schema) as object), [undeclaredName(schema)]: value });
       const judged = schema.additionalProperties;
-      const extra: Array<[string, Json]> =
-        judged === undefined ? [] : judged === false ? [["additional-property", with_(WRONG_TYPE_FOR_OTHERS)]] : choices(judged).map((choice) => [`additional:${choice.kind}`, with_(choice.value)]);
-      if (judged !== undefined && judged !== false) {
-        // The key `__proto__` is left out of the judged properties, so a value that the schema rejects is accepted under it.
-        const refused = choices(judged).find((choice) => !choice.valid);
-        if (refused) extra.push(["additional:proto", { ...(baseValue(schema) as object), ["__proto__"]: refused.value }]);
-      }
+      if (judged === undefined) return [["wrong-type", WRONG_TYPE_FOR_OTHERS]];
+      if (judged === false) return [["additional-property", with_(WRONG_TYPE_FOR_OTHERS)], ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
+      const here = enter(way, schema);
+      // The values of a property that would hold a definition above the bound are left out.
+      const inner = fits(judged, here) ? choices(judged, here) : [];
+      const extra = inner.map((choice): [string, Json] => [`additional:${choice.kind}`, with_(choice.value)]);
+      // The key `__proto__` is left out of the judged properties, so a value that the schema rejects is accepted under it.
+      const refused = inner.find((choice) => !choice.valid);
+      if (refused) extra.push(["additional:proto", { ...(baseValue(schema) as object), ["__proto__"]: refused.value }]);
       return [...extra, ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
     }
   }
@@ -337,11 +339,11 @@ export function undeclaredName(schema: ObjectSchema): string {
   return name;
 }
 
-/** Without duplicates: the first kind keeps a value that a later kind repeats. */
-export function choices(schema: Schema): Choice[] {
+/** Without duplicates: the first kind keeps a value that a later kind repeats. `way` holds the definitions above `schema`. */
+export function choices(schema: Schema, way: Way = NO_WAY): Choice[] {
   const seen = new Set<string>();
   const out: Choice[] = [];
-  for (const [kind, value] of candidateValues(schema)) {
+  for (const [kind, value] of candidateValues(schema, way)) {
     const key = JSON.stringify(value);
     if (seen.has(key)) {
       continue;
@@ -358,4 +360,38 @@ export function validValues(schema: Schema): Json[] {
   return choices(schema)
     .filter((choice) => choice.valid)
     .map((choice) => choice.value);
+}
+
+/**
+ * A valid value of `schema` with `levels` levels of arrays and objects, or `undefined` where the search finds none.
+ * The value is the base value with one property, or with each element, taken a level down.
+ */
+export function levelValue(schema: Schema, levels: number): Json | undefined {
+  const found = new Map<Schema, Map<number, Json | undefined>>();
+  const fitting = (part: Schema, left: number, candidates: Array<Json | undefined>): Json | undefined =>
+    candidates.find((value) => value !== undefined && levelsOf(value) === left && findViolation(part, value) === null);
+  const search = (part: Schema, left: number): Json | undefined => {
+    const base = baseValue(part);
+    if (part.type === "array" && left > 0) {
+      const element = search(part.items, left - 1);
+      return fitting(part, left, [[], element === undefined ? undefined : Array.from({ length: Math.max(1, part.minItems ?? 0) }, () => element)]);
+    }
+    if (part.type === "object" && left > 0) {
+      const judged = part.additionalProperties;
+      const holders = [...part.properties, ...(typeof judged === "object" ? [{ name: undeclaredName(part), schema: judged }] : [])];
+      const deeper = (holder: { name: string; schema: Schema }): Json | undefined => {
+        const inner = at(holder.schema, left - 1);
+        return inner === undefined ? undefined : { ...(base as { [key: string]: Json }), [holder.name]: inner };
+      };
+      return fitting(part, left, [base]) ?? holders.map(deeper).find((value) => fitting(part, left, [value]) !== undefined);
+    }
+    return fitting(part, left, [base]);
+  };
+  const at = (part: Schema, left: number): Json | undefined => {
+    const own = found.get(part) ?? new Map<number, Json | undefined>();
+    found.set(part, own);
+    if (!own.has(left)) own.set(left, search(part, left));
+    return own.get(left);
+  };
+  return at(schema, levels);
 }

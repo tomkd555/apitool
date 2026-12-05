@@ -1,4 +1,4 @@
-import type { Schema } from "./schema.js";
+import type { Json, Schema } from "./schema.js";
 
 /** The definitions on the way from an item down to a schema, each with the times the way holds it. */
 export type Way = ReadonlyMap<string, number>;
@@ -29,4 +29,45 @@ export function fits(schema: Schema, way: Way, bound = DEPTH_BOUND): boolean {
   if (schema.definition !== undefined && (way.get(schema.definition) ?? 0) >= bound) return false;
   const here = enter(way, schema);
   return neededParts(schema).every((part) => fits(part, here, bound));
+}
+
+/** The levels of arrays and objects that the value of an item holds at most, where its schema holds a definition that refers to itself. */
+export const LEVEL_LIMIT = 100;
+
+/** The levels of arrays and objects in `value`: 0 for a scalar, and 1 for an array or an object without one inside. */
+export function levelsOf(value: Json): number {
+  let levels = 0;
+  let row: Json[] = [value];
+  for (;;) {
+    const holders = row.filter((entry): entry is Json[] | { [key: string]: Json } => typeof entry === "object" && entry !== null);
+    if (holders.length === 0) return levels;
+    levels += 1;
+    row = holders.flatMap((holder) => Object.values(holder));
+  }
+}
+
+/** The schemas directly under `schema`: the properties, the other properties and the elements. */
+export function partsOf(schema: Schema): Schema[] {
+  if (schema.type === "array") return [schema.items];
+  if (schema.type !== "object") return [];
+  return [...schema.properties.map((property) => property.schema), ...(typeof schema.additionalProperties === "object" ? [schema.additionalProperties] : [])];
+}
+
+/** Each schema at or under `schema`, once. */
+export function schemasOf(schema: Schema): Schema[] {
+  const found = new Set<Schema>([schema]);
+  for (const next of found) for (const part of partsOf(next)) found.add(part);
+  return [...found];
+}
+
+const known = new WeakMap<Schema, boolean>();
+
+/** Whether a schema at or under `schema` stands under itself, as the schema of a definition that refers to itself does. */
+export function refersToItself(schema: Schema): boolean {
+  let found = known.get(schema);
+  if (found === undefined) {
+    found = schemasOf(schema).some((start) => partsOf(start).some((part) => schemasOf(part).includes(start)));
+    known.set(schema, found);
+  }
+  return found;
 }
