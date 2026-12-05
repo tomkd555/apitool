@@ -398,11 +398,11 @@ test.describe('output', () => {
   test('writes a header and the content type of the accepted response', async () => {
     await category('レスポンス').click()
     const output = page.locator('[data-category="output"]')
-    await output.getByRole('textbox', { name: 'contentType' }).first().fill('application/problem+json')
     await output.getByRole('button', { name: '行を追加' }).first().click()
     await output.getByRole('textbox', { name: '物理名' }).fill('X-Count')
     await output.getByRole('combobox', { name: 'データ型' }).first().click()
     await page.getByRole('option', { name: 'integer', exact: true }).click()
+    await output.getByRole('textbox', { name: 'contentType' }).first().fill('application/problem+json')
 
     await expect(yamlPane()).toContainText('contentType: application/problem+json')
     await expect(yamlPane()).toContainText('headers:')
@@ -584,6 +584,7 @@ test.describe('request forms', () => {
     await query.getByRole('button', { name: '項目を追加' }).click()
     await query.getByRole('textbox', { name: '物理名' }).fill('ids')
     await chooseType(query, 'array')
+    await query.getByRole('button', { name: '詳細' }).first().click()
     await query.getByRole('combobox', { name: 'style', exact: true }).click()
     await page.getByRole('option', { name: 'form', exact: true }).click()
 
