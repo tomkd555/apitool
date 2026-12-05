@@ -564,7 +564,7 @@ In the generated code, each definition is written once under its name:
 | --- | --- | --- |
 | TypeScript | A constant and a type | A constant and a type |
 | Python | A model class | A type alias |
-| Java | A record | The method that reads the value. Java has no alias for a type. |
+| Java | A record | The method that reads the value. Java has no alias for a type. Such a definition that refers to itself is a record with the one component `value`. |
 
 A definition may refer to itself. `Folder` does so directly, and a definition may also lead back to itself through other definitions. These rules hold for such a definition:
 

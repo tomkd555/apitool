@@ -1,4 +1,5 @@
 import { className, hasReplies, hasStyles, JSON_TYPE, type Item, type Location, type Platform, type ResponseDef, responsesOf, type Schema, type Spec } from "../core/schema.js";
+import { schemasOf } from "../core/depth.js";
 import { CodeWriter, type GeneratedFile } from "./code.js";
 import { header, lowerCamel, Names, PACKAGE, PACKAGE_PATH, quote, responseRecords } from "./java.js";
 
@@ -306,14 +307,31 @@ function stylesOf(spec: Spec): Styles {
   };
 }
 
-/** The Java expression of the shape of a value of `schema` besides its `json` mark, or `undefined` for a string, whose text is read as received. */
-function shapeOf(schema: Schema): string | undefined {
-  if (schema.type === "string") return undefined;
+/** The arguments of `shape` after `json` for a value of `schema`, or `undefined` when no place under it is read as JSON or holds such a place. */
+function shapeParts(schema: Schema): string[] | undefined {
   const items = schema.type === "array" ? shapeOf(schema.items) : undefined;
   const other = schema.type === "object" && typeof schema.additionalProperties === "object" ? shapeOf(schema.additionalProperties) : undefined;
   const properties = schema.type === "object" ? propertyShapes(schema.properties, other !== undefined) : undefined;
-  if (items === undefined && properties === undefined && other === undefined) return "AS_JSON";
-  return `shape(true, ${items ?? "null"}, ${properties ?? "Map.of()"}, ${other ?? "null"})`;
+  if (items === undefined && properties === undefined && other === undefined) return undefined;
+  return [items ?? "null", properties ?? "Map.of()", other ?? "null"];
+}
+
+/** The name of the constant that holds the shape of a definition. */
+const shapeName = (definition: string): string => `${definition}Shape`;
+
+/** The Java expression of the shape of a value of `schema` besides its `json` mark, or `undefined` for a string, whose text is read as received. A definition has one shape, which every place that refers to it holds. */
+function shapeOf(schema: Schema): string | undefined {
+  if (schema.type === "string") return undefined;
+  if (schema.definition !== undefined) return shapeName(schema.definition);
+  const parts = shapeParts(schema);
+  return parts === undefined ? "AS_JSON" : `shape(true, ${parts.join(", ")})`;
+}
+
+/** The schema of each definition, other than a string, that a place read by a shape refers to, in the order of the definitions. */
+function shapedDefinitions(spec: Spec): Schema[] {
+  const form = spec.locations.includes("body") && spec.requestContentType !== undefined;
+  const read = spec.items.filter((item) => item.style === "deepObject" || (form && item.location === "body")).flatMap((item) => schemasOf(item.schema));
+  return (spec.definitions ?? []).flatMap(({ name }) => read.find((schema) => schema.definition === name && schema.type !== "string") ?? []);
 }
 
 /**
@@ -438,6 +456,39 @@ const RAW_PAIRS = [
   "    /** The text decoded as URL text. A percent sign that two hexadecimal digits do not follow stays a percent sign. */",
   "    private static String urlDecoded(String text) {",
   '        return URLDecoder.decode(text.replaceAll("%(?![0-9A-Fa-f]{2})", "%25"), StandardCharsets.UTF_8);',
+  "    }",
+];
+
+/** The class that stands for the record `Shape` where a shape holds itself: a record cannot be filled after it is made. */
+const CYCLIC_SHAPE = [
+  "    private static final class Shape {",
+  "        private final boolean json;",
+  "        private Shape items;",
+  "        private Map<String, Shape> properties;",
+  "        private Shape other;",
+  "",
+  "        private Shape(boolean json, Shape items, Map<String, Shape> properties, Shape other) {",
+  "            this.json = json;",
+  "            this.items = items;",
+  "            this.properties = properties;",
+  "            this.other = other;",
+  "        }",
+  "",
+  "        boolean json() {",
+  "            return json;",
+  "        }",
+  "",
+  "        Shape items() {",
+  "            return items;",
+  "        }",
+  "",
+  "        Map<String, Shape> properties() {",
+  "            return properties;",
+  "        }",
+  "",
+  "        Shape other() {",
+  "            return other;",
+  "        }",
   "    }",
 ];
 
@@ -587,9 +638,22 @@ function styleHelpers(spec: Spec, queryPairs: string[]): string[][] {
   if (styles.paired || styles.form) blocks.push(PAIR);
   if (styles.paired) blocks.push(queryPairs, RAW_PAIRS);
   if (styles.fields) {
-    const shapes = [...styles.items.filter((item) => item.style === "deepObject").map((item) => shapeOf(item.schema)), ...(styles.form ? [bodyShape(spec)] : [])].join(" ");
+    const shaped = shapedDefinitions(spec);
+    const parts = shaped.map((schema) => shapeParts(schema));
+    const shapes = [...styles.items.filter((item) => item.style === "deepObject").map((item) => shapeOf(item.schema)), ...(styles.form ? [bodyShape(spec)] : []), ...parts.map((part) => part?.join(" "))].join(" ");
     const json = /\bAS_JSON\b/.test(shapes);
-    blocks.push([...FIELDS.slice(0, 5), ...(json ? ["", "    /** The shape of a place whose text is read as JSON. */", "    private static final Shape AS_JSON = shape(true, null, Map.of(), null);"] : []), ...FIELDS.slice(5)]);
+    blocks.push([FIELDS[0] as string, ...(shaped.length > 0 ? CYCLIC_SHAPE : [FIELDS[1] as string]), ...FIELDS.slice(2, 5), ...(json ? ["", "    /** The shape of a place whose text is read as JSON. */", "    private static final Shape AS_JSON = shape(true, null, Map.of(), null);"] : []), ...FIELDS.slice(5)]);
+    if (shaped.length > 0) {
+      // A definition that refers to itself needs its shape before the places under it have theirs, so each shape is filled once all exist.
+      const fields = ["items", "properties", "other"];
+      const filled = shaped.flatMap((schema, index) =>
+        fields.flatMap((field, at) => {
+          const value = parts[index]?.[at];
+          return value === undefined || value === "null" || value === "Map.of()" ? [] : [`        ${shapeName(schema.definition as string)}.${field} = ${value};`];
+        }),
+      );
+      blocks.push([...shaped.map((schema) => `    private static final Shape ${shapeName(schema.definition as string)} = shape(true, null, Map.of(), null);`), "", "    static {", ...filled, "    }"]);
+    }
   }
   if (styles.form) blocks.push([`    private static final Shape BODY = ${bodyShape(spec)};`], FORM_PAIRS);
   return blocks;
