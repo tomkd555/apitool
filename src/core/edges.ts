@@ -314,7 +314,7 @@ function candidates(schema: Schema): Candidate[] {
     case "any":
       return [];
     case "string": {
-      if (schema.enum !== undefined) return [];
+      if (schema.enum !== undefined || schema.const !== undefined) return [];
       const lengths = schema.minLength !== undefined || schema.maxLength !== undefined;
       const out: Candidate[] = [];
       if (schema.pattern !== undefined) out.push(...patternCandidates(schema.pattern));

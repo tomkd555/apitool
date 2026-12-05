@@ -1,0 +1,17 @@
+[
+  { "id": "const-of-a-string", "input": { "query": {}, "body": { "kind": "aaa" } }, "expected": "accept" },
+  { "id": "const-in-another-case", "input": { "query": {}, "body": { "kind": "AAA" } }, "expected": "reject" },
+  { "id": "const-with-a-space-after-it", "input": { "query": {}, "body": { "kind": "aaa " } }, "expected": "reject" },
+  { "id": "integer-const-written-as-2.0", "input": { "query": { "version": 2.0 }, "body": { "kind": "aaa" } }, "expected": "accept" },
+  { "id": "integer-const-written-with-an-exponent", "input": { "query": { "version": 2e0 }, "body": { "kind": "aaa" } }, "expected": "accept" },
+  { "id": "another-integer-under-const", "input": { "query": { "version": 3 }, "body": { "kind": "aaa" } }, "expected": "reject" },
+  { "id": "string-under-an-integer-const", "input": { "query": { "version": "2" }, "body": { "kind": "aaa" } }, "expected": "reject" },
+  { "id": "boolean-const", "input": { "query": { "dry": true }, "body": { "kind": "aaa" } }, "expected": "accept" },
+  { "id": "other-boolean-under-const", "input": { "query": { "dry": false }, "body": { "kind": "aaa" } }, "expected": "reject" },
+  { "id": "number-under-a-boolean-const", "input": { "query": { "dry": 1 }, "body": { "kind": "aaa" } }, "expected": "reject" },
+  { "id": "null-beside-a-nullable-const", "input": { "query": {}, "body": { "kind": "aaa", "code": null } }, "expected": "accept" },
+  { "id": "string-that-meets-the-other-keywords-of-a-const", "input": { "query": {}, "body": { "kind": "aaa", "code": "abc" } }, "expected": "reject" },
+  { "id": "number-const-written-with-an-exponent", "input": { "query": {}, "body": { "kind": "aaa", "ratio": 5e-1 } }, "expected": "accept" },
+  { "id": "another-multiple-under-a-number-const", "input": { "query": {}, "body": { "kind": "aaa", "ratio": 1 } }, "expected": "reject" },
+  { "id": "string-under-a-number-const", "input": { "query": {}, "body": { "kind": "aaa", "ratio": "0.5" } }, "expected": "reject" }
+]

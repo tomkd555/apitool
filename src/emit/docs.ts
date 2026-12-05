@@ -67,6 +67,10 @@ function writtenSchema(schema: Schema, definitions: Definition[]): JsonObject {
   // OpenAPI 3.1 writes a nullable value as a second type, and a closed list of values names null itself.
   out.type = [schema.type, "null"];
   if (Array.isArray(out.enum)) out.enum = [...out.enum, null];
+  if (out.const !== undefined) {
+    out.enum = [out.const, null];
+    delete out.const;
+  }
   return out;
 }
 
@@ -334,6 +338,10 @@ function constraints(schema: Schema): string {
       if (schema.exclusiveMaximum !== undefined) parts.push(`less than ${schema.exclusiveMaximum}`);
       if (schema.multipleOf !== undefined) parts.push(`a multiple of ${schema.multipleOf}`);
       if (schema.enum !== undefined) parts.push(`one of ${schema.enum.map((member) => code(JSON.stringify(member))).join(", ")}`);
+      if (schema.const !== undefined) parts.push(`always ${code(JSON.stringify(schema.const))}`);
+      break;
+    case "boolean":
+      if (schema.const !== undefined) parts.push(`always ${code(JSON.stringify(schema.const))}`);
       break;
     case "string":
       if (schema.minLength !== undefined) parts.push(`length at least ${schema.minLength}`);
@@ -341,6 +349,7 @@ function constraints(schema: Schema): string {
       if (schema.enum !== undefined) parts.push(`one of ${schema.enum.map((member) => code(JSON.stringify(member))).join(", ")}`);
       if (schema.pattern !== undefined) parts.push(`pattern ${code(schema.pattern)}`);
       if (schema.format !== undefined) parts.push(`format ${code(schema.format)}`);
+      if (schema.const !== undefined) parts.push(`always ${code(JSON.stringify(schema.const))}`);
       break;
     case "array":
       if (schema.minItems !== undefined) parts.push(`at least ${schema.minItems} items`);

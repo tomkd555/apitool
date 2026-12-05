@@ -1215,3 +1215,37 @@ describe("parseSpec anyOf, oneOf and discriminator", () => {
     expect(() => load.parseSpec(text)).toThrow(formatError("rules[0].when.a"));
   });
 });
+
+describe("parseSpec const", () => {
+  it.each([
+    { name: "the value of a string", schema: "{ type: string, const: aaa }", expected: { type: "string", const: "aaa" } },
+    { name: "the value of an integer beside a bound", schema: "{ type: integer, minimum: 1, const: 2 }", expected: { type: "integer", minimum: 1, const: 2 } },
+    { name: "the value of a number", schema: "{ type: number, const: 0.5 }", expected: { type: "number", const: 0.5 } },
+    { name: "the value false of a boolean", schema: "{ type: boolean, const: false }", expected: { type: "boolean", const: false } },
+  ])("keeps $name", ({ schema, expected }) => {
+    expect(load.parseSpec(schemaOf(schema)).items[0]?.schema).toEqual(expected);
+  });
+
+  it.each([
+    { name: "a number as the const of a string", text: schemaOf("{ type: string, const: 1 }"), error: formatError("input.body.target.schema.const") },
+    { name: "null as the const of a nullable string", text: schemaOf("{ type: string, nullable: true, const: }"), error: formatError("input.body.target.schema.const") },
+    { name: "a string as the const of an integer", text: schemaOf('{ type: integer, const: "1" }'), error: formatError("input.body.target.schema.const") },
+    { name: "a fraction as the const of an integer", text: schemaOf("{ type: integer, const: 1.5 }"), error: formatError("input.body.target.schema.const") },
+    { name: "9007199254740992 as the const of an integer", text: schemaOf("{ type: integer, const: 9007199254740992 }"), error: formatError("input.body.target.schema.const") },
+    { name: "a string as the const of a boolean", text: schemaOf('{ type: boolean, const: "true" }'), error: formatError("input.body.target.schema.const") },
+    { name: "const beside the enum of a string", text: schemaOf("{ type: string, enum: [aaa, bbb], const: aaa }"), error: formatError("input.body.target.schema.const") },
+    { name: "const beside the enum of a number", text: schemaOf("{ type: number, enum: [1, 2], const: 1 }"), error: formatError("input.body.target.schema.const") },
+    { name: "a const longer than maxLength", text: schemaOf("{ type: string, maxLength: 2, const: aaa }"), error: formatError("input.body.target.schema.const") },
+    { name: "a const below minimum", text: schemaOf("{ type: integer, minimum: 1, const: 0 }"), error: formatError("input.body.target.schema.const") },
+    { name: "a const that is no multiple of multipleOf", text: schemaOf("{ type: number, multipleOf: 0.5, const: 0.25 }"), error: formatError("input.body.target.schema.const") },
+    { name: "const on an array", text: schemaOf("{ type: array, items: { type: string }, const: [] }"), error: formatError("input.body.target.schema.const") },
+    { name: "const on an object", text: schemaOf("{ type: object, const: {} }"), error: formatError("input.body.target.schema.const") },
+    {
+      name: "a valid example other than the const",
+      text: schemaOf('{ type: string, pattern: "^[a-z]+$", const: ab }', "  examples: { valid: abc, invalid: A1 }"),
+      error: formatError("input.body.target.examples.valid"),
+    },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});

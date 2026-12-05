@@ -495,3 +495,45 @@ describe("choices of a union that holds itself in the elements of a member", () 
     ]);
   });
 });
+
+describe("choices of a schema with const", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "the value and another string for a string const",
+      schema: { type: "string", const: "aaa" },
+      expected: [valid("const", "aaa"), invalid("not-const", "a", "const"), invalid("wrong-type", 0, "type")],
+    },
+    {
+      name: "the value with one more character when the other test values hold the const alone",
+      schema: { type: "string", const: "a" },
+      expected: [valid("const", "a"), invalid("not-const", "a_", "const"), invalid("wrong-type", 0, "type")],
+    },
+    {
+      name: "the value and another integer for an integer const",
+      schema: { type: "integer", const: 2 },
+      expected: [valid("const", 2), invalid("not-const", 0, "const"), invalid("wrong-type", "x", "type")],
+    },
+    {
+      name: "the values at a bound before the value of a const beside the bound",
+      schema: { type: "integer", minimum: 1, const: 2 },
+      expected: [invalid("min-1", 0, "minimum"), invalid("min", 1, "const"), valid("min+1", 2), invalid("wrong-type", "x", "type")],
+    },
+    {
+      name: "the other boolean as a violation of a boolean const",
+      schema: { type: "boolean", const: false },
+      expected: [invalid("true", true, "const"), valid("false", false), invalid("wrong-type", "x", "type")],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+});
+
+describe("baseValue of a schema with const", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown }>([
+    { name: "the const of a string", schema: { type: "string", minLength: 1, const: "aaa" }, expected: "aaa" },
+    { name: "the const of a number", schema: { type: "number", minimum: 0, const: 0.5 }, expected: 0.5 },
+    { name: "the const false of a boolean", schema: { type: "boolean", const: false }, expected: false },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toBe(expected);
+  });
+});

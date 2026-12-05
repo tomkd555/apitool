@@ -1,7 +1,7 @@
 import { decOf, decQuotient, MAX_SAFE, nextDouble } from "./decimal.js";
 import { type ItemNode, itemNode } from "./matrix.js";
 import { type Item, type Json, type NumericSchema, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
-import { ANY_VALUES, baseValue, choices, duplicated, keyOf, nonMember, selects, undeclaredName, validValues } from "./values.js";
+import { ANY_VALUES, baseValue, choices, duplicated, keyOf, nonMember, otherThanConst, selects, undeclaredName, validValues } from "./values.js";
 import { enter, fits, holds, NO_WAY, type Way } from "./depth.js";
 
 /**
@@ -120,6 +120,7 @@ function decimalGen(min: bigint, max: bigint, mantissa: bigint, scale: number, l
 }
 
 function validNumeric(schema: NumericSchema): Gen {
+  if (schema.const !== undefined) return { g: "const", value: schema.const };
   if (schema.enum !== undefined) return { g: "oneOf", values: schema.enum };
   if (schema.type === "integer") {
     const { min, max, step } = integerRange(schema);
@@ -149,6 +150,7 @@ export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
     case "number":
       return validNumeric(schema);
     case "string": {
+      if (schema.const !== undefined) return { g: "const", value: schema.const };
       if (schema.enum !== undefined) return { g: "oneOf", values: schema.enum };
       if (schema.pattern !== undefined) return { g: "const", value: schema.examples?.valid ?? "" };
       // The format generators give texts of many lengths, so a format beside a length takes its base value.
@@ -161,7 +163,7 @@ export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
       return gen;
     }
     case "boolean":
-      return { g: "bool" };
+      return schema.const === undefined ? { g: "bool" } : { g: "const", value: schema.const };
     case "array": {
       if (!fits(schema.items, here)) return { g: "const", value: [] };
       const gen: Gen = { g: "array", item: validGen(schema.items, here), minLength: schema.minItems ?? 0 };
@@ -248,6 +250,7 @@ function ownViolations(schema: Schema, way: Way = NO_WAY): Array<{ keyword: stri
         if (schema[keyword] !== undefined) add(keyword, numericViolation(schema, keyword));
       }
       if (schema.enum !== undefined) add("enum", { g: "const", value: nonMember(schema) });
+      if (schema.const !== undefined) add("const", { g: "const", value: otherThanConst(schema) });
       break;
     case "string":
       if (schema.minLength !== undefined && schema.minLength > 0) {
@@ -259,6 +262,10 @@ function ownViolations(schema: Schema, way: Way = NO_WAY): Array<{ keyword: stri
       if (schema.enum !== undefined) add("enum", { g: "notIn", members: schema.enum });
       if (schema.pattern !== undefined) add("pattern", { g: "const", value: schema.examples?.invalid ?? "" });
       if (schema.format !== undefined) add("format", { g: "const", value: "invalid" });
+      if (schema.const !== undefined) add("const", { g: "const", value: otherThanConst(schema) });
+      break;
+    case "boolean":
+      if (schema.const !== undefined) add("const", { g: "const", value: !schema.const });
       break;
     case "array": {
       if (!fits(schema.items, here)) break;

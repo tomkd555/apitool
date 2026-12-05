@@ -78,6 +78,7 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
         const ok = schema.format === "date" ? isDate(value) : schema.format === "date-time" ? isDateTime(value) : isUuid(value);
         if (!ok) return here("format");
       }
+      if (schema.const !== undefined && value !== schema.const) return here("const");
       return null;
     }
     case "integer":
@@ -92,10 +93,12 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
         return here("multipleOf");
       }
       if (schema.enum !== undefined && !schema.enum.includes(value)) return here("enum");
+      if (schema.const !== undefined && value !== schema.const) return here("const");
       return null;
     }
     case "boolean":
-      return typeof value === "boolean" ? null : here("type");
+      if (typeof value !== "boolean") return here("type");
+      return schema.const !== undefined && value !== schema.const ? here("const") : null;
     case "array": {
       if (!Array.isArray(value)) return here("type");
       if (schema.minItems !== undefined && value.length < schema.minItems) return here("minItems");

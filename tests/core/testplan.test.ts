@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseSpec } from "../../src/core/load.js";
 import * as testplan from "../../src/core/testplan.js";
+import { fixtureSpec } from "../helpers.js";
 
 describe("testPlan of a definition that refers to itself", () => {
   const spec = () =>
@@ -146,5 +147,27 @@ output:
 
   it("returns no violation of a type for a union", () => {
     expect(plan.violations.filter((entry) => entry.node === "any").map((entry) => entry.keyword)).toEqual(["anyOf"]);
+  });
+});
+
+describe("testPlan of a schema with const", () => {
+  const plan = testplan.testPlan(fixtureSpec("small.keywords"));
+  const valid = (name: string) => plan.items.find((entry) => entry.item.name === name)?.gen;
+  const violation = (node: string, keyword: string) => plan.violations.find((entry) => entry.node === node && entry.keyword === keyword)?.gen;
+
+  it.each([
+    { name: "the const of a string", item: "kind", expected: { g: "const", value: "aaa" } },
+    { name: "the const of an integer", item: "version", expected: { g: "const", value: 2 } },
+    { name: "the const of a boolean", item: "dry", expected: { g: "const", value: true } },
+  ])("returns $name as the valid values", ({ item, expected }) => {
+    expect(valid(item)).toEqual(expected);
+  });
+
+  it.each([
+    { name: "another string for a string const", node: "kind", expected: { g: "const", value: "a" } },
+    { name: "another integer for an integer const", node: "version", expected: { g: "const", value: 0 } },
+    { name: "the other boolean for a boolean const", node: "dry", expected: { g: "const", value: false } },
+  ])("returns $name as the violation of const", ({ node, expected }) => {
+    expect(violation(node, "const")).toEqual(expected);
   });
 });

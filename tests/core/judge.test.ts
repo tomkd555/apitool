@@ -273,3 +273,29 @@ output:
     expect(judge.judgeInput(spec, { body })).toEqual(expected);
   });
 });
+
+const small = fixtureSpec("small.keywords");
+
+describe("judgeInput with const", () => {
+  const input = (query: object, body: object) => ({ query, body: { kind: "aaa", ...body } });
+
+  it.each([
+    { name: "no reason for the value of a string const", input: input({}, {}), expected: [] },
+    { name: "const for another string", input: input({}, { kind: "aab" }), expected: ["const:kind"] },
+    { name: "const for the value in another case", input: input({}, { kind: "AAA" }), expected: ["const:kind"] },
+    { name: "type for a number under a string const", input: input({}, { kind: 0 }), expected: ["type:kind"] },
+    { name: "no reason for an integer const written as 2.0", input: input({ version: 2.0 }, {}), expected: [] },
+    { name: "const for another integer", input: input({ version: 3 }, {}), expected: ["const:version"] },
+    { name: "no reason for the value of a boolean const", input: input({ dry: true }, {}), expected: [] },
+    { name: "const for the other boolean", input: input({ dry: false }, {}), expected: ["const:dry"] },
+    { name: "minLength before const for a short string", input: input({}, { code: "a" }), expected: ["minLength:code"] },
+    { name: "pattern before const for a string outside the pattern", input: input({}, { code: "A1" }), expected: ["pattern:code"] },
+    { name: "const for a string that meets the other keywords", input: input({}, { code: "abc" }), expected: ["const:code"] },
+    { name: "no reason for null under nullable beside const", input: input({}, { code: null }), expected: [] },
+    { name: "minimum before const for a number below the bound", input: input({}, { ratio: -0.5 }), expected: ["minimum:ratio"] },
+    { name: "multipleOf before const for a number between two multiples", input: input({}, { ratio: 0.25 }), expected: ["multipleOf:ratio"] },
+    { name: "const for a number that meets the other keywords", input: input({}, { ratio: 1 }), expected: ["const:ratio"] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(small, input)).toEqual(expected);
+  });
+});

@@ -311,14 +311,14 @@ Hyphens, spaces and upper-case letters are valid, as in `X-Request-Date` and `fr
 
 ## Schemas
 
-A schema is a mapping with a `type` and the keywords of that type. The keywords follow JSON Schema, and the set is limited to this table and the keys of the three sections after it. Any other keyword, such as `const`, is an error.
+A schema is a mapping with a `type` and the keywords of that type. The keywords follow JSON Schema, and the set is limited to this table and the keys of the three sections after it. Any other keyword, such as `contains`, is an error.
 
 | `type` | Keywords |
 | --- | --- |
-| `string` | `minLength`, `maxLength`, `enum`, `pattern`, `format` |
-| `integer` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `enum`, `format` |
-| `number` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `enum`, `format` |
-| `boolean` | none |
+| `string` | `minLength`, `maxLength`, `enum`, `pattern`, `format`, `const` |
+| `integer` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `enum`, `format`, `const` |
+| `number` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `enum`, `format`, `const` |
+| `boolean` | `const` |
 | `array` | `items`, `minItems`, `maxItems`, `uniqueItems` |
 | `object` | `properties`, `required`, `additionalProperties` |
 | `any` | none |
@@ -386,6 +386,7 @@ A string schema takes the keywords of the table below, alone or together. The va
 | `enum` | A list of one or more distinct strings. The value must equal one member exactly, including its case. |
 | `pattern` | A regular expression in the subset under [Patterns](#patterns) |
 | `format` | A string of one or more characters. The validators check `date`, `date-time` and `uuid`. |
+| `const` | A string. The value must equal it exactly, including its case. |
 
 Quote an `enum` member that YAML would read as another type, such as `"1"`, `"true"` and `"null"`.
 
@@ -393,10 +394,11 @@ In a schema under `input`, `maxLength: 0` needs `minLength: 0` beside it.
 
 These rules hold for a schema with several keywords:
 
-- Each member of `enum` meets the other keywords of the schema.
+- Each member of `enum` meets the other keywords of the schema, and so does the `const`.
+- A schema takes `enum` or `const`, and both together are an error.
 - In a schema under `input`, the `valid` string of `examples` meets the other keywords too.
 - A schema under `input` leaves at least one valid string: `{ type: string, format: date, maxLength: 9 }` is an error.
-- A rejected value has the reason of the first keyword it breaks. The order is `minLength`, `maxLength`, `enum`, `pattern`, `format`.
+- A rejected value has the reason of the first keyword it breaks. The order is `minLength`, `maxLength`, `enum`, `pattern` and `format`, then `const`.
 
 ```yaml
 code:
@@ -428,6 +430,7 @@ An `integer` value is a number with no fraction whose absolute value is at most 
 | `multipleOf` | A value above 0. The value under test must be a multiple of it. |
 | `enum` | A list of one or more distinct numbers. The value must equal one member. `2` and `2.0` are the same number. |
 | `format` | A string of one or more characters, such as `int64` or `double`. It is a note for the documents. |
+| `const` | A number. The value must equal it. `2` and `2.0` are the same number. |
 
 - A schema takes one lower bound and one upper bound: `minimum` and `exclusiveMinimum` exclude each other, and so do `maximum` and `exclusiveMaximum`. The lower bound is at most the upper bound.
 - Write bounds and `multipleOf` in decimal notation, such as `18`, `-1.5` and `1e3`. `0x10`, `.inf` and `.nan` are errors.
@@ -436,12 +439,24 @@ An `integer` value is a number with no fraction whose absolute value is at most 
 - With `multipleOf`, every bound is itself a multiple of it: `{ type: integer, minimum: 1, multipleOf: 5 }` is an error.
 - A schema under `input` leaves at least one valid value: `{ type: integer, exclusiveMinimum: 0, exclusiveMaximum: 1 }` is an error.
 - Each member of `enum` meets the other keywords of the schema. A member of an `integer` schema is an integer.
+- The `const` meets the other keywords of the schema and is written as a bound is. A schema takes `enum` or `const`, and both together are an error.
+- A value other than the `const` is rejected with the reason `const:<name>`. A reason of another keyword of the schema comes first.
 
 `multipleOf` is judged in exact decimal arithmetic on the shortest decimal form of the value. With `multipleOf: 0.1`, the value `0.3` is valid and `0.15` is rejected.
 
 ### `boolean`
 
 The values are `true` and `false`. The number `1` and the string `"true"` violate `type`.
+
+The keyword `const` takes `true` or `false`. The other value is then rejected with the reason `const:<name>`.
+
+```yaml
+agreed:
+  required: true
+  schema: { type: boolean, const: true }
+```
+
+With `nullable: true` beside a `const` of any type, `null` is valid too. `export-openapi` writes such a schema with an `enum` of the value and `null`.
 
 ### `array`
 

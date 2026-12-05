@@ -49,6 +49,8 @@ export interface StringSchema extends Common {
   format?: Format;
   /** Present on an input schema that has `pattern`. */
   examples?: { valid: string; invalid: string };
+  /** The one value of the schema. It meets the other keywords. */
+  const?: string;
 }
 
 export interface NumericSchema extends Common {
@@ -60,10 +62,14 @@ export interface NumericSchema extends Common {
   multipleOf?: number;
   /** One or more distinct members, each valid under the other keywords. */
   enum?: number[];
+  /** The one value of the schema. It meets the other keywords. */
+  const?: number;
 }
 
 export interface BooleanSchema extends Common {
   type: "boolean";
+  /** The one value of the schema. */
+  const?: boolean;
 }
 
 export interface ArraySchema extends Common {

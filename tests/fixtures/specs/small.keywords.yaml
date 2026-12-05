@@ -1,0 +1,35 @@
+endpoint: small.keywords
+method: POST
+path: /small
+input:
+  query:
+    version:
+      required: false
+      schema: { type: integer, const: 2 }
+    dry:
+      required: false
+      schema: { type: boolean, const: true }
+  body:
+    kind:
+      required: true
+      schema: { type: string, const: aaa }
+    code:
+      required: false
+      schema: { type: string, pattern: "^[a-z]+$", minLength: 2, const: ab, nullable: true }
+      examples: { valid: ab, invalid: A1 }
+    ratio:
+      required: false
+      schema: { type: number, minimum: 0, multipleOf: 0.5, const: 0.5 }
+output:
+  accepted:
+    status: 200
+    schema:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, const: aaa }
+        done: { type: boolean, const: false }
+        count: { type: integer, const: 0, nullable: true }
+  rejected:
+    status: 400
+    schema: { type: object, properties: { message: { type: string } } }

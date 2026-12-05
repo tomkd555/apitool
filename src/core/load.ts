@@ -80,16 +80,18 @@ const DEFINITION_NAME = /^[A-Z][A-Za-z0-9]*$/;
 const DECIMAL = /^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
 
 const SCHEMA_KEYS: Record<(typeof TYPES)[number], string[]> = {
-  string: ["type", "minLength", "maxLength", "enum", "pattern", "format"],
-  integer: ["type", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "enum", "format"],
-  number: ["type", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "enum", "format"],
-  boolean: ["type"],
+  string: ["type", "minLength", "maxLength", "enum", "pattern", "format", "const"],
+  integer: ["type", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "enum", "format", "const"],
+  number: ["type", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "enum", "format", "const"],
+  boolean: ["type", "const"],
   array: ["type", "minItems", "maxItems", "uniqueItems", "items"],
   object: ["type", "properties", "required", "additionalProperties"],
   any: ["type"],
 };
 const TEXT_MESSAGE = (key: string): string => `Write "${key}" as a string of at least one character.`;
 const FLAG_MESSAGE = (key: string): string => `Write true or false for "${key}".`;
+const CONST_MESSAGE = 'Write a "const" that meets the other keywords of the schema.';
+const ONE_OF_TWO_MESSAGE = 'Write either "enum" or "const" in one schema.';
 
 function formatLocation(path: Path): string {
   let out = "";
@@ -289,7 +291,7 @@ class Loader {
     const schema: NumericSchema = { type };
     const before = this.errors.length;
     this.formatHint(schema, lookup(map, "format"), path);
-    const keys = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"] as const;
+    const keys = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "const"] as const;
     for (const key of keys) {
       const value = lookup(map, key);
       if (value === undefined) continue;
@@ -335,12 +337,17 @@ class Loader {
     if (members !== undefined) {
       if (!Array.isArray(members) || members.length === 0 || members.some((member) => typeof member !== "number") || new Set(members).size !== members.length) {
         this.error([...path, "enum"], `Write "enum" as a list of one or more distinct ${type === "integer" ? "integers" : "numbers"}.`);
-      } else if (this.errors.length === before && !(lower !== undefined && upper !== undefined && lower > upper)) {
+      } else if (this.errors.length === before && schema.const === undefined && !(lower !== undefined && upper !== undefined && lower > upper)) {
         (members as number[]).forEach((member, index) => {
           if (findViolation(schema, member) !== null) this.error([...path, "enum", index], 'Write members of "enum" that meet the other keywords of the schema.');
         });
         schema.enum = members as number[];
       }
+    }
+    if (schema.const !== undefined && members !== undefined) {
+      this.error([...path, "const"], ONE_OF_TWO_MESSAGE);
+    } else if (schema.const !== undefined && this.errors.length === before && findViolation({ ...schema, const: undefined }, schema.const) !== null) {
+      this.error([...path, "const"], CONST_MESSAGE);
     }
     if (lower !== undefined && upper !== undefined && lower > upper) {
       this.error(path, "Write an upper bound that is at least the lower bound.");
@@ -416,6 +423,14 @@ class Loader {
     if (FORMATS.includes(format as never)) schema.format = format as StringSchema["format"];
     else this.formatHint(schema, format, path);
 
+    const fixed = lookup(map, "const");
+    if (fixed !== undefined) {
+      if (typeof fixed !== "string") this.error([...path, "const"], 'Write a string for "const" of a string.');
+      else if (members !== undefined) this.error([...path, "const"], ONE_OF_TWO_MESSAGE);
+      else if (this.errors.length === before && findViolation(schema, fixed) !== null) this.error([...path, "const"], CONST_MESSAGE);
+      else schema.const = fixed;
+    }
+
     const read = this.errors.length === before;
     (schema.enum ?? []).forEach((member, index) => {
       if (read && findViolation({ ...schema, enum: [member] }, member) !== null) {
@@ -441,6 +456,12 @@ class Loader {
       }
     }
     return schema;
+  }
+
+  private booleanSchema(map: YamlMap, path: Path): Schema {
+    const fixed = lookup(map, "const");
+    if (fixed !== undefined && typeof fixed !== "boolean") this.error([...path, "const"], FLAG_MESSAGE("const"));
+    return typeof fixed === "boolean" ? { type: "boolean", const: fixed } : { type: "boolean" };
   }
 
   /** The context of a schema inside the schema of `ctx`. */
@@ -785,7 +806,7 @@ class Loader {
     let schema: Schema | undefined;
     if (typeName === "string") schema = this.stringSchema(raw, path, ctx);
     else if (typeName === "integer" || typeName === "number") schema = this.numericSchema(raw, typeName, path, ctx);
-    else if (typeName === "boolean") schema = { type: "boolean" };
+    else if (typeName === "boolean") schema = this.booleanSchema(raw, path);
     else if (typeName === "array") schema = this.arraySchema(raw, path, ctx);
     else if (typeName === "any") schema = { type: "any" };
     else schema = this.objectSchema(raw, path, ctx);

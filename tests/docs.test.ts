@@ -767,3 +767,35 @@ describe("documents of anyOf, oneOf and discriminator", () => {
     expect(read()).toEqual(expected);
   });
 });
+
+const small = (() => {
+  const spec = fixtureSpec("small.keywords");
+  return [{ spec, rows: buildMatrix(spec) }];
+})();
+
+describe("documents of a schema with const", () => {
+  const operation = () => parse(docs.openapiDocument(small)).paths["/small"].post;
+  const body = () => operation().requestBody.content["application/json"].schema.properties;
+  const row = (item: string) => docs.markdownDocument(small).split("\n").find((line) => line.startsWith(`| \`${item}\` |`));
+
+  it.each([
+    { name: "the const of a string", read: () => body().kind, expected: { type: "string", const: "aaa" } },
+    { name: "the const of a number beside its other keywords", read: () => body().ratio, expected: { type: "number", minimum: 0, multipleOf: 0.5, const: 0.5 } },
+    { name: "the const of a boolean", read: () => operation().parameters[1].schema, expected: { type: "boolean", const: true } },
+    {
+      name: "a nullable const as a list of the value and null",
+      read: () => body().code,
+      expected: { type: ["string", "null"], minLength: 2, pattern: "^[a-z]+$", enum: ["ab", null], examples: ["ab"] },
+    },
+  ])("writes $name in the OpenAPI schema", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+
+  it.each([
+    { name: "the const of a string", item: "kind", expected: '`"aaa"`' },
+    { name: "the const of an integer", item: "version", expected: "`2`" },
+    { name: "the const of a boolean", item: "dry", expected: "`true`" },
+  ])("returns $name in the Markdown table", ({ item, expected }) => {
+    expect(row(item)).toContain(expected);
+  });
+});

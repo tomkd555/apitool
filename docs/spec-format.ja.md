@@ -311,14 +311,14 @@ __defineGetter__  __defineSetter__  __lookupGetter__  __lookupSetter__
 
 ## スキーマ
 
-スキーマは、`type` と、そのデータ型のキーワードを持つキーと値の組です。キーワードは JSON Schema に従いますが、使用できるのは、次の表のキーワードと、表に続く3つの節のキーです。そのため、`const` のようなほかのキーワードはエラーになります。
+スキーマは、`type` と、そのデータ型のキーワードを持つキーと値の組です。キーワードは JSON Schema に従いますが、使用できるのは、次の表のキーワードと、表に続く3つの節のキーです。そのため、`contains` のようなほかのキーワードはエラーになります。
 
 | `type` | キーワード |
 | --- | --- |
-| `string` | `minLength`、`maxLength`、`enum`、`pattern`、`format` |
-| `integer` | `minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`multipleOf`、`enum`、`format` |
-| `number` | `minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`multipleOf`、`enum`、`format` |
-| `boolean` | なし |
+| `string` | `minLength`、`maxLength`、`enum`、`pattern`、`format`、`const` |
+| `integer` | `minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`multipleOf`、`enum`、`format`、`const` |
+| `number` | `minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`multipleOf`、`enum`、`format`、`const` |
+| `boolean` | `const` |
 | `array` | `items`、`minItems`、`maxItems`、`uniqueItems` |
 | `object` | `properties`、`required`、`additionalProperties` |
 | `any` | なし |
@@ -386,6 +386,7 @@ middle_name:
 | `enum` | 重複のない1つ以上の文字列の配列。値は、大文字と小文字を含めて、いずれかの要素と一致する必要があります。 |
 | `pattern` | [パターン](#パターン)の構文で記述した正規表現 |
 | `format` | 1文字以上の文字列。バリデーションコードが判定するのは、`date`、`date-time`、`uuid` です。 |
+| `const` | 文字列。値は、大文字と小文字を含めて、この文字列と一致する必要があります。 |
 
 `"1"`、`"true"`、`"null"` のように、YAML が別のデータ型として読み込む `enum` の要素は、引用符で囲んで記述してください。
 
@@ -393,10 +394,11 @@ middle_name:
 
 複数のキーワードを記述したスキーマには、次の規則が適用されます。
 
-- `enum` の各要素は、スキーマのほかのキーワードを満たす必要があります。
+- `enum` の各要素と `const` の値は、スキーマのほかのキーワードを満たす必要があります。
+- 1つのスキーマに記述できるのは `enum` と `const` のどちらか一方で、両方を記述するとエラーになります。
 - また、`input` のスキーマでは、`examples` の `valid` の文字列も、ほかのキーワードを満たす必要があります。
 - `input` のスキーマには有効な文字列が1つ以上必要なため、`{ type: string, format: date, maxLength: 9 }` はエラーになります。
-- 拒否の判定になった値の理由は、最初に違反したキーワードで、判定の順序は `minLength`、`maxLength`、`enum`、`pattern`、`format` です。
+- 拒否の判定になった値の理由は、最初に違反したキーワードで、判定の順序は `minLength`、`maxLength`、`enum`、`pattern`、`format`、`const` です。
 
 ```yaml
 code:
@@ -428,6 +430,7 @@ code:
 | `multipleOf` | 0 より大きい値。項目の値は、この値の倍数である必要があります。 |
 | `enum` | 重複のない1つ以上の数値の配列。値は、いずれかの要素と等しい必要があります。`2` と `2.0` は同じ数値です。 |
 | `format` | `int64` や `double` のような1文字以上の文字列。文書用の注記として扱われます。 |
+| `const` | 数値。値は、この数値と等しい必要があります。`2` と `2.0` は同じ数値です。 |
 
 - 下限は `minimum` と `exclusiveMinimum` のどちらか一方で記述し、上限も `maximum` と `exclusiveMaximum` のどちらか一方で記述します。また、下限は上限以下にします。
 - 下限、上限、`multipleOf` は `18`、`-1.5`、`1e3` のように10進数で記述し、`0x10`、`.inf`、`.nan` はエラーになります。
@@ -436,12 +439,24 @@ code:
 - `multipleOf` を記述すると、下限と上限もその倍数で記述します。そのため、`{ type: integer, minimum: 1, multipleOf: 5 }` はエラーになります。
 - `input` のスキーマには、制約を満たす値が1つ以上必要です。そのため、`{ type: integer, exclusiveMinimum: 0, exclusiveMaximum: 1 }` はエラーになります。
 - また、`enum` の各要素は、スキーマのほかのキーワードを満たす必要があり、`integer` のスキーマの要素は整数です。
+- `const` の値は、スキーマのほかのキーワードを満たす必要があり、下限や上限と同じ形式で記述します。1つのスキーマに記述できるのは `enum` と `const` のどちらか一方で、両方を記述するとエラーになります。
+- `const` と異なる値は、理由 `const:<name>` で拒否の判定になります。ただし、スキーマのほかのキーワードの違反が先に判定されます。
 
 `multipleOf` は、値を最短の10進表記にしたうえで、誤差のない10進数の計算で判定されます。そのため、`multipleOf: 0.1` の場合、`0.3` は有効で、`0.15` は無効です。
 
 ### `boolean`
 
 値は `true` と `false` で、数値の `1` と文字列の `"true"` は `type` の違反になります。
+
+キーワード `const` には、`true` か `false` を記述します。この場合、もう一方の値は、理由 `const:<name>` で拒否の判定になります。
+
+```yaml
+agreed:
+  required: true
+  schema: { type: boolean, const: true }
+```
+
+どのデータ型でも、`const` と `nullable: true` を記述したスキーマでは、`null` も有効です。`export-openapi` は、このスキーマを、`const` の値と `null` を要素とする `enum` で出力します。
 
 ### `array`
 

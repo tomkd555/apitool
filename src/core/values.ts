@@ -104,6 +104,7 @@ export function nonMember(schema: NumericSchema): number {
 }
 
 function numericBase(schema: NumericSchema): number | undefined {
+  if (schema.const !== undefined) return schema.const;
   if (schema.enum !== undefined) return schema.enum[0];
   const anchor = lowerBound(schema) ?? upperBound(schema);
   if (anchor === undefined) {
@@ -123,6 +124,14 @@ function numericBase(schema: NumericSchema): number | undefined {
     }
   }
   return best;
+}
+
+/** A value other than `const` that meets the other keywords, or one that differs from `const` alone where the test values hold none. */
+export function otherThanConst(schema: StringSchema | NumericSchema): string | number {
+  if (schema.type !== "string") return nonMember({ ...schema, const: undefined, enum: [schema.const as number] });
+  const open: StringSchema = { ...schema, const: undefined };
+  const near = [baseValue(open), ...choices(open).map((choice) => choice.value)];
+  return (near.find((value) => value !== schema.const && findViolation(open, value) === null) as string | undefined) ?? `${schema.const}_`;
 }
 
 /** A date-time of `length` characters, for the lengths 20 and 22 to 35: a fraction of 1 to 9 digits, then an offset in place of `Z`. */
@@ -217,6 +226,7 @@ export function baseValue(schema: Schema, way: Way = NO_WAY): Json {
     case "number":
       return numericBase(schema) as number;
     case "string":
+      if (schema.const !== undefined) return schema.const;
       if (schema.enum !== undefined) return schema.enum[0] as string;
       if (schema.pattern !== undefined) return schema.examples?.valid ?? "";
       if (schema.format === "date") return "2000-01-01";
@@ -228,7 +238,7 @@ export function baseValue(schema: Schema, way: Way = NO_WAY): Json {
       if (schema.format === "uuid") return "00000000-0000-4000-8000-000000000000";
       return "a".repeat(schema.minLength ?? 1);
     case "boolean":
-      return true;
+      return schema.const ?? true;
     case "array":
       if (!fits(schema.items, here, 1)) return [];
       return arrayOf(schema, schema.minItems === undefined || schema.minItems === 0 ? 1 : schema.minItems, here);
@@ -338,7 +348,7 @@ function notMultiple(schema: NumericSchema): Array<[string, Json]> {
     return [];
   }
   const value = decToNumber(candidate);
-  return findViolation({ ...schema, multipleOf: undefined }, value) === null ? [["not-multiple", value]] : [];
+  return findViolation({ ...schema, multipleOf: undefined, const: undefined }, value) === null ? [["not-multiple", value]] : [];
 }
 
 function candidateValues(schema: Schema, way: Way): Array<[string, Json]> {
@@ -355,6 +365,9 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
     case "number":
       if (schema.enum !== undefined) {
         return [...schema.enum.map((member, index) => [`member-${index + 1}`, member] as [string, Json]), ["not-member", nonMember(schema)], ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
+      }
+      if (schema.const !== undefined) {
+        return [...numericRangeValues(schema), ...notMultiple(schema), ["const", schema.const], ["not-const", otherThanConst(schema)], ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
       }
       return [...numericRangeValues(schema), ...notMultiple(schema), ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
     case "string": {
@@ -378,6 +391,7 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
         // Date-times at the length bounds: a text of the letter `a` at a bound breaks the format before it shows the bound.
         out.push(...sizeValues(schema.minLength, schema.maxLength, (size) => dateTimeOf(size) ?? null).flatMap(([kind, value]): Array<[string, Json]> => (value === null ? [] : [[`format-${kind}`, value]])));
       }
+      if (schema.const !== undefined) out.push(["const", schema.const], ["not-const", otherThanConst(schema)]);
       out.push(["wrong-type", WRONG_TYPE_FOR_STRING]);
       return out;
     }
