@@ -1,6 +1,7 @@
 import { decOf } from "../core/decimal.js";
+import { refersToItself } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { camelName, type Json, type Rule, type Schema, snakeName, type Spec } from "../core/schema.js";
+import { camelName, type Definition, type Json, type Rule, type Schema, snakeName, type Spec } from "../core/schema.js";
 import { outputRows } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
@@ -43,14 +44,89 @@ class Names {
   }
 }
 
+/** The schema that the code of a definition is written from. The schemas of its 2 sides hold the same constraints. */
+const rootOf = (definition: Definition): Schema => (definition.input ?? definition.output) as Schema;
+
+/** The names that a validator module takes from `typing`, `pydantic` and the standard library, and the keywords that start with a capital: a definition cannot take them. */
+const MODULE_NAMES = ["Annotated", "Any", "BaseModel", "ClassVar", "ConfigDict", "Field", "Fraction", "Literal", "Optional", "PlainValidator", "SerializerFunctionWrapHandler", "TypeAdapter", "TypeAliasType", "ValidationError", "AfterValidator", "BeforeValidator", "None", "True", "False"];
+
+/** The name of the constant that holds the `TypeAdapter` of a definition. */
+const adapterName = (definition: string): string => `_${definition}_ADAPTER`;
+
 /** Builds the model classes of one validator module, nested models first. */
 class Models {
   readonly classes: string[][] = [];
-  readonly uses = { annotated: false, string: false, integer: false, number: false, multiple: false, date: false, dateTime: false, uuid: false, literal: false, optional: false, nullable: false, nullWritten: false, additional: false, member: false, unique: false };
+  readonly uses = { annotated: false, levels: false, reentered: false, adapter: false, aliasType: false, string: false, integer: false, number: false, multiple: false, date: false, dateTime: false, uuid: false, literal: false, optional: false, nullable: false, nullWritten: false, additional: false, member: false, unique: false };
   private readonly classNames = new Names();
+  /** The name of the class or alias of each definition. */
+  private readonly defined = new Map<string, string>();
+  /** The definitions whose class or alias stands above the code written now. */
+  private readonly above = new Set<string>();
+  /** The schema of each definition. */
+  private readonly roots = new Map<string, Schema>();
+  /** The aliases that a place validates again through their `TypeAdapter`. */
+  private readonly adapted = new Set<string>();
 
-  constructor() {
-    for (const name of ["Input", "Accepted", "Rejected"]) this.classNames.take(name);
+  constructor(definitions: Definition[] = []) {
+    for (const definition of definitions) this.roots.set(definition.name, rootOf(definition));
+    for (const name of ["Input", "Accepted", "Rejected", ...MODULE_NAMES]) this.classNames.take(name);
+    for (const { name } of definitions) this.defined.set(name, this.classNames.take(name));
+  }
+
+  /** The class or alias of each definition, in the order of the definitions, each after the nested models it holds. */
+  definitionBlocks(definitions: Definition[]): string[][] {
+    const blocks: string[][] = [];
+    for (const definition of definitions) {
+      const root = rootOf(definition);
+      const name = this.defined.get(definition.name) as string;
+      const doc = `The definition \`\`${definition.name}\`\` of the spec.`;
+      if (root.type === "object") {
+        this.model([name], root.properties, root.required, closedConfig(root), doc, name, root.additionalProperties || undefined);
+      } else {
+        // The alias leaves null to the places that use it, as a model class does.
+        const lines = this.typedLines(root, "", [name]);
+        // A model validates with the config of `_Model`, so the adapter of an alias takes it too.
+        const adapter = this.adapted.has(definition.name) ? [`${adapterName(definition.name)} = TypeAdapter(${name}, config=_Model.model_config)`] : [];
+        // Pydantic resolves a name that an alias holds from its own body only through `TypeAliasType`.
+        if (refersToItself(root)) {
+          this.uses.aliasType = true;
+          this.classes.push([`# ${doc}`, `${name} = TypeAliasType(`, `    ${quote(name)},`, ...lines.map((line, index) => `    ${line}${index === lines.length - 1 ? "," : ""}`), ")", ...adapter]);
+        } else {
+          this.classes.push([`# ${doc}`, `${name} = ${lines[0] as string}`, ...lines.slice(1), ...adapter]);
+        }
+      }
+      blocks.push(...this.classes.splice(0));
+      this.above.add(definition.name);
+    }
+    return blocks;
+  }
+
+  /**
+   * The type of a place that refers to a definition. A name whose class or alias is written below is quoted, which Pydantic
+   * resolves once the module is complete. Pydantic stops at 99 references on one way of a value, so a reference to a
+   * definition that refers to itself, from a place that stands before the definition is complete, validates its value on its own.
+   */
+  private reference(definition: string, indent: string): string[] {
+    const name = this.defined.get(definition) as string;
+    if (this.above.has(definition)) return [name];
+    if (!refersToItself(this.roots.get(definition) as Schema)) return [quote(name)];
+    this.uses.reentered = true;
+    let validate = `${name}.model_validate(value)`;
+    if ((this.roots.get(definition) as Schema).type !== "object") {
+      this.uses.adapter = true;
+      this.adapted.add(definition);
+      validate = `${adapterName(definition)}.validate_python(value)`;
+    }
+    return this.annotate([quote(name)], [`PlainValidator(lambda value: ${validate})`], indent);
+  }
+
+  /** `base` with the extra annotations `extras` after it. */
+  private annotate(base: string[], extras: string[], indent: string): string[] {
+    this.uses.annotated = true;
+    const first = base[0] as string;
+    const last = base[base.length - 1] as string;
+    const inner = base.length === 1 ? [`${indent}    ${first},`] : [`${indent}    ${first}`, ...base.slice(1, -1), `${last},`];
+    return ["Annotated[", ...inner, ...extras.map((extra) => `${indent}    ${extra},`), `${indent}]`];
   }
 
   /** The type lines of a mapping from a key to a value of `schema`, as a field of a model. */
@@ -70,7 +146,7 @@ class Models {
    * indent; the following lines are indented from `indent`.
    */
   typeLines(schema: Schema, indent: string, path: string[]): string[] {
-    const lines = this.typedLines(schema, indent, path);
+    const lines = schema.definition === undefined ? this.typedLines(schema, indent, path) : this.reference(schema.definition, indent);
     // A model field of any type takes null, so the model lists it among its nullable names.
     if (schema.type === "any") this.uses.nullable = true;
     if (!schema.nullable) return lines;
@@ -81,14 +157,7 @@ class Models {
   }
 
   private typedLines(schema: Schema, indent: string, path: string[]): string[] {
-    const annotated = (base: string[], extras: string[]): string[] => {
-      if (extras.length === 0) return base;
-      this.uses.annotated = true;
-      const first = base[0] as string;
-      const last = base[base.length - 1] as string;
-      const inner = base.length === 1 ? [`${indent}    ${first},`] : [`${indent}    ${first}`, ...base.slice(1, -1), `${last},`];
-      return ["Annotated[", ...inner, ...extras.map((extra) => `${indent}    ${extra},`), `${indent}]`];
-    };
+    const annotated = (base: string[], extras: string[]): string[] => (extras.length === 0 ? base : this.annotate(base, extras, indent));
     const field = (argument: string): string => `Field(${argument})`;
     switch (schema.type) {
       case "any":
@@ -178,6 +247,7 @@ class Models {
     doc?: string,
     fixedName?: string,
     additional?: Schema,
+    levelled: string[] = [],
   ): string {
     if (additional !== undefined) {
       // The keys outside `properties` form one mapping, which a validator collects and the serializer writes back in place.
@@ -204,7 +274,12 @@ class Models {
     const names = new Names();
     for (const property of properties) {
       const name = fieldName(names, property.name);
-      const lines = property.schema === MAP_MARK ? this.mapLines(additional as Schema, [...path, property.name]) : this.typeLines(property.schema, "    ", [...path, property.name]);
+      let lines = property.schema === MAP_MARK ? this.mapLines(additional as Schema, [...path, property.name]) : this.typeLines(property.schema, "    ", [...path, property.name]);
+      if (levelled.includes(property.name)) {
+        // The check of the levels runs first, so that no model walks a value of more levels.
+        this.uses.levels = true;
+        lines = this.annotate(lines, ["BeforeValidator(_levels)"], "    ");
+      }
       const first = lines[0] as string;
       if (property.schema.nullable || property.schema.type === "any") {
         nullable.push(name);
@@ -404,6 +479,17 @@ const HELPERS = {
     "    known = {name: value for name, value in data.items() if name in declared}",
     '    return {**known, key: {name: value for name, value in data.items() if name not in declared and name != "__proto__"}}',
   ],
+  levels: [
+    "def _levels(value: Any) -> Any:",
+    '    """Refuse a value that holds more than 100 levels of arrays and objects."""',
+    "    row = [value]",
+    "    for _ in range(101):",
+    "        holders = [entry for entry in row if isinstance(entry, (list, dict))]",
+    "        if not holders:",
+    "            return value",
+    "        row = [inner for holder in holders for inner in (holder.values() if isinstance(holder, dict) else holder)]",
+    '    raise ValueError("the value holds more than 100 levels")',
+  ],
   model: (nullable: boolean, nullWritten: boolean, additional: boolean): string[] => [
     `def _refuse_null(model: ${nullable ? '"_Model"' : "BaseModel"}) -> None:`,
     nullable
@@ -463,7 +549,8 @@ export function responseModelNames(spec: Spec): Map<string, string> {
 }
 
 function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFile {
-  const models = new Models();
+  const models = new Models(spec.definitions);
+  const definitionClasses = models.definitionBlocks(spec.definitions ?? []);
 
   const locationFields: string[] = [];
   for (const location of spec.locations) {
@@ -472,6 +559,11 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
       ["Input", location],
       items.map((item) => ({ name: item.name, schema: item.schema })),
       items.filter((item) => item.required).map((item) => item.name),
+      [],
+      undefined,
+      undefined,
+      undefined,
+      items.filter((item) => refersToItself(item.schema)).map((item) => item.name),
     );
     locationFields.push(`    ${location}: ${name}`);
   }
@@ -485,7 +577,7 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   const aliases: string[][] = [];
   const output = (name: string, doc: string, schema: Schema | undefined): void => {
     if (schema === undefined) return;
-    if (schema.type === "object") {
+    if (schema.type === "object" && schema.definition === undefined) {
       models.model([name], schema.properties, schema.required, closedConfig(schema), doc, name, schema.additionalProperties || undefined);
       return;
     }
@@ -527,15 +619,18 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   const pydantic = [
     ...(uses.date || uses.uuid || uses.multiple || uses.member || uses.unique ? ["AfterValidator"] : []),
     "BaseModel",
-    ...(uses.string || uses.integer || uses.number ? ["BeforeValidator"] : []),
+    ...(uses.string || uses.integer || uses.number || uses.levels ? ["BeforeValidator"] : []),
     "ConfigDict",
     "Field",
+    ...(uses.reentered ? ["PlainValidator"] : []),
     ...(uses.nullWritten || uses.additional ? ["SerializerFunctionWrapHandler"] : []),
+    ...(uses.adapter ? ["TypeAdapter"] : []),
     "ValidationError",
     ...(uses.nullWritten || uses.additional ? ["model_serializer"] : []),
     "model_validator",
   ];
   w.line(`from pydantic import ${pydantic.join(", ")}`);
+  if (uses.aliasType) w.line("from typing_extensions import TypeAliasType");
   const helper = (lines: string[], name?: keyof typeof uses): void => {
     if (name !== undefined && !uses[name]) return;
     w.line().line();
@@ -551,8 +646,9 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   helper(HELPERS.dateTime, "dateTime");
   helper(HELPERS.uuid, "uuid");
   helper(HELPERS.collect, "additional");
+  helper(HELPERS.levels, "levels");
   helper(HELPERS.model(uses.nullable, uses.nullWritten, uses.additional));
-  for (const lines of [...inputClasses, ...(rules.length > 0 ? [rules] : []), inputClass, ...outputClasses]) {
+  for (const lines of [...definitionClasses, ...inputClasses, ...(rules.length > 0 ? [rules] : []), inputClass, ...outputClasses]) {
     w.line().line();
     w.block(lines);
   }

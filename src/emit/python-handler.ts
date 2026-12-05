@@ -1,3 +1,4 @@
+import { schemasOf } from "../core/depth.js";
 import { findViolation } from "../core/judge.js";
 import { camelName, hasReplies, hasStyles, type Item, JSON_TYPE, type Json, type Location, type OutputDef, type Platform, type ResponseDef, responsesOf, type Schema, type Spec, snakeName } from "../core/schema.js";
 import { CodeWriter, type GeneratedFile } from "./code.js";
@@ -200,18 +201,38 @@ const FORM = [
   "    return _fields(pairs, BODY)",
 ];
 
-/** The shape by which the texts of a value of `schema` are read: `_AS_TEXT` for a string, else `_AS_JSON` or a `_Shape` that holds the shapes under the value. */
-function shapeOf(schema: Schema): string {
-  if (schema.type === "string") return "_AS_TEXT";
+/** The name of the constant that holds the shape of a definition. */
+const shapeName = (definition: string): string => `_${definition}_SHAPE`;
+
+/** The parts of the shape of a value of `schema` beside `as_json`, as Python expressions: the shapes of the places under it that are read as JSON or hold such a place. */
+function shapeParts(schema: Schema): { items?: string; properties?: string; other?: string } {
   if (schema.type === "array") {
     const items = shapeOf(schema.items);
-    return items === "_AS_TEXT" ? "_AS_JSON" : `_Shape(True, ${items}, {}, _AS_TEXT)`;
+    return items === "_AS_TEXT" ? {} : { items };
   }
-  if (schema.type !== "object") return "_AS_JSON";
+  if (schema.type !== "object") return {};
   const other = typeof schema.additionalProperties === "object" ? shapeOf(schema.additionalProperties) : "_AS_TEXT";
   // A named property that is read as received needs an entry where the other properties are read otherwise.
   const entries = propertyEntries(schema.properties, other !== "_AS_TEXT");
-  return entries.length === 0 && other === "_AS_TEXT" ? "_AS_JSON" : `_Shape(True, _AS_TEXT, {${entries.join(", ")}}, ${other})`;
+  return { ...(entries.length > 0 ? { properties: `{${entries.join(", ")}}` } : {}), ...(other !== "_AS_TEXT" ? { other } : {}) };
+}
+
+/** The shape by which the texts of a value of `schema` are read: `_AS_TEXT` for a string, else `_AS_JSON` or a `_Shape` that holds the shapes under the value. A definition has one shape, which every place that refers to it holds. */
+function shapeOf(schema: Schema): string {
+  if (schema.type === "string") return "_AS_TEXT";
+  if (schema.definition !== undefined) return shapeName(schema.definition);
+  const { items, properties, other } = shapeParts(schema);
+  return items === undefined && properties === undefined && other === undefined ? "_AS_JSON" : `_Shape(True, ${items ?? "_AS_TEXT"}, ${properties ?? "{}"}, ${other ?? "_AS_TEXT"})`;
+}
+
+/** The lines that declare the shape of each definition that a deepObject item or a form field reaches, then fill it: a shape can hold itself once every shape has its name. */
+function definitionShapes(spec: Spec): string[] {
+  const read = spec.items.filter((item) => item.style === "deepObject" || (item.location === "body" && spec.requestContentType !== undefined)).flatMap((item) => schemasOf(item.schema));
+  const shaped = (spec.definitions ?? []).flatMap(({ name }) => read.find((schema) => schema.definition === name && schema.type !== "string") ?? []);
+  return [
+    ...shaped.map((schema) => `${shapeName(schema.definition as string)} = _Shape(True, _AS_TEXT, {}, _AS_TEXT)`),
+    ...shaped.flatMap((schema) => Object.entries(shapeParts(schema)).map(([part, shape]) => `${shapeName(schema.definition as string)}.${part} = ${shape}`)),
+  ];
 }
 
 /** The entries of the `properties` of a shape for the named schemas; a string has one only with `all`. */
@@ -530,7 +551,7 @@ function lambdaModule(spec: Spec): string[] {
   }
   if (paired) blocks.push(QUERY_PAIRS);
   if (deep || form) blocks.push(FIELDS);
-  if (deep || form) blocks.push(roots(spec));
+  if (deep || form) blocks.push(...[definitionShapes(spec)].filter((lines) => lines.length > 0), roots(spec));
   if (form) blocks.push(FORM);
   const input = ["def _input(event: dict[str, Any]) -> dict[str, Any]:", '    """Return the validator input that the fields of ``event`` carry."""', "    value: dict[str, Any] = {}"];
   if (spec.locations.includes("path")) input.push(`    value["path"] = _pick(event.get("pathParameters") or {}, PATH_ITEMS)`);
@@ -635,7 +656,7 @@ function azureModule(spec: Spec): string[] {
     ]);
   }
   if (deep || form) blocks.push(FIELDS);
-  if (deep || form) blocks.push(roots(spec));
+  if (deep || form) blocks.push(...[definitionShapes(spec)].filter((lines) => lines.length > 0), roots(spec));
   if (form) blocks.push(FORM);
   const input = ["def _input(req: func.HttpRequest) -> dict[str, Any]:", '    """Return the validator input that ``req`` carries."""', "    value: dict[str, Any] = {}"];
   if (spec.locations.includes("path")) input.push(`    value["path"] = _pick(req.route_params, PATH_ITEMS)`);
@@ -725,7 +746,7 @@ export function modelEntries(spec: Spec, requests: string): Array<[string, strin
     if (rule.response) targets.push([`rule:${rule.id}`, rule.response.schema, `RULE_RESPONSES[${quote(rule.id)}]`]);
   }
   for (const other of spec.output.others) targets.push([other.name, other.schema, `OTHER_RESPONSES[${quote(other.name)}]`]);
-  return targets.filter(([target, schema]) => schema?.type === "object" && findViolation(schema, responses[target] as Json) === null).map(([target, , model]) => [target, model]);
+  return targets.filter(([target, schema]) => schema?.type === "object" && !(schema.definition !== undefined && schema.nullable) && findViolation(schema, responses[target] as Json) === null).map(([target, , model]) => [target, model]);
 }
 
 /** The Python expression of the response that a case answers with: the one it selects, else its callback. */
