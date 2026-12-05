@@ -25,9 +25,31 @@ export const LABEL_HIDDEN = '[&>label]:sr-only'
  * none until Generate runs: `changed` holds whether the reader changed the field since it took the focus.
  */
 function settle(location: string, value: string, changed: { current: boolean }): void {
-  if (value === '') specStore.untouch(location)
-  else if (changed.current) specStore.touch(location)
+  const show = changed.current
   changed.current = false
+  afterPress(() => {
+    if (value === '') specStore.untouch(location)
+    else if (show) specStore.touch(location)
+  })
+}
+
+let pressed = false
+window.addEventListener('pointerdown', () => void (pressed = true), true)
+for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => void (pressed = false), true)
+
+/**
+ * Runs `apply` now, or after the click of the press that is under way. A press on a button takes the focus from a
+ * field, and an error text that appeared at once would move the button from under the pointer before its click.
+ */
+function afterPress(apply: () => void): void {
+  if (!pressed) return apply()
+  const controller = new AbortController()
+  const release = (): void => {
+    controller.abort()
+    // The click follows the release in the same task.
+    setTimeout(apply, 0)
+  }
+  for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, release, { signal: controller.signal })
 }
 
 /** A text field reports its location as the coalescing key, or `coalesceKey` where the location moves with the text. */

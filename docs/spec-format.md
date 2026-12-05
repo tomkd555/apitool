@@ -87,6 +87,7 @@ output:
 | `tags` | no | The tags that group the endpoint in the documents |
 | `deprecated` | no | `true` or `false`: whether the endpoint is deprecated |
 | `security` | no | The security schemes that grant access to the endpoint |
+| `requestContentType` | no | `application/json`, which is the default, or `application/x-www-form-urlencoded`: the form of the request body |
 | `combination` | no | `2` or `3`; the default is `2` |
 | `language` | no | `typescript`, `python` or `java`: the language of the generated code |
 | `platform` | no | `aws-lambda` or `azure-functions`: the platform of the generated handler |
@@ -186,6 +187,36 @@ Each scope under the `scopes` of an `oauth2` scheme is a scope that one of its f
 
 `export-openapi` writes each scheme once under `components.securitySchemes`, and the `security` of the operation holds the schemes of the endpoint with their scopes. It fails when two endpoints define one `id` in different ways.
 
+### `requestContentType`
+
+The form of the request body. The default is `application/json`. With `application/x-www-form-urlencoded`, a handler reads the body as form text, and the validation code is the same for both values. A spec with this key has `body` under `input`.
+
+```yaml
+requestContentType: application/x-www-form-urlencoded
+```
+
+A handler reads form text by this decoding rule:
+
+| Part | Rule |
+| --- | --- |
+| Pairs | The text splits at `&`, and a pair splits at its first `=`. An empty part is left out. |
+| Characters | `+` is a space, and a percent sequence is then read as UTF-8. |
+| `a=1` | The field `a` |
+| `a[b]=1` | The property `b` of the object `a` |
+| `a[]=1` | The next element of the array `a` |
+| `a[0][b]=1` | The property `b` of element 0 of the array `a` |
+
+A text is read by the schema at its place. Under a schema of the type `string` the text stays as received, and so does the text of a field or a property that the spec doesn't declare. Under a schema of another type the text is read as JSON, so `amount=5` gives the number `5` for an integer item.
+
+The rule cannot read these bodies, and the handler then answers as for a JSON body that fails to parse:
+
+- a percent sequence that is broken or holds bytes outside UTF-8
+- a place written twice, such as `a=1&a=2`
+- a place written in two ways, such as `a=1&a[b]=2` or `a[b]=1&a[]=2`
+- array indices with a gap, such as `a[1]=1` without `a[0]`
+
+A name outside the bracket form, such as `a[b`, is a field with that whole name. A form body has no text for `null`, an empty array, an empty object, and a property name that is empty, that is a number or that holds `[` or `]`.
+
 ### `combination`
 
 The strength of the combination tests. With `2`, the generated test patterns hold every pair of values of two input items; with `3`, every triple of values of three items. The values combined are the valid test values of each item directly under a location and, for an optional item, its absence. A combination that the `rules` exclude is left out.
@@ -241,14 +272,30 @@ An item definition has these keys:
 | `examples` | with `pattern` | A matching and a non-matching string for a `pattern`; see [Examples for a pattern](#examples-for-a-pattern) |
 | `description` | no | A text of one or more characters that describes the item |
 | `deprecated` | no | `true` for an item that callers should stop sending |
+| `style` | no | For an item under `query`: the written form of an array or an object. See [Styles of a query item](#styles-of-a-query-item). |
 
 `description` and `deprecated` go to the documents, as the [keys for the documents](#keys-for-the-documents) of a schema do. For an item outside `body`, `export-openapi` writes them on the parameter. For an item under `body`, it writes them on the property of the body schema. Such an item therefore takes each of the two keys in one place, either on the item or on its schema.
+
+### Styles of a query item
+
+`style` chooses how a request writes a query item of the type array or object. The validation code is the same for every style.
+
+| `style` | Schema of the item | Written form |
+| --- | --- | --- |
+| `json` | Any schema | JSON text, such as `ids=[1,2]` in percent sequences. This is the default. |
+| `form` | An array of strings, integers, numbers or booleans | One pair for each element: `ids=1&ids=2` |
+| `csv` | An array of strings, integers, numbers or booleans | The elements between commas: `ids=1,2`. An empty text is an empty array, and every comma ends an element. |
+| `deepObject` | An object or an array | Brackets after the item name, by the decoding rule of [`requestContentType`](#requestcontenttype): `filter[status]=open` and `expand[]=a` |
+
+An element is read by its schema, as an item is: a string stays as received, and a value of another type is read as JSON. A pair under the item name alone, such as `filter=null`, is read as JSON by the schema of the item. When the decoding rule cannot read the pairs of a `deepObject` item, the item takes the first of their texts, which its schema rejects.
 
 ### Names
 
 These rules apply to item names and to the property names of object schemas under `input`:
 
-- A name has at least one character and holds none of `.`, `[`, `]` and `:`. Generated reasons build on these characters, as in `minLength:tags[]` and `required:address.city`.
+- A name has at least one character.
+- An item name holds none of `.`, `[`, `]` and `:`. Generated reasons build on these characters, as in `minLength:tags[]` and `required:address.city`.
+- A property name may hold these 4 characters. A reason then writes the name in brackets and quotes, as in `required:value["@odata.type"]`.
 - An item name is unique in the whole file, across all locations. `rules` refer to an item by its name alone.
 
 A name also differs from the names every JavaScript object inherits:
@@ -686,7 +733,9 @@ The handler builds the input object of [Input validation](#input-validation), wi
 
 - `path`, `query` and `header` each become an object with the declared items found in the request. The handler looks up a path or query item by its exact name. For a header item, the lookup ignores ASCII case, and the value is stored under the name the spec writes. An item missing from the request is left out of the object.
 - An item whose schema `type` is `string` takes the text as received. An item of any other type takes the text read as JSON: `limit=5` gives the number `5`, `dry_run=true` the boolean `true`, and `tags=["a","b"]` an array. When the text of such an item fails to parse as JSON, the validator rejects the item for `type`.
+- A query item with a [style](#styles-of-a-query-item) is read by its style. The styles `form` and `deepObject` read every pair of the query. The AWS Lambda handler takes the pairs from `rawQueryString` in payload version 2.0 and from `multiValueQueryStringParameters` in version 1.0. The Azure Functions handlers take them from the URL of the request.
 - `body`: a request whose body is absent, `null` or empty text gives `{}`. Other body text is read as JSON, and the value is used as it is. When the text fails to parse as JSON, the handler omits the `body` key. The validator then rejects the input with `type:body`.
+- `body` with the [`requestContentType`](#requestcontenttype) `application/x-www-form-urlencoded`: other body text is read by the decoding rule. A body that the rule cannot read counts as text that fails to parse as JSON.
 - AWS Lambda: when `isBase64Encoded` is `true`, the handler first decodes the body from Base64 and then decodes the bytes as UTF-8 text. The handler decodes text in the standard Base64 alphabet with padding, whose length is a multiple of 4. Any other text, and bytes that fail to decode as UTF-8, count as text that fails to parse as JSON.
 - Azure Functions: the TypeScript and Python handlers read the body as bytes and decode them as UTF-8 text. Bytes that fail to decode as UTF-8 count as text that fails to parse as JSON. The Java handler takes the body as the `String` that the Azure Functions host has decoded, and doesn't run a UTF-8 check of its own.
 
@@ -694,7 +743,7 @@ The handlers that decode bytes keep a byte order mark at the start of the body a
 
 Text nested past the parser's limit, and the values `NaN`, `Infinity` and `-Infinity`, also count as text that fails to parse as JSON.
 
-An array or object item outside the body is therefore sent as JSON text, such as `tags=%5B%22a%22%5D` for `["a"]` in a query string.
+An array or object item outside the body without a `style` is therefore sent as JSON text, such as `tags=%5B%22a%22%5D` for `["a"]` in a query string.
 
 The AWS Lambda handler reads the fields that the events of an API Gateway REST API (payload version 1.0), an API Gateway HTTP API and a function URL (payload version 2.0) share: `pathParameters`, `queryStringParameters`, `headers`, `body` and `isBase64Encoded`. Each of them may be `null` or absent.
 
@@ -985,7 +1034,7 @@ A project that uses a handler needs the library of its platform, besides the lib
 
 - `responses` holds one sample body for each response of the spec that has a body: `accepted`, `rejected`, `rule:<id>` for each rule with a `response`, and each response under a name of your own by that name.
 - `headers`, present for a spec with response headers, holds one sample value for each header of each response, under the same names as `responses`.
-- In each case, `request` holds the text of the path, query and header items by name, and `body` holds the body text or `null` for no body. `base64: true` marks a case whose body is sent as Base64 text. `status` is the status that the handler must give, and `response` names the callback that must answer. `input`, present on accepted cases, is the validator input the request must produce.
+- In each case, `request` holds the text of the path, query and header items by name, and `body` holds the body text or `null` for no body. In a spec with a styled query item, a query name that the request repeats has a list of texts. `base64: true` marks a case whose body is sent as Base64 text. `status` is the status that the handler must give, and `response` names the callback that must answer. `input`, present on accepted cases, is the validator input the request must produce.
 - `select`, present where the callbacks return a reply, names the response of `output` that `accepted` returns in the case.
 - The cases start with the test patterns that can be sent as an HTTP request. The cases built for the handler follow in this order:
   - the first case rejected for header items alone, with the header name in upper case and in lower case
@@ -995,6 +1044,11 @@ A project that uses a handler needs the library of its platform, besides the lib
   - for each item outside the body whose type is `string`, its value in an accepted case written as a JSON string with its quotes, and the text `1`; each of them is kept when a handler that read the item as JSON would give another response
   - an unknown query parameter and an unknown header
   - the bodies `null`, empty text, `{` and `[]`, and a body in Base64
+  - the empty text for each query item of the style `csv`, and a place written twice for each query item of the style `deepObject`
+  - the text `null` under the item name for each query item of the style `deepObject` whose schema has `nullable: true`
+  - for each query item of the style `deepObject` and for a form body, one case for each row of the decoding rule. The cases start from a value that holds every declared property and 2 elements in each array. When the handler rejects a request with that value, they start from the value of the first accepted case.
+  - for a form body, the first accepted body with every array element under its index, and a string field with a space written as `+` beside a percent sequence
+  - one body for each kind that the decoding rule of a form body cannot read. The kinds are a broken percent sequence, a field written twice, an index after a gap and a field written in two ways.
   - a request that breaks a rule with a `response` and lacks a required item; it must take the `rejected` response
   - the case rejected for header items, with the header under a name that the spec doesn't declare; the case takes the response of the same request without that header
   - for each schema keyword other than `type` and `required`, a request that breaks a rule with a `response` while another item breaks that keyword; it must take the `rejected` response
@@ -1043,7 +1097,7 @@ Where the callbacks return a reply, the tests also change the reply of a case:
 
 ### OpenAPI output
 
-When the spec declares `platform`, `export-openapi` writes a path, query or header parameter of type `array` or `object` with `content`, because the handler reads such a parameter as JSON text:
+When the spec declares `platform`, `export-openapi` writes a path, query or header parameter of type `array` or `object` with `content`, because the handler reads such a parameter as JSON text. A query item with a `style` is the exception and keeps `schema`:
 
 ```yaml
 - name: tags
@@ -1077,6 +1131,8 @@ The document is OpenAPI 3.1.0, and some keys of a spec take another form in it:
 | `headers` of a response | `headers` of the response, each with its `schema`, and with `required: true` for a required header |
 | `contentType` of a response | The media type under `content` |
 | `status: default` | The response `default` |
+| `style` of a query item | `style` and `explode` of the parameter: `style: form` with `explode: true` for `form`, `style: form` with `explode: false` for `csv`, and `style: deepObject` with `explode: true` for `deepObject` |
+| `requestContentType` | The media type of the request body. Each field of the type object or array has `style: deepObject` and `explode: true` in the `encoding` of that media type. |
 | `summary`, `tags` and `deprecated` of the endpoint | The same keys of the operation |
 | `description` of the endpoint | The start of the `description` of the operation, before the pattern table |
 | `description` of a response | The `description` of the response |

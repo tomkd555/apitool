@@ -41,6 +41,18 @@ export function withText<T extends object>(holder: T, key: keyof T & string, tex
   return text === '' ? rest : { ...rest, [key]: text }
 }
 
+/** The item with `style`, and without the key for the empty choice. */
+export function withStyle(item: ItemDraft, style: ItemDraft['style'] | ''): ItemDraft {
+  const { style: _earlier, ...rest } = item
+  return style === '' || style === undefined ? rest : { ...rest, style }
+}
+
+/** The draft with `type` as the form of its request body, and without the key for the empty choice. */
+export function withRequestType(draft: SpecDraft, type: SpecDraft['requestContentType'] | ''): SpecDraft {
+  const { requestContentType: _earlier, ...rest } = draft
+  return type === '' || type === undefined ? rest : { ...rest, requestContentType: type }
+}
+
 /** The draft with `tags`, and without the key for an empty list. */
 export function withTags(draft: SpecDraft, tags: string[]): SpecDraft {
   const { tags: _earlier, ...rest } = draft

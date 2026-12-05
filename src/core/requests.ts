@@ -1,14 +1,18 @@
 import type { ErrorItem } from "./errors.js";
+import { formPairs, formSteps, formText, INDEX, type Pair, readFields, writePairs } from "./forms.js";
 import { findViolation, isWellFormed, judgeInput } from "./judge.js";
 import { outputRows, validBase } from "./matrix.js";
 import type { Pattern } from "./patterns.js";
 import { hasReplies, type Item, type Json, type Platform, responsesOf, type Schema, type Spec } from "./schema.js";
-import { undeclaredName } from "./values.js";
+import { baseValue, undeclaredName } from "./values.js";
 
-/** The text a request carries, by location. `body` is the decoded text, or `null` for a request without a body. */
+/**
+ * The text a request carries, by location. A query name that the request repeats has its texts as a list.
+ * `body` is the decoded text, or `null` for a request without a body.
+ */
 export interface WireRequest {
   path: { [name: string]: string };
-  query: { [name: string]: string };
+  query: { [name: string]: string | string[] };
   header: { [name: string]: string };
   body: string | null;
 }
@@ -77,9 +81,38 @@ function parseJson(text: string): { ok: true; value: Json } | { ok: false } {
   }
 }
 
+/** The text read by `schema`: as it is for a string, else as JSON, and text that fails to parse as JSON stays text. */
+function readText(text: string, schema: Schema): Json {
+  const parsed = schema.type === "string" ? { ok: false as const } : parseJson(text);
+  return parsed.ok ? parsed.value : text;
+}
+
+/** The pairs of the query of `request`, in order. */
+function queryPairs(request: WireRequest): Pair[] {
+  return Object.entries(request.query).flatMap(([name, texts]) => (typeof texts === "string" ? [texts] : texts).map((text): Pair => [name, text]));
+}
+
+/** The value of a query item with a style, or `undefined` when the query has no text for the item. */
+function styledValue(item: Item, pairs: Pair[]): Json | undefined {
+  const elements = item.schema.type === "array" ? item.schema.items : item.schema;
+  if (item.style === "deepObject") {
+    const own = pairs.filter(([name]) => formSteps(name)[0] === item.name);
+    if (own.length === 0) return undefined;
+    const read = readFields(own, () => item.schema);
+    // Pairs that the rule cannot read give the first text, which the schema of an object or an array rejects.
+    return read.ok ? ((read.value as { [name: string]: Json })[item.name] as Json) : (own[0] as Pair)[1];
+  }
+  const texts = pairs.filter(([name]) => name === item.name).map(([, text]) => text);
+  if (texts.length === 0) return undefined;
+  if (item.style === "form") return texts.map((text) => readText(text, elements));
+  const text = texts.at(-1) as string;
+  return text === "" ? [] : text.split(",").map((element) => readText(element, elements));
+}
+
 /**
  * The validator input a handler builds from `request`. A body marked Base64 is already decoded in `request`.
  * An item takes the text as received when its schema type is string, else the text read as JSON, else the text.
+ * A query item with a style takes the value its style reads, and a form body takes the fields of the decoding rule.
  */
 export function decodeRequest(spec: Spec, request: WireRequest): Json {
   const input: { [location: string]: Json } = {};
@@ -87,21 +120,29 @@ export function decodeRequest(spec: Spec, request: WireRequest): Json {
     if (location === "body") {
       if (request.body === null || request.body === "") {
         input.body = {};
-      } else {
+      } else if (spec.requestContentType === undefined) {
         const parsed = parseJson(request.body);
         if (parsed.ok) input.body = parsed.value;
+      } else {
+        const pairs = formPairs(request.body);
+        const read = pairs && readFields(pairs, (field) => spec.items.find((item) => item.location === "body" && item.name === field)?.schema);
+        if (read?.ok) input.body = read.value;
       }
       continue;
     }
-    const received = request[location];
     const container: { [name: string]: Json } = {};
     for (const item of spec.items) {
       if (item.location !== location) continue;
+      if (item.style !== undefined) {
+        const value = styledValue(item, queryPairs(request));
+        if (value !== undefined) container[item.name] = value;
+        continue;
+      }
+      const received = request[location];
       const key = location === "header" ? Object.keys(received).find((name) => asciiLower(name) === asciiLower(item.name)) : item.name;
       if (key === undefined || !Object.hasOwn(received, key)) continue;
-      const text = received[key] as string;
-      const parsed = item.schema.type === "string" ? { ok: false as const } : parseJson(text);
-      container[item.name] = parsed.ok ? parsed.value : text;
+      const texts = received[key] as string | string[];
+      container[item.name] = readText(typeof texts === "string" ? texts : (texts.at(-1) as string), item.schema);
     }
     input[location] = container;
   }
@@ -130,14 +171,134 @@ function buildRequest(spec: Spec, input: Json): WireRequest | undefined {
     if (!isObject(container)) return undefined;
     for (const [name, value] of Object.entries(container)) {
       const item = spec.items.find((candidate) => candidate.location === location && candidate.name === name);
+      if (item?.style !== undefined) {
+        const pairs = styledPairs(item, value);
+        if (!pairs || pairs.some((pair) => !pair.every(isWellFormed))) return undefined;
+        for (const [pairName, text] of pairs) {
+          const earlier = request.query[pairName];
+          request.query[pairName] = earlier === undefined ? (item.style === "form" ? [text] : text) : [...(typeof earlier === "string" ? [earlier] : earlier), text];
+        }
+        continue;
+      }
       const text = item?.schema.type === "string" && typeof value === "string" ? value : JSON.stringify(value);
       if (!isWellFormed(name) || !isWellFormed(text)) return undefined;
       if (location === "header" && !(HEADER_NAME.test(name) && HEADER_TEXT.test(text))) return undefined;
       request[location][name] = text;
     }
   }
-  if (spec.locations.includes("body") && Object.hasOwn(input, "body")) request.body = JSON.stringify(input.body);
+  if (spec.locations.includes("body") && Object.hasOwn(input, "body")) {
+    if (spec.requestContentType === undefined) {
+      request.body = JSON.stringify(input.body);
+    } else {
+      const text = formBody(input.body as Json);
+      if (text === undefined) return undefined;
+      request.body = text;
+    }
+  }
   return request;
+}
+
+/** The text of an element or a field: a string as it is, another value as JSON text. */
+const written = (value: Json): string => (typeof value === "string" ? value : JSON.stringify(value));
+
+/** The query pairs that write `value` in the style of `item`, or `undefined` for a value without a text in that style. */
+function styledPairs(item: Item, value: Json): Pair[] | undefined {
+  if (item.style === "deepObject") return writePairs(item.name, value);
+  if (!Array.isArray(value)) return [[item.name, written(value)]];
+  const texts = value.map(written);
+  if (item.style === "form") return texts.length === 0 ? undefined : texts.map((text): Pair => [item.name, text]);
+  return texts.some((text) => text.includes(",") || text === "") && texts.length > 0 ? undefined : [[item.name, texts.join(",")]];
+}
+
+/** The form text of the body `body`, or `undefined` for a body without a form text. With `indexed`, every array element takes its index. */
+function formBody(body: Json, indexed = false): string | undefined {
+  if (!isObject(body)) return undefined;
+  const pairs: Pair[] = [];
+  for (const [field, value] of Object.entries(body)) {
+    const own = formSteps(field).length === 1 && !/[[\]]/.test(field) ? writePairs(field, value, indexed) : undefined;
+    if (!own || own.some((pair) => !pair.every(isWellFormed))) return undefined;
+    pairs.push(...own);
+  }
+  return formText(pairs);
+}
+
+/** A valid value of `schema` that holds each place the schema declares: every property, one key of a map and 2 elements where the bounds allow them. */
+function fullValue(schema: Schema): Json {
+  let value: Json = baseValue(schema);
+  if (schema.type === "object") {
+    const judged = schema.additionalProperties;
+    value = Object.fromEntries([
+      ...schema.properties.map((property): [string, Json] => [property.name, fullValue(property.schema)]),
+      ...(judged === undefined || judged === false ? [] : [[undeclaredName(schema), fullValue(judged)] as [string, Json]]),
+    ]);
+  } else if (schema.type === "array" && !schema.uniqueItems) {
+    const size = Math.min(Math.max(2, schema.minItems ?? 0), schema.maxItems ?? 2);
+    value = Array.from({ length: size }, () => fullValue(schema.items));
+  }
+  return findViolation(schema, value) === null ? value : baseValue(schema);
+}
+
+/**
+ * The lists of pairs that try each row of the decoding rule on `pairs`, which write a value with its array elements
+ * under `[]`; `indexed` writes the same value with every element under its index. `root` says that the pairs are the
+ * fields of a form body, where a name may be empty.
+ */
+function ruleVariants(pairs: Pair[], indexed: Pair[], root: boolean, values: { [field: string]: Json }): Pair[][] {
+  const out: Pair[][] = [pairs, indexed, [...indexed].reverse()];
+  const more = (...added: Pair[]): void => void out.push([...pairs, ...added]);
+  const place = (steps: string[], length: number): string => `${steps[0]}${steps.slice(1, length).map((step) => `[${step}]`).join("")}`;
+  let objectPlace: string | undefined;
+  let arrayPlace: string | undefined;
+  for (const [name] of indexed) {
+    const steps = formSteps(name);
+    for (let at = 1; at < steps.length; at += 1) {
+      if (INDEX.test(steps[at] as string)) arrayPlace ??= place(steps, at);
+      else objectPlace ??= place(steps, at);
+    }
+  }
+  const [first] = indexed as [Pair, ...Pair[]];
+  const again = (...added: Pair[]): void => void out.push([...indexed, ...added]);
+  const bracketed = pairs.find(([name]) => formSteps(name).length > 1)?.[0];
+  // A name outside the bracket form is one field, whatever it holds.
+  if (bracketed !== undefined) more([`apitool]${bracketed}`, "1"]);
+  if (bracketed !== undefined) more([`${bracketed}apitool`, "1"]);
+  // A place that holds a text holds no property, one step down or two.
+  again([`${first[0]}[apitool_x]`, "1"]);
+  again([`${first[0]}[apitool_x][apitool_y]`, "1"]);
+  // A place written twice.
+  again(first);
+  if (objectPlace !== undefined) {
+    // Under an object, an index asks for an array, and a step with a leading zero or a letter is a property.
+    for (const step of ["1", "10", "01", "1a"]) more([`${objectPlace}[${step}]`, "1"]);
+  }
+  // An object and an array at a place that the schemas leave out.
+  const outside = objectPlace !== undefined ? `${objectPlace}[apitool_u]` : root ? "apitool_u" : undefined;
+  if (outside !== undefined) more([`${outside}[apitool_v]`, "1"]);
+  if (outside !== undefined) more([`${outside}[]`, "1"]);
+  // Each object and each array as one JSON text under its name. Of the elements of an array, the first is written so.
+  const whole = new Map<string, Json>();
+  for (const [name] of indexed) {
+    const steps = formSteps(name);
+    let value = values[steps[0] as string] as Json;
+    for (let at = 1; at < steps.length && (at === 1 || !/^[1-9]/.test(steps[at - 1] as string)); at += 1) {
+      whole.set(place(steps, at), value);
+      value = (value as { [step: string]: Json })[steps[at] as string] as Json;
+    }
+  }
+  for (const [name, value] of whole) out.push([...indexed.filter(([other]) => !other.startsWith(`${name}[`)), [name, JSON.stringify(value)]]);
+  if (arrayPlace !== undefined) {
+    // Under an array, a property asks for an object, and an index after a gap has no element before it.
+    more([`${arrayPlace}[apitool_x]`, "1"]);
+    more([`${arrayPlace}[99]`, "1"]);
+    // `[]` after the elements under their indices is the next element: the last scalar element of the array takes it.
+    const last = indexed.findLast(([name]) => name.startsWith(`${arrayPlace}[`) && formSteps(name).length === formSteps(arrayPlace).length + 1)?.[0];
+    if (last !== undefined) out.push(indexed.map((pair): Pair => (pair[0] === last ? [`${arrayPlace}[]`, pair[1]] : pair)));
+  }
+  if (root) {
+    more(["", "1"]);
+    more(["", "1"], ["", "2"]);
+  }
+  return out;
 }
 
 function reasonItems(reasons: string[]): string[] {
@@ -247,6 +408,74 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
     if (spec.locations.includes("body")) {
       for (const body of [null, "", "{", "[]"]) add(derive(base, (request) => void (request.body = body)));
       if (base.body !== null) add(base, true);
+    }
+    for (const item of spec.items) {
+      // An empty text, which the style csv reads as an empty array.
+      if (item.style === "csv") add(wire(item, ""));
+      // A place written twice, which the decoding rule cannot read.
+      if (item.style === "deepObject") add(derive(base, (request) => void (request.query[`${item.name}[apitool_x]`] = ["1", "1"])));
+      // The text `null` under the name of the item, which the decoding rule reads as JSON.
+      if (item.style === "deepObject" && item.schema.nullable === true) {
+        add(
+          derive(base, (request) => {
+            for (const name of Object.keys(request.query)) if (formSteps(name)[0] === item.name) delete request.query[name];
+            request.query[item.name] = "null";
+          }),
+        );
+      }
+    }
+    const accepts = (request: WireRequest): boolean => responseOf(spec, decodeRequest(spec, request)).response === "accepted";
+    for (const item of spec.items) {
+      if (item.style !== "deepObject") continue;
+      const put = (pairs: Pair[]): WireRequest =>
+        derive(base, (request) => {
+          for (const name of Object.keys(request.query)) if (formSteps(name)[0] === item.name) delete request.query[name];
+          for (const [name, text] of pairs) {
+            const known = request.query[name];
+            request.query[name] = known === undefined ? text : [...(typeof known === "string" ? [known] : known), text];
+          }
+        });
+      // The rows of the decoding rule, on a value that holds each place of the item where the request stays accepted with it.
+      const value = [fullValue(item.schema), baseValue(item.schema)].find((candidate) => {
+        const pairs = writePairs(item.name, candidate);
+        return pairs !== undefined && accepts(put(pairs));
+      });
+      if (value === undefined) continue;
+      for (const pairs of ruleVariants(writePairs(item.name, value) as Pair[], writePairs(item.name, value, true) as Pair[], false, { [item.name]: value })) add(put(pairs));
+    }
+    const fields = (decodeRequest(spec, base) as { body?: Json }).body;
+    if (spec.requestContentType !== undefined && typeof base.body === "string" && isObject(fields)) {
+      const full = Object.fromEntries(spec.items.filter((item) => item.location === "body").map((item): [string, Json] => [item.name, fullValue(item.schema)]));
+      const written = (body: Json, indexed: boolean): Pair[] | undefined => {
+        const text = formBody(body, indexed);
+        return text === undefined ? undefined : formPairs(text);
+      };
+      const put = (pairs: Pair[]): WireRequest => derive(base, (request) => void (request.body = formText(pairs)));
+      // The rows of the decoding rule, on a body that holds each place of the items where the request stays accepted with it.
+      const body = [full, fields].find((candidate) => {
+        const pairs = written(candidate, false);
+        return pairs !== undefined && pairs.length > 0 && accepts(put(pairs));
+      });
+      if (body !== undefined) {
+        const pairs = written(body, false) as Pair[];
+        for (const variant of ruleVariants(pairs, written(body, true) as Pair[], true, body)) add(put(variant));
+        // Two empty parts between pairs, which hold no field.
+        add(derive(base, (request) => void (request.body = formText(pairs).replace("&", "&&&"))));
+        // A part without "=" is a field with the empty text: the first field whose name has no brackets is written so.
+        const texts = spec.items.filter((item) => item.location === "body" && item.schema.type === "string").map((item) => item.name);
+        const plain = pairs.find(([name]) => texts.includes(name)) ?? pairs.find(([name]) => formSteps(name).length === 1);
+        if (plain) add(derive(base, (request) => void (request.body = formText(pairs.filter((pair) => pair !== plain).concat([[plain[0], ""]])).slice(0, -1))));
+      }
+      const indexed = formBody(fields, true);
+      if (indexed !== undefined) add(derive(base, (request) => void (request.body = indexed)));
+      const text = spec.items.find((item) => item.location === "body" && item.schema.type === "string");
+      const spaced = text && formBody({ ...fields, [text.name]: "a b\u00e9" });
+      // A space written as "+", beside a character outside ASCII written as a percent sequence.
+      if (spaced !== undefined) add(derive(base, (request) => void (request.body = spaced.replace("a%20b", "a+b"))));
+      // Bodies that the decoding rule cannot read: a broken percent sequence, a field written twice, an index after a gap and a field of two kinds.
+      for (const broken of ["apitool_x=%zz", "apitool_x=1&apitool_x=2", "apitool_x[1]=a", "apitool_x[a]=1&apitool_x[]=2"]) {
+        add(derive(base, (request) => void (request.body = `${base.body}&${broken}`)));
+      }
     }
   }
 

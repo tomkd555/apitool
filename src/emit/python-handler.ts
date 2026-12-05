@@ -1,5 +1,5 @@
 import { findViolation } from "../core/judge.js";
-import { camelName, hasReplies, JSON_TYPE, type Json, type OutputDef, type Platform, type ResponseDef, responsesOf, type Schema, type Spec, snakeName } from "../core/schema.js";
+import { camelName, hasReplies, hasStyles, type Item, JSON_TYPE, type Json, type Location, type OutputDef, type Platform, type ResponseDef, responsesOf, type Schema, type Spec, snakeName } from "../core/schema.js";
 import { CodeWriter, type GeneratedFile } from "./code.js";
 import { header, quote, responseModelNames } from "./python.js";
 
@@ -59,6 +59,228 @@ const BROKEN_RULE = [
   "        return None",
   '    return str(first["ctx"]["error"]).removeprefix("rule:")',
 ];
+
+const QUERY_PAIRS = [
+  "def _pairs(event: dict[str, Any]) -> list[tuple[str, str]]:",
+  '    """Return each name of the query with each of its texts, in order.',
+  "",
+  "    Payload format 2.0 holds the query text, and format 1.0 holds the lists of texts.",
+  '    """',
+  '    if "rawQueryString" in event:',
+  '        return urllib.parse.parse_qsl(event["rawQueryString"], keep_blank_values=True)',
+  '    lists = event.get("multiValueQueryStringParameters") or {}',
+  "    return [(name, text) for name, texts in lists.items() for text in texts]",
+];
+
+const FIELDS = [
+  '_BRACKETED = re.compile(r"([^\\[\\]]+)((?:\\[[^\\[\\]]*\\])*)")',
+  '_INDEX = re.compile(r"(?:0|[1-9][0-9]*)?")',
+  "",
+  "",
+  "@dataclass",
+  "class _Shape:",
+  '    """How the texts at a place and under it are read: as JSON for ``as_json``, else as received.',
+  "",
+  "    ``items`` is the shape of the elements of an array. ``properties`` and ``other`` are the shapes of the named",
+  "    properties of an object and of its other properties.",
+  '    """',
+  "",
+  "    as_json: bool",
+  "    items: Any",
+  "    properties: dict[str, Any]",
+  "    other: Any",
+  "",
+  "",
+  "_AS_TEXT = _Shape(False, None, {}, None)",
+  "_AS_TEXT.items = _AS_TEXT",
+  "_AS_TEXT.other = _AS_TEXT",
+  "_AS_JSON = _Shape(True, _AS_TEXT, {}, _AS_TEXT)",
+  "",
+  "",
+  "class _Branch:",
+  '    """The places under an object or an array of a form."""',
+  "",
+  "    def __init__(self, array: bool) -> None:",
+  "        self.array = array",
+  "        self.children: dict[str, Any] = {}",
+  "",
+  "",
+  "class _Text:",
+  '    """A text of a form. Its ``array`` is None, which tells it from a branch."""',
+  "",
+  "    array = None",
+  "",
+  "    def __init__(self, text: str) -> None:",
+  "        self.text = text",
+  "",
+  "",
+  "def _steps(name: str) -> list[str]:",
+  '    """Return the steps of ``name``: ``a[b][]`` gives ``a``, ``b`` and the empty step.',
+  "",
+  "    A name outside the bracket form is one step.",
+  '    """',
+  "    match = _BRACKETED.fullmatch(name)",
+  '    if match is None or match[2] == "":',
+  "        return [name]",
+  '    return [match[1], *match[2][1:-1].split("][")]',
+  "",
+  "",
+  "def _place(root: dict[str, Any], path: list[str], text: str) -> bool:",
+  '    """Put ``text`` at the place that ``path`` leads to under ``root``.',
+  "",
+  "    Return False for a place that holds a value already or a value of another kind.",
+  '    """',
+  "    holder = root",
+  "    key = path[0]",
+  "    for step in path[1:]:",
+  "        array = _INDEX.fullmatch(step) is not None",
+  "        node = holder.setdefault(key, _Branch(array))",
+  "        if node.array != array:",
+  "            return False",
+  "        holder = node.children",
+  "        # An empty step stands for the next element of the array.",
+  '        key = str(len(holder)) if step == "" else step',
+  "    if key in holder:",
+  "        return False",
+  "    holder[key] = _Text(text)",
+  "    return True",
+  "",
+  "",
+  "def _whole(node: Any) -> bool:",
+  '    """Return whether each array at or under ``node`` holds its elements under the indices from 0 on."""',
+  "    if node.array is None:",
+  "        return True",
+  "    return all((not node.array or str(index) in node.children) and _whole(child) for index, child in enumerate(node.children.values()))",
+  "",
+  "",
+  "def _value_of(node: Any, shape: _Shape) -> Any:",
+  '    """Return the value of ``node``.',
+  "",
+  "    A text is read by ``shape``, and the places under an array or an object by the shapes that ``shape`` holds for them.",
+  '    """',
+  "    if node.array is None:",
+  "        return _read(node.text) if shape.as_json else node.text",
+  "    if node.array:",
+  "        return [_value_of(node.children[str(index)], shape.items) for index in range(len(node.children))]",
+  "    return {name: _value_of(child, shape.properties.get(name, shape.other)) for name, child in node.children.items()}",
+  "",
+  "",
+  "def _fields(pairs: list[tuple[str, str]], shape: _Shape) -> dict[str, Any] | None:",
+  '    """Return the value of the fields that ``pairs`` hold, read by ``shape``.',
+  "",
+  "    The result is None when the decoding rule cannot read the pairs.",
+  '    """',
+  "    root = _Branch(False)",
+  "    for name, text in pairs:",
+  "        if not _place(root.children, _steps(name), text):",
+  "            return None",
+  "    try:",
+  "        complete = _whole(root)",
+  "    except RecursionError:",
+  "        return None",
+  "    return _value_of(root, shape) if complete else None",
+];
+
+const FORM = [
+  '_BROKEN_PERCENT = re.compile(r"%(?![0-9A-Fa-f]{2})")',
+  "",
+  "",
+  "def _form(text: str) -> dict[str, Any] | None:",
+  '    """Return the fields of the form text ``text``.',
+  "",
+  "    The result is None when the decoding rule cannot read it: a broken percent sequence,",
+  "    bytes that are no UTF-8, or fields that place a value twice or leave a gap.",
+  '    """',
+  "    if _BROKEN_PERCENT.search(text):",
+  "        return None",
+  "    try:",
+  '        pairs = urllib.parse.parse_qsl(text, keep_blank_values=True, errors="strict")',
+  "    except UnicodeDecodeError:",
+  "        return None",
+  "    return _fields(pairs, BODY)",
+];
+
+/** The shape by which the texts of a value of `schema` are read: `_AS_TEXT` for a string, else `_AS_JSON` or a `_Shape` that holds the shapes under the value. */
+function shapeOf(schema: Schema): string {
+  if (schema.type === "string") return "_AS_TEXT";
+  if (schema.type === "array") {
+    const items = shapeOf(schema.items);
+    return items === "_AS_TEXT" ? "_AS_JSON" : `_Shape(True, ${items}, {}, _AS_TEXT)`;
+  }
+  if (schema.type !== "object") return "_AS_JSON";
+  const other = typeof schema.additionalProperties === "object" ? shapeOf(schema.additionalProperties) : "_AS_TEXT";
+  // A named property that is read as received needs an entry where the other properties are read otherwise.
+  const entries = propertyEntries(schema.properties, other !== "_AS_TEXT");
+  return entries.length === 0 && other === "_AS_TEXT" ? "_AS_JSON" : `_Shape(True, _AS_TEXT, {${entries.join(", ")}}, ${other})`;
+}
+
+/** The entries of the `properties` of a shape for the named schemas; a string has one only with `all`. */
+function propertyEntries(properties: Array<{ name: string; schema: Schema }>, all: boolean): string[] {
+  return properties.flatMap((property) => {
+    const shape = shapeOf(property.schema);
+    return shape === "_AS_TEXT" && !all ? [] : [`${quote(property.name)}: ${shape}`];
+  });
+}
+
+/** The shape of the fields that the named schemas hold. */
+const rootShape = (properties: Array<{ name: string; schema: Schema }>): string => `_Shape(False, _AS_TEXT, {${propertyEntries(properties, false).join(", ")}}, _AS_TEXT)`;
+
+/** The module constants that hold the shapes of the fields to read: `DEEP` for the query items with the style deepObject, `BODY` for the body of a form. */
+function roots(spec: Spec): string[] {
+  const roots: string[] = [];
+  const of = (location: Location, keep: (item: Item) => boolean) => rootShape(spec.items.filter((item) => item.location === location && keep(item)));
+  if (styledItems(spec).some((item) => item.style === "deepObject")) roots.push(`DEEP = ${of("query", (item) => item.style === "deepObject")}`);
+  if (spec.requestContentType !== undefined) roots.push(`BODY = ${of("body", () => true)}`);
+  return roots;
+}
+
+/** The items of `location` that the handler reads without a style. */
+const plainItems = (spec: Spec, location: Location): Item[] => spec.items.filter((item) => item.location === location && item.style === undefined);
+
+/** Whether the handler of `spec` reads a table of the items of `location`: the location has an item without a style, or has no item. */
+const hasTable = (spec: Spec, location: Location): boolean => spec.locations.includes(location) && (plainItems(spec, location).length > 0 || !spec.items.some((item) => item.location === location));
+
+/** The query items with a style, in file order. */
+const styledItems = (spec: Spec): Item[] => spec.items.filter((item) => item.location === "query" && item.style !== undefined);
+
+/**
+ * The lines that put the value of a query item with a style into `query`. `received` is the Python expression of the
+ * mapping that holds the one text of an item, and `pairs` the variable that holds the pairs of the query.
+ */
+function styledLines(item: Item, received: string): string[] {
+  const name = quote(item.name);
+  const elements = item.schema.type === "array" ? item.schema.items : item.schema;
+  if (item.style === "deepObject") {
+    return [
+      `    own = [pair for pair in pairs if _steps(pair[0])[0] == ${name}]`,
+      "    if own:",
+      "        fields = _fields(own, DEEP)",
+      "        # Pairs that the rule cannot read give a value that the schema rejects.",
+      `        query[${name}] = _NOT_JSON if fields is None else fields[${name}]`,
+    ];
+  }
+  if (item.style === "form") {
+    return [`    texts = [text for pair_name, text in pairs if pair_name == ${name}]`, "    if texts:", `        query[${name}] = ${elements.type === "string" ? "texts" : "[_read(text) for text in texts]"}`];
+  }
+  return [
+    `    if ${name} in ${received}:`,
+    `        text = ${received}[${name}]`,
+    `        query[${name}] = [] if text == "" else ${elements.type === "string" ? 'text.split(",")' : '[_read(part) for part in text.split(",")]'}`,
+  ];
+}
+
+/** The lines of `_input` that read the query of a spec with a styled item: `source` holds the received texts of the items, `pairs` the expression of the pairs of the query. */
+function queryLines(spec: Spec, source: string, pairs: string): string[] {
+  const styled = styledItems(spec);
+  const csv = styled.some((item) => item.style === "csv");
+  return [
+    ...(csv ? [`    received = ${source}`] : []),
+    hasTable(spec, "query") ? `    query = _pick(${csv ? "received" : source}, QUERY_ITEMS)` : "    query: dict[str, Any] = {}",
+    ...(styled.some((item) => item.style !== "csv") ? [`    pairs = ${pairs}`] : []),
+    ...styled.flatMap((item) => styledLines(item, "received")),
+    '    value["query"] = query',
+  ];
+}
 
 /** What the responses of a spec ask of the code that sends a response. */
 interface Features {
@@ -158,8 +380,8 @@ function answerLines(spec: Spec): string[] {
 function constantLines(spec: Spec): string[] {
   const lines = ["_Callback = Callable[..., Any]", "", "# The declared items of each location: the name the spec writes and whether the schema type is string."];
   for (const location of ["path", "query", "header"] as const) {
-    if (!spec.locations.includes(location)) continue;
-    const items = spec.items.filter((item) => item.location === location);
+    if (!hasTable(spec, location)) continue;
+    const items = plainItems(spec, location);
     lines.push(`${ITEMS_NAME[location]}: list[tuple[str, bool]] = [${items.map((item) => `(${quote(item.name)}, ${bool(item.schema.type === "string")})`).join(", ")}]`);
   }
   if (hasReplies(spec)) return lines;
@@ -258,10 +480,16 @@ function callbackArguments(spec: Spec): string {
 
 function lambdaModule(spec: Spec): string[] {
   const hasBody = spec.locations.includes("body");
+  const styled = styledItems(spec);
+  const paired = styled.some((item) => item.style !== "csv");
+  const deep = styled.some((item) => item.style === "deepObject");
+  const form = hasBody && spec.requestContentType !== undefined;
   const imports = [
     ...(hasBody ? ["import base64"] : []),
     "import json",
-    ...(hasReplies(spec) ? ["from dataclasses import dataclass"] : []),
+    ...(deep || form ? ["import re"] : []),
+    ...(paired || form ? ["import urllib.parse"] : []),
+    ...(hasReplies(spec) || deep || form ? ["from dataclasses import dataclass"] : []),
     "from typing import Any, Callable",
     "",
     "from pydantic import ValidationError",
@@ -270,7 +498,7 @@ function lambdaModule(spec: Spec): string[] {
     `from ${snakeName(spec.endpoint)}_validator import Input`,
   ];
   const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), READ];
-  if (spec.locations.includes("path") || spec.locations.includes("query")) blocks.push(PICK);
+  if (hasTable(spec, "path") || hasTable(spec, "query")) blocks.push(PICK);
   if (spec.locations.includes("header")) {
     blocks.push([
       '_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")',
@@ -300,20 +528,38 @@ function lambdaModule(spec: Spec): string[] {
       "        return None",
     ]);
   }
+  if (paired) blocks.push(QUERY_PAIRS);
+  if (deep || form) blocks.push(FIELDS);
+  if (deep || form) blocks.push(roots(spec));
+  if (form) blocks.push(FORM);
   const input = ["def _input(event: dict[str, Any]) -> dict[str, Any]:", '    """Return the validator input that the fields of ``event`` carry."""', "    value: dict[str, Any] = {}"];
   if (spec.locations.includes("path")) input.push(`    value["path"] = _pick(event.get("pathParameters") or {}, PATH_ITEMS)`);
-  if (spec.locations.includes("query")) input.push(`    value["query"] = _pick(event.get("queryStringParameters") or {}, QUERY_ITEMS)`);
+  if (spec.locations.includes("query")) {
+    if (styled.length === 0) input.push(`    value["query"] = _pick(event.get("queryStringParameters") or {}, QUERY_ITEMS)`);
+    else input.push(...queryLines(spec, 'event.get("queryStringParameters") or {}', "_pairs(event)"));
+  }
   if (spec.locations.includes("header")) input.push(`    value["header"] = _headers(event.get("headers") or {})`);
   if (hasBody) {
     input.push(
-      '    text = event.get("body")',
-      "    if not text:",
-      '        value["body"] = {}',
-      "    else:",
-      '        decoded = _decode(text) if event.get("isBase64Encoded") is True else text',
-      "        parsed = _NOT_JSON if decoded is None else _read(decoded)",
-      "        if parsed is not _NOT_JSON:",
-      '            value["body"] = parsed',
+      ...(form
+        ? [
+            "    # A missing body is the empty text, which holds no field.",
+            '    text = event.get("body") or str()',
+            '    decoded = _decode(text) if event.get("isBase64Encoded") is True else text',
+            "    fields = None if decoded is None else _form(decoded)",
+            "    if fields is not None:",
+            '        value["body"] = fields',
+          ]
+        : [
+            '    text = event.get("body")',
+            "    if not text:",
+            '        value["body"] = {}',
+            "    else:",
+            '        decoded = _decode(text) if event.get("isBase64Encoded") is True else text',
+            "        parsed = _NOT_JSON if decoded is None else _read(decoded)",
+            "        if parsed is not _NOT_JSON:",
+            '            value["body"] = parsed',
+          ]),
     );
   }
   input.push("    return value");
@@ -359,9 +605,15 @@ const routeOf = (spec: Spec): string => spec.path.replace(/^\//, "");
 
 function azureModule(spec: Spec): string[] {
   const hasBody = spec.locations.includes("body");
+  const styled = styledItems(spec);
+  const paired = styled.some((item) => item.style !== "csv");
+  const deep = styled.some((item) => item.style === "deepObject");
+  const form = hasBody && spec.requestContentType !== undefined;
   const imports = [
     "import json",
-    ...(hasReplies(spec) ? ["from dataclasses import dataclass"] : []),
+    ...(deep || form ? ["import re"] : []),
+    ...(paired || form ? ["import urllib.parse"] : []),
+    ...(hasReplies(spec) || deep || form ? ["from dataclasses import dataclass"] : []),
     "from typing import Any, Callable",
     "",
     "import azure.functions as func",
@@ -371,7 +623,7 @@ function azureModule(spec: Spec): string[] {
     `from ${snakeName(spec.endpoint)}_validator import Input`,
   ];
   const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), READ];
-  if (spec.locations.includes("path") || spec.locations.includes("query")) blocks.push(PICK);
+  if (hasTable(spec, "path") || hasTable(spec, "query")) blocks.push(PICK);
   if (hasBody) {
     blocks.push([
       "def _utf8(raw: bytes) -> str | None:",
@@ -382,9 +634,15 @@ function azureModule(spec: Spec): string[] {
       "        return None",
     ]);
   }
+  if (deep || form) blocks.push(FIELDS);
+  if (deep || form) blocks.push(roots(spec));
+  if (form) blocks.push(FORM);
   const input = ["def _input(req: func.HttpRequest) -> dict[str, Any]:", '    """Return the validator input that ``req`` carries."""', "    value: dict[str, Any] = {}"];
   if (spec.locations.includes("path")) input.push(`    value["path"] = _pick(req.route_params, PATH_ITEMS)`);
-  if (spec.locations.includes("query")) input.push(`    value["query"] = _pick(req.params, QUERY_ITEMS)`);
+  if (spec.locations.includes("query")) {
+    if (styled.length === 0) input.push(`    value["query"] = _pick(req.params, QUERY_ITEMS)`);
+    else input.push(...queryLines(spec, "req.params", "urllib.parse.parse_qsl(urllib.parse.urlsplit(req.url).query, keep_blank_values=True)"));
+  }
   if (spec.locations.includes("header")) {
     input.push(
       '    value["header"] = {',
@@ -396,14 +654,24 @@ function azureModule(spec: Spec): string[] {
   }
   if (hasBody) {
     input.push(
-      "    raw = req.get_body()",
-      "    if not raw:",
-      '        value["body"] = {}',
-      "    else:",
-      "        decoded = _utf8(raw)",
-      "        parsed = _NOT_JSON if decoded is None else _read(decoded)",
-      "        if parsed is not _NOT_JSON:",
-      '            value["body"] = parsed',
+      ...(form
+        ? [
+            "    # A missing body is the empty text, which holds no field.",
+            "    decoded = _utf8(req.get_body() or bytes())",
+            "    fields = None if decoded is None else _form(decoded)",
+            "    if fields is not None:",
+            '        value["body"] = fields',
+          ]
+        : [
+            "    raw = req.get_body()",
+            "    if not raw:",
+            '        value["body"] = {}',
+            "    else:",
+            "        decoded = _utf8(raw)",
+            "        parsed = _NOT_JSON if decoded is None else _read(decoded)",
+            "        if parsed is not _NOT_JSON:",
+            '            value["body"] = parsed',
+          ]),
     );
   }
   input.push("    return value");
@@ -670,20 +938,38 @@ function handBuiltTests(spec: Spec, flavor: Flavor): string[] {
     ...rejected,
     "",
     "",
-    '@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])',
-    ACCEPTED_PARAMETER,
-    "def test_handler_body_with_non_json_constant_returns_rejected(case, constant):",
-    '    base = json.loads(case["request"]["body"] or "{}")',
-    '    body = json.dumps({**base, "apitool_extra": "marker"}).replace(\'"marker"\', constant)',
-    ...flavor.withText("body"),
-    ...rejected,
-    "",
-    "",
-    ACCEPTED_PARAMETER,
-    "def test_handler_deeply_nested_body_returns_rejected(case):",
-    '    body = "[" * 100000 + "]" * 100000',
-    ...flavor.withText("body"),
-    ...rejected,
+    ...(spec.requestContentType !== undefined
+      ? [
+          '@pytest.mark.parametrize("piece", ["%ff", "%c3%28", "%c3&apitool_other=%a9"], ids=["byte_ff", "bad_continuation", "sequence_split_by_ampersand"])',
+          ACCEPTED_PARAMETER,
+          "def test_handler_body_with_percent_encoded_invalid_utf8_returns_rejected(case, piece):",
+          '    body = (case["request"]["body"] or "") + "&apitool_extra=" + piece',
+          ...flavor.withText("body"),
+          ...rejected,
+          "",
+          "",
+          ACCEPTED_PARAMETER,
+          "def test_handler_deeply_nested_form_field_returns_rejected(case):",
+          '    body = "apitool_extra" + "[0]" * 100000 + "=1"',
+          ...flavor.withText("body"),
+          ...rejected,
+        ]
+      : [
+          '@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])',
+          ACCEPTED_PARAMETER,
+          "def test_handler_body_with_non_json_constant_returns_rejected(case, constant):",
+          '    base = json.loads(case["request"]["body"] or "{}")',
+          '    body = json.dumps({**base, "apitool_extra": "marker"}).replace(\'"marker"\', constant)',
+          ...flavor.withText("body"),
+          ...rejected,
+          "",
+          "",
+          ACCEPTED_PARAMETER,
+          "def test_handler_deeply_nested_body_returns_rejected(case):",
+          '    body = "[" * 100000 + "]" * 100000',
+          ...flavor.withText("body"),
+          ...rejected,
+        ]),
   ];
 }
 
@@ -713,10 +999,14 @@ function noneTest(spec: Spec, flavor: Flavor): string[] {
   ];
 }
 
+/** The line of the test builders that maps each name of the query of a case, which holds a text or a list of texts, to its list of texts. */
+const QUERY_LISTS = '    query = {name: [value] if isinstance(value, str) else value for name, value in request["query"].items()}';
+
 function lambdaFlavor(spec: Spec): Flavor {
+  const styles = hasStyles(spec);
   return {
     platform: "aws-lambda",
-    imports: ["import base64", "import json", "from pathlib import Path", "", "import pytest", "from pydantic import BaseModel"],
+    imports: ["import base64", "import json", ...(styles ? ["import urllib.parse"] : []), "from pathlib import Path", "", "import pytest", "from pydantic import BaseModel"],
     versions: true,
     builders: [
       'VERSIONS = ["1.0", "2.0"]',
@@ -731,14 +1021,34 @@ function lambdaFlavor(spec: Spec): Flavor {
       '    headers = request["header"]',
       '    if version == "2.0":',
       "        headers = {name.lower(): text for name, text in headers.items()}",
-      '    fields = {"pathParameters": dict(request["path"]), "queryStringParameters": dict(request["query"]), "headers": dict(headers)}',
-      '    if version == "1.0":',
-      "        event = {key: value or None for key, value in fields.items()}",
-      '        event["body"] = body',
-      "    else:",
-      "        event = {key: value for key, value in fields.items() if value}",
-      "        if body is not None:",
-      '            event["body"] = body',
+      ...(styles
+        ? [
+            QUERY_LISTS,
+            '    fields = {"pathParameters": dict(request["path"]), "headers": dict(headers)}',
+            '    if version == "1.0":',
+            "        # A REST API gives the last text of a repeated name, beside the list of every text of each name.",
+            '        fields["queryStringParameters"] = {name: texts[-1] for name, texts in query.items()}',
+            '        fields["multiValueQueryStringParameters"] = query',
+            "        event = {key: value or None for key, value in fields.items()}",
+            '        event["body"] = body',
+            "    else:",
+            "        # An HTTP API joins the texts of a repeated name with commas and keeps the query text.",
+            '        fields["queryStringParameters"] = {name: ",".join(texts) for name, texts in query.items()}',
+            "        event = {key: value for key, value in fields.items() if value}",
+            '        event["rawQueryString"] = urllib.parse.urlencode([(name, text) for name, texts in query.items() for text in texts])',
+            "        if body is not None:",
+            '            event["body"] = body',
+          ]
+        : [
+            '    fields = {"pathParameters": dict(request["path"]), "queryStringParameters": dict(request["query"]), "headers": dict(headers)}',
+            '    if version == "1.0":',
+            "        event = {key: value or None for key, value in fields.items()}",
+            '        event["body"] = body',
+            "    else:",
+            "        event = {key: value for key, value in fields.items() if value}",
+            "        if body is not None:",
+            '            event["body"] = body',
+          ]),
       '    event["isBase64Encoded"] = bool(case.get("base64"))',
       "    return event",
       "",
@@ -784,6 +1094,21 @@ function lambdaFlavor(spec: Spec): Flavor {
             "    response = handler(**_callbacks(calls, False))(request, object())",
             '    assert response["statusCode"] == REJECTED_STATUS',
             '    assert [call[0] for call in calls] == ["rejected"]',
+            ...(spec.requestContentType !== undefined
+              ? [
+                  "",
+                  "",
+                  ACCEPTED_PARAMETER,
+                  "def test_handler_base64_body_with_invalid_utf8_in_field_returns_rejected(case):",
+                  '    body = (case["request"]["body"] or "").encode("utf-8") + b"&apitool_extra=\\xff"',
+                  '    request = _event(case, "2.0")',
+                  '    request.update(body=base64.b64encode(body).decode("ascii"), isBase64Encoded=True)',
+                  "    calls = []",
+                  "    response = handler(**_callbacks(calls, False))(request, object())",
+                  '    assert response["statusCode"] == REJECTED_STATUS',
+                  '    assert [call[0] for call in calls] == ["rejected"]',
+                ]
+              : []),
           ]
         : []),
       ...(spec.locations.includes("header")
@@ -811,7 +1136,7 @@ function lambdaFlavor(spec: Spec): Flavor {
 function azureFlavor(spec: Spec): Flavor {
   return {
     platform: "azure-functions",
-    imports: ["import json", "from pathlib import Path", "", "import azure.functions as func", "import pytest", "from pydantic import BaseModel"],
+    imports: ["import json", ...(hasStyles(spec) ? ["import urllib.parse"] : []), "from pathlib import Path", "", "import azure.functions as func", "import pytest", "from pydantic import BaseModel"],
     versions: false,
     builders: [
       `METHOD = ${quote(spec.method)}`,
@@ -825,11 +1150,23 @@ function azureFlavor(spec: Spec): Flavor {
       "    ``body`` is bytes or None.",
       '    """',
       '    request = case["request"]',
-      "    return func.HttpRequest(",
-      "        method=METHOD,",
-      '        url=f"http://localhost/api/{ROUTE}",',
-      '        headers=request["header"],',
-      '        params=request["query"],',
+      ...(hasStyles(spec)
+        ? [
+            QUERY_LISTS,
+            "    pairs = [(name, text) for name, texts in query.items() for text in texts]",
+            "    return func.HttpRequest(",
+            "        method=METHOD,",
+            '        url=f"http://localhost/api/{ROUTE}?{urllib.parse.urlencode(pairs)}",',
+            '        headers=request["header"],',
+            "        params={name: texts[-1] for name, texts in query.items()},",
+          ]
+        : [
+            "    return func.HttpRequest(",
+            "        method=METHOD,",
+            '        url=f"http://localhost/api/{ROUTE}",',
+            '        headers=request["header"],',
+            '        params=request["query"],',
+          ]),
       '        route_params=request["path"],',
       "        body=body,",
       "    )",
@@ -870,9 +1207,16 @@ function azureFlavor(spec: Spec): Flavor {
             "",
             "",
             ACCEPTED_PARAMETER,
-            "def test_handler_body_with_invalid_utf8_in_string_returns_rejected(case):",
-            '    base = json.loads(case["request"]["body"] or "{}")',
-            '    body = json.dumps({**base, "apitool_extra": "marker"}).encode("utf-8").replace(b"marker", b"\\xff")',
+            ...(spec.requestContentType !== undefined
+              ? [
+                  "def test_handler_body_with_invalid_utf8_in_field_returns_rejected(case):",
+                  '    body = (case["request"]["body"] or "").encode("utf-8") + b"&apitool_extra=\\xff"',
+                ]
+              : [
+                  "def test_handler_body_with_invalid_utf8_in_string_returns_rejected(case):",
+                  '    base = json.loads(case["request"]["body"] or "{}")',
+                  '    body = json.dumps({**base, "apitool_extra": "marker"}).encode("utf-8").replace(b"marker", b"\\xff")',
+                ]),
             "    request = _request(case, body)",
             "    calls = []",
             "    response = handle(request, object(), **_callbacks(calls, False))",

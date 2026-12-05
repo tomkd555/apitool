@@ -381,3 +381,17 @@ output:
     expect(rows().find((output) => output.row === row)).toMatchObject(expected);
   });
 });
+
+describe("buildMatrix with property names that hold separators", () => {
+  const rows = () => matrix.buildMatrix(fixtureSpec("property.names"));
+
+  it.each([
+    { name: "a missing required property with a dot", row: 'missing:value["@odata.type"]', expected: { expected: "reject", reason: 'required:value["@odata.type"]' } },
+    { name: "an optional property with a dot", row: 'optional:value["a.b"]', expected: { expected: "accept" } },
+    { name: "an optional property without a separator", row: "optional:value.a_b", expected: { expected: "accept" } },
+    { name: "an element of an array under a name in brackets", row: 'value:value["x[0]"][]:wrong-type', expected: { expected: "reject", reason: 'type:value["x[0]"][]' } },
+    { name: "a property inside a name in brackets", row: 'missing:value["p:q"]["r.s"]', expected: { expected: "reject", reason: 'required:value["p:q"]["r.s"]' } },
+  ])("returns the row of $name", ({ row, expected }) => {
+    expect(rows().find((entry) => entry.row === row)).toMatchObject(expected);
+  });
+});

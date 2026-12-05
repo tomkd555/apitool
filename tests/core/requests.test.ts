@@ -464,3 +464,191 @@ describe("requestCases for a spec without another response", () => {
     expect(requests.requestCases(spec, PATTERNS).filter((entry) => entry.select !== undefined)).toEqual([]);
   });
 });
+
+const STYLED = parseSpec(`endpoint: sample.styles
+method: GET
+path: /styles
+input:
+  query:
+    ids: { required: false, style: form, schema: { type: array, items: { type: integer } } }
+    tags: { required: false, style: csv, schema: { type: array, items: { type: string } } }
+    filter: { required: false, style: deepObject, schema: { type: object, properties: { status: { type: string }, limit: { type: integer } } } }
+    expand: { required: false, style: deepObject, schema: { type: array, nullable: true, items: { type: string } } }
+    page: { required: false, schema: { type: integer } }
+${OUTPUT}`);
+
+describe("decodeRequest for query items with a style", () => {
+  const query = (pairs: requests.WireRequest["query"]): requests.WireRequest => wire({ query: pairs });
+
+  it.each<{ name: string; request: requests.WireRequest; expected: Json }>([
+    { name: "one element for each text of a form item", request: query({ ids: ["1", "2"] }), expected: { ids: [1, 2] } },
+    { name: "one element for a form item with one text", request: query({ ids: "1" }), expected: { ids: [1] } },
+    { name: "the text of an element that is no JSON", request: query({ ids: ["a"] }), expected: { ids: ["a"] } },
+    { name: "the elements of a csv item between its commas", request: query({ tags: "a,b" }), expected: { tags: ["a", "b"] } },
+    { name: "an empty array for the empty text of a csv item", request: query({ tags: "" }), expected: { tags: [] } },
+    { name: "a string element of a csv item as received", request: query({ tags: "1" }), expected: { tags: ["1"] } },
+    { name: "the properties of a deepObject item by their schemas", request: query({ "filter[status]": "1", "filter[limit]": "2" }), expected: { filter: { status: "1", limit: 2 } } },
+    { name: "the elements of a deepObject array", request: query({ "expand[]": ["a", "b"] }), expected: { expand: ["a", "b"] } },
+    { name: "the first text for a deepObject item that the rule cannot read", request: query({ "filter[status]": ["a", "b"] }), expected: { filter: "a" } },
+    { name: "an item without a style beside the styled ones as JSON", request: query({ page: "3", ids: ["1"] }), expected: { ids: [1], page: 3 } },
+    { name: "no item for a query without its text", request: query({ other: "1" }), expected: {} },
+  ])("returns $name", ({ request, expected }) => {
+    expect(requests.decodeRequest(STYLED, request)).toEqual({ query: expected });
+  });
+});
+
+const FORM = parseSpec(`endpoint: sample.form
+method: POST
+path: /form
+requestContentType: application/x-www-form-urlencoded
+input:
+  body:
+    name: { required: true, schema: { type: string } }
+    count: { required: false, schema: { type: integer } }
+    holder: { required: false, schema: { type: object, properties: { text: { type: string } } } }
+    rows: { required: false, schema: { type: array, items: { type: integer } } }
+${OUTPUT}`);
+
+describe("decodeRequest for a form body", () => {
+  it.each<{ name: string; body: string | null; expected: Json }>([
+    { name: "a string field as received and an integer field as JSON", body: "name=1&count=2", expected: { body: { name: "1", count: 2 } } },
+    { name: "a space for a plus sign and a character for its percent sequence", body: "name=a+b%E3%81%82", expected: { body: { name: "a b\u3042" } } },
+    { name: "a property of an object field", body: "name=a&holder%5Btext%5D=1", expected: { body: { name: "a", holder: { text: "1" } } } },
+    { name: "the elements of an array field", body: "name=a&rows[]=1&rows[]=2", expected: { body: { name: "a", rows: [1, 2] } } },
+    { name: "an empty object for an empty body", body: "", expected: { body: {} } },
+    { name: "an empty object for a request without a body", body: null, expected: { body: {} } },
+    { name: "no body for a broken percent sequence", body: "name=%zz", expected: {} },
+    { name: "no body for a field written twice", body: "name=a&name=b", expected: {} },
+    { name: "no body for an index after a gap", body: "name=a&rows[1]=1", expected: {} },
+  ])("returns $name", ({ body, expected }) => {
+    expect(requests.decodeRequest(FORM, wire({ body }))).toEqual(expected);
+  });
+});
+
+describe("requestCases for query items with a style", () => {
+  const accepted: Pattern = { id: "sample.styles/P1", row: "base", input: { query: { ids: [1, 2], tags: ["a", "b"], filter: { status: "open", limit: 5 }, expand: ["x"], page: 3 } }, expected: "accept", response: { status: 200 } };
+  const cases = (patterns: Pattern[]) => requests.requestCases(STYLED, patterns);
+
+  it("writes each item of a pattern in its style", () => {
+    expect(cases([accepted])[0]?.request.query).toEqual({ ids: ["1", "2"], tags: "a,b", "filter[status]": "open", "filter[limit]": "5", "expand[]": "x", page: "3" });
+  });
+
+  it.each([
+    { name: "an empty array under the style form", input: { query: { ids: [] } } },
+    { name: "an element with a comma under the style csv", input: { query: { tags: ["a,b"] } } },
+    { name: "an empty object under the style deepObject", input: { query: { filter: {} } } },
+  ])("returns no case for a pattern with $name", ({ input }) => {
+    expect(cases([{ ...accepted, input }])).toEqual([]);
+  });
+
+  it.each([
+    { name: "the empty text of a csv item", holds: (query: requests.WireRequest["query"]) => query.tags === "", expected: { tags: [] } },
+    { name: "a place of a deepObject item written twice", holds: (query: requests.WireRequest["query"]) => Object.hasOwn(query, "filter[apitool_x]"), expected: { filter: "open" } },
+    { name: "the text null for a nullable deepObject item", holds: (query: requests.WireRequest["query"]) => query.expand === "null", expected: { expand: null } },
+  ])("returns a case with $name", ({ holds, expected }) => {
+    const found = cases([accepted]).find((entry) => holds(entry.request.query));
+
+    expect(requests.decodeRequest(STYLED, found?.request ?? wire({}))).toMatchObject({ query: expected });
+  });
+
+  const whole = { status: "a", limit: 0 };
+
+  it.each([
+    { name: "a name with a bracket before the form", key: "apitool]filter[status]", expected: { filter: whole } },
+    { name: "a name with text after the form", key: "filter[status]apitool", expected: { filter: whole } },
+    { name: "a property under a place that holds a text", key: "filter[status][apitool_x]", expected: { filter: "a" } },
+    { name: "the index 1 under an object", key: "filter[1]", expected: { filter: "a" } },
+    { name: "a step with a leading zero under an object", key: "filter[01]", expected: { filter: { ...whole, "01": "1" } } },
+    { name: "an object at a place outside the schemas", key: "filter[apitool_u][apitool_v]", expected: { filter: { ...whole, apitool_u: { apitool_v: "1" } } } },
+    { name: "an array at a place outside the schemas", key: "filter[apitool_u][]", expected: { filter: { ...whole, apitool_u: ["1"] } } },
+    { name: "an index after a gap", key: "expand[99]", expected: { expand: "a" } },
+  ])("returns a case with $name", ({ key, expected }) => {
+    const found = cases([accepted]).find((entry) => Object.hasOwn(entry.request.query, key));
+
+    expect(requests.decodeRequest(STYLED, found?.request ?? wire({}))).toMatchObject({ query: expected });
+  });
+
+  const expandKeys = (query: requests.WireRequest["query"]): string => Object.keys(query).filter((key) => key.startsWith("expand")).join();
+
+  it.each([
+    { name: "the whole value as one JSON text", holds: (query: requests.WireRequest["query"]) => query.filter === '{"status":"a","limit":0}', expected: { filter: whole } },
+    { name: "a property under an array", holds: (query: requests.WireRequest["query"]) => query["expand[apitool_x]"] === "1", expected: { expand: "a" } },
+    { name: "the elements under their indices in reverse order", holds: (query: requests.WireRequest["query"]) => expandKeys(query) === "expand[1],expand[0]", expected: { expand: ["a", "a"] } },
+    { name: "the last element under empty brackets after an index", holds: (query: requests.WireRequest["query"]) => expandKeys(query) === "expand[0],expand[]", expected: { expand: ["a", "a"] } },
+  ])("returns a case with $name", ({ holds, expected }) => {
+    const found = cases([accepted]).find((entry) => holds(entry.request.query));
+
+    expect(requests.decodeRequest(STYLED, found?.request ?? wire({}))).toMatchObject({ query: expected });
+  });
+});
+
+describe("requestCases for a form body", () => {
+  const accepted: Pattern = { id: "sample.form/P1", row: "base", input: { body: { name: "x", count: 2, holder: { text: "y" }, rows: [1, 2] } }, expected: "accept", response: { status: 200 } };
+  const bodies = (patterns: Pattern[]) => requests.requestCases(FORM, patterns).map((entry) => entry.request.body);
+  const base = "name=x&count=2&holder%5Btext%5D=y&rows%5B%5D=1&rows%5B%5D=2";
+
+  it("writes the body of a pattern as form text", () => {
+    expect(bodies([accepted])[0]).toBe(base);
+  });
+
+  it.each([
+    { name: "every array element under its index", expected: "name=x&count=2&holder%5Btext%5D=y&rows%5B0%5D=1&rows%5B1%5D=2" },
+    { name: "a space as a plus sign beside a percent sequence", expected: "name=a+b%C3%A9&count=2&holder%5Btext%5D=y&rows%5B%5D=1&rows%5B%5D=2" },
+    { name: "a broken percent sequence", expected: `${base}&apitool_x=%zz` },
+    { name: "a field written twice", expected: `${base}&apitool_x=1&apitool_x=2` },
+    { name: "an index after a gap", expected: `${base}&apitool_x[1]=a` },
+    { name: "a field of two kinds", expected: `${base}&apitool_x[a]=1&apitool_x[]=2` },
+  ])("returns a case with $name", ({ expected }) => {
+    expect(bodies([accepted])).toContain(expected);
+  });
+
+  it.each([
+    { name: "null", input: { body: { name: "x", count: null } } },
+    { name: "an empty array", input: { body: { name: "x", rows: [] } } },
+    { name: "an empty object", input: { body: { name: "x", holder: {} } } },
+    { name: "a property name with a bracket", input: { body: { name: "x", holder: { "a[": "y" } } } },
+  ])("returns no case for a pattern whose body has $name", ({ input }) => {
+    expect(bodies([{ ...accepted, input }])).toEqual([]);
+  });
+
+  it.each([
+    { name: "the rejected response for a body that the rule cannot read", body: `${base}&apitool_x=%zz`, expected: 400 },
+    { name: "the accepted response for a body with every element under its index", body: "name=x&count=2&holder%5Btext%5D=y&rows%5B0%5D=1&rows%5B1%5D=2", expected: 200 },
+  ])("returns $name", ({ body, expected }) => {
+    expect(requests.requestCases(FORM, [accepted]).find((entry) => entry.request.body === body)?.status).toBe(expected);
+  });
+
+  const full = "name=a&count=0&holder%5Btext%5D=a&rows%5B%5D=0&rows%5B%5D=0";
+  const indexed = "name=a&count=0&holder%5Btext%5D=a&rows%5B0%5D=0&rows%5B1%5D=0";
+
+  it.each([
+    { name: "accepted for a body with each place of the items", body: full, expected: 200 },
+    { name: "accepted for the pairs in reverse order", body: "rows%5B1%5D=0&rows%5B0%5D=0&holder%5Btext%5D=a&count=0&name=a", expected: 200 },
+    { name: "accepted for a name with a bracket before the form", body: `${full}&apitool%5Dholder%5Btext%5D=1`, expected: 200 },
+    { name: "accepted for a name with text after the form", body: `${full}&holder%5Btext%5Dapitool=1`, expected: 200 },
+    { name: "rejected for a property under a place that holds a text", body: `${indexed}&name%5Bapitool_x%5D=1`, expected: 400 },
+    { name: "rejected for a property 2 steps under a place that holds a text", body: `${indexed}&name%5Bapitool_x%5D%5Bapitool_y%5D=1`, expected: 400 },
+    { name: "rejected for a place written twice", body: `${indexed}&name=a`, expected: 400 },
+    { name: "rejected for the index 1 under an object", body: `${full}&holder%5B1%5D=1`, expected: 400 },
+    { name: "rejected for the index 10 under an object", body: `${full}&holder%5B10%5D=1`, expected: 400 },
+    { name: "accepted for a step with a leading zero under an object", body: `${full}&holder%5B01%5D=1`, expected: 200 },
+    { name: "accepted for a step of a digit and a letter under an object", body: `${full}&holder%5B1a%5D=1`, expected: 200 },
+    { name: "accepted for an object at a place outside the schemas", body: `${full}&holder%5Bapitool_u%5D%5Bapitool_v%5D=1`, expected: 200 },
+    { name: "accepted for an array at a place outside the schemas", body: `${full}&holder%5Bapitool_u%5D%5B%5D=1`, expected: 200 },
+    { name: "accepted for an object field as one JSON text", body: "name=a&count=0&rows%5B0%5D=0&rows%5B1%5D=0&holder=%7B%22text%22%3A%22a%22%7D", expected: 200 },
+    { name: "accepted for an array field as one JSON text", body: "name=a&count=0&holder%5Btext%5D=a&rows=%5B0%2C0%5D", expected: 200 },
+    { name: "rejected for a property under an array", body: `${full}&rows%5Bapitool_x%5D=1`, expected: 400 },
+    { name: "rejected for an index after a gap in an array of the items", body: `${full}&rows%5B99%5D=1`, expected: 400 },
+    { name: "accepted for the last element under empty brackets after an index", body: "name=a&count=0&holder%5Btext%5D=a&rows%5B0%5D=0&rows%5B%5D=0", expected: 200 },
+    { name: "accepted for a field with an empty name", body: `${full}&=1`, expected: 200 },
+    { name: "rejected for 2 fields with an empty name", body: `${full}&=1&=2`, expected: 400 },
+    { name: "accepted for 2 empty parts between pairs", body: full.replace("&", "&&&"), expected: 200 },
+    { name: "accepted for a part without an equals sign", body: "count=0&holder%5Btext%5D=a&rows%5B%5D=0&rows%5B%5D=0&name", expected: 200 },
+  ])("returns a case $name", ({ body, expected }) => {
+    expect(requests.requestCases(FORM, [accepted]).find((entry) => entry.request.body === body)?.status).toBe(expected);
+  });
+
+  it("returns the empty text for a field written without an equals sign", () => {
+    expect(requests.decodeRequest(FORM, wire({ body: "count=0&name" }))).toMatchObject({ body: { name: "", count: 0 } });
+  });
+});

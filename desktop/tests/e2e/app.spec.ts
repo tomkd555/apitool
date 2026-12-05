@@ -398,16 +398,26 @@ test.describe('output', () => {
   test('writes a header and the content type of the accepted response', async () => {
     await category('レスポンス').click()
     const output = page.locator('[data-category="output"]')
-    await output.getByRole('textbox', { name: 'contentType' }).first().fill('application/problem+json')
     await output.getByRole('button', { name: '行を追加' }).first().click()
     await output.getByRole('textbox', { name: '物理名' }).fill('X-Count')
     await output.getByRole('combobox', { name: 'データ型' }).first().click()
     await page.getByRole('option', { name: 'integer', exact: true }).click()
+    await output.getByRole('textbox', { name: 'contentType' }).first().fill('application/problem+json')
 
     await expect(yamlPane()).toContainText('contentType: application/problem+json')
     await expect(yamlPane()).toContainText('headers:')
     await expect(yamlPane()).toContainText('X-Count:')
     await expect(yamlPane()).toContainText('type: integer')
+  })
+
+  test('adds a header row on one click right after a field that shows an error text', async () => {
+    await category('レスポンス').click()
+    const output = page.locator('[data-category="output"]')
+    await output.getByRole('textbox', { name: 'contentType' }).first().fill('application/problem+json')
+    await output.getByRole('button', { name: '行を追加' }).first().click()
+
+    await expect(output.getByRole('textbox', { name: '物理名' })).toBeVisible()
+    await expect(output.getByRole('alert').first()).toBeVisible()
   })
 
   test('writes no schema for a response whose data type stays unselected', async () => {
@@ -574,5 +584,27 @@ test.describe('basic', () => {
     await output.getByRole('textbox', { name: 'description', exact: true }).first().fill('ううう')
 
     await expect(yamlPane()).toContainText('description: ううう')
+  })
+})
+
+test.describe('request forms', () => {
+  test('writes the style chosen in the detail of a query item of the type array', async () => {
+    await category('インプット').click()
+    const query = page.getByRole('region', { name: 'クエリパラメーター' })
+    await query.getByRole('button', { name: '項目を追加' }).click()
+    await query.getByRole('textbox', { name: '物理名' }).fill('ids')
+    await chooseType(query, 'array')
+    await query.getByRole('button', { name: '詳細' }).first().click()
+    await query.getByRole('combobox', { name: 'style', exact: true }).click()
+    await page.getByRole('option', { name: 'form', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('style: form')
+  })
+
+  test('writes the form of the request body chosen in the basic category', async () => {
+    await page.getByRole('combobox', { name: 'requestContentType', exact: true }).click()
+    await page.getByRole('option', { name: 'application/x-www-form-urlencoded', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('requestContentType: application/x-www-form-urlencoded')
   })
 })

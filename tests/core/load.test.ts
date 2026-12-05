@@ -83,7 +83,6 @@ describe("parseSpec", () => {
     { name: "an array without items", text: schemaOf("{ type: array }"), error: formatError("input.body.target.schema") },
     { name: "a required name that is no property", text: schemaOf("{ type: object, properties: { a: { type: string } }, required: [b] }"), error: formatError("input.body.target.schema.required[0]") },
     { name: "an item name with a dot", text: specWith("a.b:\n  required: true\n  schema: { type: boolean }"), error: formatError("input.body.a.b") },
-    { name: "a property name with a colon", text: schemaOf('{ type: object, properties: { "a:b": { type: string } } }'), error: formatError("input.body.target.schema.properties.a:b") },
     { name: "combination 4", text: `${specWith("a:\n  required: true\n  schema: { type: boolean }")}combination: 4\n`, error: formatError("combination") },
     { name: "a when item that the input lacks", text: ruleWith("id: r\nwhen: { missing: free }\nforbid: [coupon]"), error: formatError("rules[0].when.missing") },
     { name: "a when item of type array", text: ruleWith("id: r\nwhen: { tags: a }\nforbid: [coupon]"), error: formatError("rules[0].when.tags") },
@@ -862,6 +861,89 @@ describe("parseSpec security", () => {
     { name: "two equal scopes of the endpoint", text: flowsOf(`password: { tokenUrl: "https://a.example/t", ${scopes} }`, ", scopes: [read, read]"), error: formatError("security[0].scopes") },
     { name: "an OpenID Connect scheme without a URL", text: secured("{ id: c, type: openIdConnect }"), error: formatError("security[0]") },
     { name: "a string as the scopes of an OpenID Connect scheme", text: secured('{ id: c, type: openIdConnect, openIdConnectUrl: "https://a.example/c", scopes: read }'), error: formatError("security[0].scopes") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec with names that hold separators", () => {
+  const named = (name: string): string => schemaOf(`{ type: object, properties: { ${JSON.stringify(name)}: { type: string } } }`);
+  const item = (name: string): string => specWith(`${JSON.stringify(name)}:\n  required: true\n  schema: { type: boolean }`);
+
+  it.each([
+    { name: "a property name with a dot", property: "a.b" },
+    { name: "a property name with a colon", property: "a:b" },
+    { name: "a property name with an opening bracket", property: "a[" },
+    { name: "a property name with a closing bracket", property: "a]" },
+    { name: "a property name of one separator", property: "." },
+  ])("returns $name under input", ({ property }) => {
+    const schema = load.parseSpec(named(property)).items[0]?.schema as ObjectSchema;
+
+    expect(schema.properties.map((entry) => entry.name)).toEqual([property]);
+  });
+
+  it.each([
+    { name: "an empty property name under input", text: named(""), error: formatError("input.body.target.schema.properties.") },
+    { name: "an item name with a colon", text: item("a:b"), error: formatError("input.body.a:b") },
+    { name: "an item name with an opening bracket", text: item("a["), error: formatError("input.body.a[") },
+    { name: "an item name with a closing bracket", text: item("a]"), error: formatError("input.body.a]") },
+    { name: "an empty item name", text: item(""), error: formatError("input.body.") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec style of a query item", () => {
+  const styled = (schema: string, style?: string, location = "query"): string =>
+    `endpoint: sample.check\nmethod: POST\npath: /sample\ninput:\n  ${location}:\n    a:\n      required: false\n${style === undefined ? "" : `      style: ${style}\n`}      schema: ${schema}\n${OUTPUT}`;
+  const array = (items: string): string => `{ type: array, items: ${items} }`;
+
+  it.each([
+    { name: "form for an array of strings", text: styled(array("{ type: string }"), "form"), expected: "form" },
+    { name: "form for an array of integers", text: styled(array("{ type: integer }"), "form"), expected: "form" },
+    { name: "form for an array of numbers", text: styled(array("{ type: number }"), "form"), expected: "form" },
+    { name: "form for an array of booleans", text: styled(array("{ type: boolean }"), "form"), expected: "form" },
+    { name: "csv for an array of strings", text: styled(array("{ type: string }"), "csv"), expected: "csv" },
+    { name: "deepObject for an object", text: styled("{ type: object }", "deepObject"), expected: "deepObject" },
+    { name: "deepObject for an array of objects", text: styled(array("{ type: object }"), "deepObject"), expected: "deepObject" },
+    { name: "no style for the style json", text: styled(array("{ type: string }"), "json"), expected: undefined },
+    { name: "no style for an item without the key", text: styled(array("{ type: string }")), expected: undefined },
+  ])("returns $name", ({ text, expected }) => {
+    expect(load.parseSpec(text).items[0]?.style).toBe(expected);
+  });
+
+  it.each([
+    { name: "a style outside the list", text: styled(array("{ type: string }"), "pipeDelimited"), error: formatError("input.query.a.style") },
+    { name: "a style on an item under body", text: styled(array("{ type: string }"), "form", "body"), error: formatError("input.body.a.style") },
+    { name: "a style on an item under header", text: styled(array("{ type: string }"), "csv", "header"), error: formatError("input.header.a.style") },
+    { name: "form for a string", text: styled("{ type: string }", "form"), error: formatError("input.query.a.style") },
+    { name: "form for an array of objects", text: styled(array("{ type: object }"), "form"), error: formatError("input.query.a.style") },
+    { name: "csv for an array of arrays", text: styled(array(array("{ type: string }")), "csv"), error: formatError("input.query.a.style") },
+    { name: "csv for an object", text: styled("{ type: object }", "csv"), error: formatError("input.query.a.style") },
+    { name: "deepObject for an integer", text: styled("{ type: integer }", "deepObject"), error: formatError("input.query.a.style") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec requestContentType", () => {
+  const typed = (type: string): string => `${BASIC}requestContentType: ${type}\n`;
+
+  it.each([
+    { name: "the form type for a spec with a body", text: typed("application/x-www-form-urlencoded"), expected: "application/x-www-form-urlencoded" },
+    { name: "no type for application/json", text: typed("application/json"), expected: undefined },
+    { name: "no type for a spec without the key", text: BASIC, expected: undefined },
+  ])("returns $name", ({ text, expected }) => {
+    expect(load.parseSpec(text).requestContentType).toBe(expected);
+  });
+
+  it.each([
+    { name: "a type outside the list", text: typed("multipart/form-data"), error: formatError("requestContentType") },
+    {
+      name: "the form type for a spec without a body",
+      text: `endpoint: sample.check\nmethod: GET\npath: /sample\nrequestContentType: application/x-www-form-urlencoded\n${OUTPUT}`,
+      error: formatError("requestContentType"),
+    },
   ])("raises $name", ({ text, error }) => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });

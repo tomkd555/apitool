@@ -895,3 +895,36 @@ describe('fromYaml of security', () => {
     expect(fromYaml(text)).toEqual({ ok: false, problems: [{ location: 'security[0].flows.password', line: 9, message: duplicate('password') }] })
   })
 })
+
+describe('fromYaml of the style of an item and of the form of the request body', () => {
+  const queryItem = (...rows: string[]): string => doc('input:', '  query:', '    abc:', '      required: false', ...rows.map((row) => `      ${row}`))
+  const draft = (fields: object) =>
+    validDraft({ input: [{ location: 'query', items: [item('abc', { required: false, schema: schema({ type: 'array', items: schema({ type: 'string' }) }), ...fields })] }] })
+
+  it.each([
+    { name: 'the_style_form', style: 'form' },
+    { name: 'the_style_csv', style: 'csv' },
+    { name: 'the_style_deepObject', style: 'deepObject' },
+    { name: 'the_style_json', style: 'json' }
+  ])('returns the draft for $name', ({ style }) => {
+    expect(fromYaml(queryItem(`style: ${style}`, 'schema: { type: array, items: { type: string } }'))).toEqual({ ok: true, draft: draft({ style }), comments: false })
+  })
+
+  it.each([
+    { name: 'the_form_type', type: 'application/x-www-form-urlencoded' },
+    { name: 'the_json_type', type: 'application/json' }
+  ])('returns the draft for $name', ({ type }) => {
+    expect(fromYaml(doc(`requestContentType: ${type}`))).toEqual({ ok: true, draft: validDraft({ requestContentType: type as 'application/json' }), comments: false })
+  })
+
+  it('returns a problem for a style outside the list', () => {
+    expect(fromYaml(queryItem('style: pipeDelimited', 'schema: { type: array, items: { type: string } }'))).toEqual({
+      ok: false,
+      problems: [{ location: 'input.query.abc.style', line: 8, message: BAD }]
+    })
+  })
+
+  it('returns a problem for a type of the request body outside the list', () => {
+    expect(fromYaml(doc('requestContentType: multipart/form-data'))).toEqual({ ok: false, problems: [{ location: 'requestContentType', line: 4, message: BAD }] })
+  })
+})

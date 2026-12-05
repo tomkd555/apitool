@@ -86,6 +86,12 @@ export interface AnySchema extends Common {
 
 export type Schema = StringSchema | NumericSchema | BooleanSchema | ArraySchema | ObjectSchema | AnySchema;
 
+export const STYLES = ["json", "form", "csv", "deepObject"] as const;
+/** A written form of a query array or object other than JSON text. */
+export type Style = Exclude<(typeof STYLES)[number], "json">;
+
+export const FORM_TYPE = "application/x-www-form-urlencoded";
+
 export interface Item {
   name: string;
   location: Location;
@@ -93,6 +99,8 @@ export interface Item {
   schema: Schema;
   description?: string;
   deprecated?: boolean;
+  /** Present for a query item that the spec file gives a style other than `json`. */
+  style?: Style;
 }
 
 export type Scalar = string | number | boolean;
@@ -163,6 +171,19 @@ export interface Spec {
   deprecated?: boolean;
   /** The security schemes that grant access to the endpoint, any one of them, in file order. */
   security?: SecurityScheme[];
+  /** Present for a spec whose body is form text in place of JSON. */
+  requestContentType?: typeof FORM_TYPE;
+}
+
+/** Whether the handlers of the spec read a query item by a style. */
+export const hasStyles = (spec: Spec): boolean => spec.items.some((item) => item.style !== undefined);
+
+/**
+ * How a property name follows the name of its holder in a node name and a reason: `.city`,
+ * or `["a.b"]` for a name that holds ".", "[", "]" or ":".
+ */
+export function propertySuffix(name: string): string {
+  return /[.[\]:]/.test(name) ? `[${JSON.stringify(name)}]` : `.${name}`;
 }
 
 export const API_KEY_PLACES = ["header", "query", "cookie"] as const;

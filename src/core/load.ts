@@ -9,6 +9,7 @@ import {
   API_KEY_PLACES,
   type ArraySchema,
   ENDPOINT_ID,
+  FORM_TYPE,
   FORMATS,
   HTTP_SCHEMES,
   type Item,
@@ -35,6 +36,8 @@ import {
   type SecurityScheme,
   type Spec,
   type StringSchema,
+  type Style,
+  STYLES,
 } from "./schema.js";
 import { hasValidBase } from "./values.js";
 
@@ -242,9 +245,11 @@ class Loader {
     return undefined;
   }
 
-  private name(name: string, path: Path, input: boolean): void {
-    if (input && (name === "" || NAME_FORBIDDEN.test(name))) {
-      this.error(path, 'Write an item name or a property name as a string of at least one character without ".", "[", "]" and ":".');
+  private name(name: string, path: Path, kind: "item" | "property" | "output"): void {
+    if (kind === "item" && (name === "" || NAME_FORBIDDEN.test(name))) {
+      this.error(path, 'Write an item name as a string of at least one character without ".", "[", "]" and ":".');
+    } else if (kind === "property" && name === "") {
+      this.error(path, "Write a property name as a string of at least one character.");
     } else if (INHERITED_NAMES.has(name)) {
       this.error(path, `"${name}" cannot be an item name or a property name, because every JavaScript object inherits that name.`);
     }
@@ -454,7 +459,7 @@ class Loader {
       const properties = this.map(rawProperties, [...path, "properties"]);
       for (const [name, raw] of properties ? entries(properties) : []) {
         const propertyPath = [...path, "properties", name];
-        this.name(name, propertyPath, ctx.input);
+        this.name(name, propertyPath, ctx.input ? "property" : "output");
         const property = this.schema(raw, propertyPath, { input: ctx.input });
         if (property) schema.properties.push({ name, schema: property });
         else complete = false;
@@ -744,11 +749,12 @@ class Loader {
       locations.push(location as Location);
       for (const [name, rawItem] of entries(itemMap)) {
         const path: Path = ["input", location, name];
-        this.name(name, path, true);
+        this.name(name, path, "item");
         if (seen.has(name)) this.error(path, `The item name "${name}" appears more than once. Keep each item name unique in the spec file.`);
         seen.add(name);
-        const itemDef = this.map(rawItem, path, ["required", "schema", "examples", "description", "deprecated"]);
+        const itemDef = this.map(rawItem, path, ["required", "schema", "examples", "description", "deprecated", ...(location === "query" ? ["style"] : [])]);
         if (!itemDef) continue;
+        const style = lookup(itemDef, "style") === undefined ? "json" : this.member(itemDef, "style", path, STYLES);
         const description = lookup(itemDef, "description");
         if (description !== undefined && (typeof description !== "string" || description === "")) {
           this.error([...path, "description"], TEXT_MESSAGE("description"));
@@ -783,6 +789,19 @@ class Loader {
           const item: Item = { name, location: location as Location, required, schema };
           if (typeof description === "string") item.description = description;
           if (typeof deprecated === "boolean") item.deprecated = deprecated;
+          if (style !== undefined && style !== "json") {
+            const scalars = schema.type === "array" && ["string", "integer", "number", "boolean"].includes(schema.items.type);
+            if (style === "deepObject" ? schema.type !== "object" && schema.type !== "array" : !scalars) {
+              this.error(
+                [...path, "style"],
+                style === "deepObject"
+                  ? 'Write the style deepObject for an item of the type object or array.'
+                  : `Write the style ${style} for an array of strings, integers, numbers or booleans.`,
+              );
+            } else {
+              item.style = style as Style;
+            }
+          }
           items.push(item);
         }
       }
@@ -905,6 +924,7 @@ class Loader {
       "tags",
       "deprecated",
       "security",
+      "requestContentType",
       "combination",
       "language",
       "platform",
@@ -950,6 +970,7 @@ class Loader {
     const deprecated = lookup(root, "deprecated");
     if (deprecated !== undefined && typeof deprecated !== "boolean") this.error(["deprecated"], FLAG_MESSAGE("deprecated"));
     const security = this.security(root);
+    const requestContentType = lookup(root, "requestContentType") === undefined ? JSON_TYPE : this.member(root, "requestContentType", [], [JSON_TYPE, FORM_TYPE]);
 
     const { locations, items } = this.items(root, typeof path === "string" ? path : undefined);
     const rules = this.errors.length === 0 ? this.rules(root, items) : [];
@@ -1018,6 +1039,11 @@ class Loader {
     if (tags !== undefined) spec.tags = tags;
     if (typeof deprecated === "boolean") spec.deprecated = deprecated;
     if (security !== undefined) spec.security = security;
+    if (requestContentType === FORM_TYPE) {
+      if (locations.includes("body")) spec.requestContentType = FORM_TYPE;
+      else this.error(["requestContentType"], 'Write "requestContentType" for a spec with "body" under "input".');
+      if (this.errors.length > 0) return undefined;
+    }
     if (language !== undefined) spec.language = language as Lang;
     if (platform !== undefined) {
       spec.platform = platform as Platform;

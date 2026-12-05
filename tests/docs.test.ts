@@ -573,3 +573,54 @@ ${lines}output:
     expect(docs.markdownDocument(endpoints)).not.toContain("### Security");
   });
 });
+
+describe("documents of the query styles and of a form body", () => {
+  const endpointsOf = (name: string) => {
+    const spec = fixtureSpec(name);
+    return [{ spec, rows: buildMatrix(spec) }];
+  };
+  const parameter = (name: string) => parse(docs.openapiDocument(endpointsOf("query.styles"))).paths["/items"].get.parameters.find((entry: { name: string }) => entry.name === name);
+  const requestBody = () => parse(docs.openapiDocument(endpointsOf("form.body"))).paths["/charges"].post.requestBody;
+
+  it.each([
+    { name: "the style form with explode for the style form", item: "ids", expected: { style: "form", explode: true } },
+    { name: "the style form without explode for the style csv", item: "tags", expected: { style: "form", explode: false } },
+    { name: "the style deepObject with explode for the style deepObject", item: "filter", expected: { style: "deepObject", explode: true } },
+  ])("writes $name in the OpenAPI document", ({ item, expected }) => {
+    expect(parameter(item)).toMatchObject(expected);
+  });
+
+  it.each([
+    { name: "no style for an item without a style", item: "sort", key: "style" },
+    { name: "the schema beside the style of an array item", item: "ids", key: "content" },
+  ])("writes $name in the OpenAPI document", ({ item, key }) => {
+    expect(parameter(item)).not.toHaveProperty(key);
+  });
+
+  it.each([
+    { name: "the body under the form type", read: () => Object.keys(requestBody().content), expected: ["application/x-www-form-urlencoded"] },
+    {
+      name: "the fields of a form body that hold an object or an array with the style deepObject",
+      read: () => requestBody().content["application/x-www-form-urlencoded"].encoding,
+      expected: { metadata: { style: "deepObject", explode: true }, labels: { style: "deepObject", explode: true }, items: { style: "deepObject", explode: true }, lines: { style: "deepObject", explode: true } },
+    },
+  ])("writes $name in the OpenAPI document", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+
+  it.each([
+    { name: "a document with query styles that passes the OpenAPI 3.1 schema", given: "query.styles" },
+    { name: "a document with a form body that passes the OpenAPI 3.1 schema", given: "form.body" },
+  ])("returns $name", async ({ given }) => {
+    const result = await new Validator().validate(parse(docs.openapiDocument(endpointsOf(given))));
+
+    expect(result.valid).toBe(true);
+  });
+
+  it.each([
+    { name: "the style of an item among its values", given: "query.styles", expected: "| `tags` | query | optional | array | at most 2 items, style `csv` |" },
+    { name: "the type of a form body under the method and the path", given: "form.body", expected: "`POST /charges`\n\nRequest body: `application/x-www-form-urlencoded`\n" },
+  ])("returns $name in the Markdown document", ({ given, expected }) => {
+    expect(docs.markdownDocument(endpointsOf(given))).toContain(expected);
+  });
+});

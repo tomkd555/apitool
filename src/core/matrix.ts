@@ -1,7 +1,7 @@
 import { edgeChoices } from "./edges.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, ruleHolds, ruleSatisfied, type State, stateToInput } from "./judge.js";
-import { type Item, type Json, responsesOf, type Rule, type Schema, type Spec } from "./schema.js";
+import { type Item, type Json, propertySuffix, responsesOf, type Rule, type Schema, type Spec } from "./schema.js";
 import { baseValue, choices, hasValidBase, validValues, withHead } from "./values.js";
 
 export interface Row {
@@ -19,7 +19,7 @@ type PathSegment = { property: string } | { element: true };
 
 /** An item, a property of an object item or the element of an array item. */
 export interface ItemNode {
-  /** Such as `address.city` or `tags[]`. */
+  /** Such as `address.city`, `value["a.b"]` or `tags[]`. */
   name: string;
   schema: Schema;
   /** `null` for an array element, which is neither required nor optional. */
@@ -33,7 +33,7 @@ function childNodes(schema: Schema, name: string, path: PathSegment[]): ItemNode
   if (schema.type === "object") {
     return schema.properties.map((property) => {
       const childPath = [...path, { property: property.name }];
-      const childName = `${name}.${property.name}`;
+      const childName = `${name}${propertySuffix(property.name)}`;
       return {
         name: childName,
         schema: property.schema,

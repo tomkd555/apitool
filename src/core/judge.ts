@@ -1,8 +1,8 @@
 import { decIsMultiple, decOf, MAX_SAFE } from "./decimal.js";
 import { compilePattern } from "./regex.js";
-import type { Json, Rule, Schema, Spec } from "./schema.js";
+import { type Json, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
 
-/** A violated constraint. `at` is the suffix after the item name: ``, `.city` or `[]`. */
+/** A violated constraint. `at` is the suffix after the item name: ``, `.city`, `["a.b"]` or `[]`. */
 export interface Violation {
   keyword: string;
   at: string;
@@ -111,11 +111,11 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
       if (!isPlainObject(value)) return here("type");
       for (const { name, schema: property } of schema.properties) {
         if (!Object.hasOwn(value, name)) {
-          if (schema.required.includes(name)) return { keyword: "required", at: `.${name}` };
+          if (schema.required.includes(name)) return { keyword: "required", at: propertySuffix(name) };
           continue;
         }
         const inner = findViolation(property, value[name] as Json);
-        if (inner) return { keyword: inner.keyword, at: `.${name}${inner.at}` };
+        if (inner) return { keyword: inner.keyword, at: `${propertySuffix(name)}${inner.at}` };
       }
       if (schema.additionalProperties !== undefined) {
         for (const key of Object.keys(value)) {
@@ -124,7 +124,7 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
           // Zod leaves the key `__proto__` out of the properties it judges by a schema, so every validator does.
           if (key === "__proto__") continue;
           const inner = findViolation(schema.additionalProperties, value[key] as Json);
-          if (inner) return { keyword: inner.keyword, at: `.${key}${inner.at}` };
+          if (inner) return { keyword: inner.keyword, at: `${propertySuffix(key)}${inner.at}` };
         }
       }
       return null;

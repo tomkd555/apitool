@@ -1,6 +1,6 @@
 import { decOf, decQuotient, MAX_SAFE, nextDouble } from "./decimal.js";
 import { type ItemNode, itemNode } from "./matrix.js";
-import type { Item, Json, NumericSchema, Rule, Schema, Spec } from "./schema.js";
+import { type Item, type Json, type NumericSchema, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
 import { ANY_VALUES, baseValue, duplicated, nonMember, undeclaredName } from "./values.js";
 
 /**
@@ -260,7 +260,7 @@ function ownViolations(schema: Schema): Array<{ keyword: string; gen: Gen; at?: 
       if (judged === false) {
         add("additionalProperties", with_({ g: "const", value: "x" }));
       } else {
-        for (const inner of ownViolations(judged)) out.push({ keyword: inner.keyword, gen: with_(inner.gen), at: `.${name}${inner.at ?? ""}` });
+        for (const inner of ownViolations(judged)) out.push({ keyword: inner.keyword, gen: with_(inner.gen), at: `${propertySuffix(name)}${inner.at ?? ""}` });
       }
       break;
     }
