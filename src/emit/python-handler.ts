@@ -132,10 +132,14 @@ function answerLines(spec: Spec): string[] {
   const rules = responseRules(spec).length > 0;
   const replies = hasReplies(spec);
   const typed = !replies && writes(spec);
-  const answer = (status: string, type: string, call: string): string => (replies ? `_send(${call})` : typed ? `_written(${status}, ${type}, ${call})` : `${status}, ${call}`);
+  const answer = (status: string, type: string, call: string): string => (replies ? `_send(${call})` : typed ? `${status}, ${type}, ${call}` : `${status}, ${call}`);
   return [
-    `def _answer(value: dict[str, Any], request: Any, context: Any, accepted: _Callback, rejected: _Callback${rules ? ", rules: dict[str, _Callback]" : ""}) -> ${writes(spec) ? "tuple[int, dict[str, str], bytes]" : "tuple[int, Any]"}:`,
-    writes(spec) ? '    """Return the status, the headers and the body that answer the validator input ``value``."""' : '    """Return the status and the body value that answer the validator input ``value``."""',
+    `def _answer(value: dict[str, Any], request: Any, context: Any, accepted: _Callback, rejected: _Callback${rules ? ", rules: dict[str, _Callback]" : ""}) -> ${replies ? "tuple[int, dict[str, str], bytes]" : typed ? "tuple[int, str, Any]" : "tuple[int, Any]"}:`,
+    replies
+      ? '    """Return the status, the headers and the body that answer the validator input ``value``."""'
+      : typed
+        ? '    """Return the status, the content type and the body value that answer the validator input ``value``."""'
+        : '    """Return the status and the body value that answer the validator input ``value``."""',
     "    try:",
     "        model = Input.model_validate(value)",
     "    except ValidationError as error:",
@@ -208,15 +212,8 @@ function replyLines(spec: Spec): string[] {
   return join([...replies.map(reply), plans]);
 }
 
-/** The functions that write a response: `_send` for a reply, `_written` for a callback that returns a body under a content type of its own. */
+/** The function that writes the response of a reply. */
 function sendLines(spec: Spec): string[] {
-  if (!hasReplies(spec)) {
-    return [
-      "def _written(status: int, content_type: str, value: Any) -> tuple[int, dict[str, str], bytes]:",
-      '    """Return the status, the headers and the body that write ``value`` as ``content_type``."""',
-      '    return status, {"content-type": content_type}, to_json(value, exclude_none=True)',
-    ];
-  }
   const features = featuresOf(spec);
   const text = features.nonText ? "value if isinstance(value, str) else json.dumps(value)" : "str(value)";
   return [
@@ -321,7 +318,7 @@ function lambdaModule(spec: Spec): string[] {
   }
   input.push("    return value");
   blocks.push(input);
-  if (writes(spec)) blocks.push(sendLines(spec));
+  if (hasReplies(spec)) blocks.push(sendLines(spec));
   if (responseRules(spec).length > 0) blocks.push(BROKEN_RULE);
   blocks.push(answerLines(spec));
   blocks.push([
@@ -329,19 +326,28 @@ function lambdaModule(spec: Spec): string[] {
     `    """Return the Lambda handler that answers with the ${hasReplies(spec) ? "reply" : "return value"} of one callback."""`,
     "",
     "    def handle(event: dict[str, Any], context: Any) -> dict[str, Any]:",
-    ...(writes(spec)
+    ...(hasReplies(spec)
       ? [
           `        status, headers, body = _answer(_input(event), event, context, ${callbackArguments(spec)})`,
           '        return {"statusCode": status, "headers": headers, "body": body.decode()}',
         ]
-      : [
+      : writes(spec)
+        ? [
+            `        status, content_type, value = _answer(_input(event), event, context, ${callbackArguments(spec)})`,
+            "        return {",
+            '            "statusCode": status,',
+            '            "headers": {"content-type": content_type},',
+            '            "body": to_json(value, exclude_none=True).decode(),',
+            "        }",
+          ]
+        : [
           `        status, value = _answer(_input(event), event, context, ${callbackArguments(spec)})`,
           "        return {",
           '            "statusCode": status,',
           '            "headers": {"content-type": "application/json"},',
-          '            "body": to_json(value, exclude_none=True).decode(),',
-          "        }",
-        ]),
+            '            "body": to_json(value, exclude_none=True).decode(),',
+            "        }",
+          ]),
     "",
     "    return handle",
   ]);
@@ -402,23 +408,28 @@ function azureModule(spec: Spec): string[] {
   }
   input.push("    return value");
   blocks.push(input);
-  if (writes(spec)) blocks.push(sendLines(spec));
+  if (hasReplies(spec)) blocks.push(sendLines(spec));
   if (responseRules(spec).length > 0) blocks.push(BROKEN_RULE);
   blocks.push(answerLines(spec));
   blocks.push([
     `def handle(req: func.HttpRequest, context: Any, *, ${callbackParameters(spec)}) -> func.HttpResponse:`,
     `    """Answer \`\`req\`\` with the ${hasReplies(spec) ? "reply" : "return value"} of one callback."""`,
-    ...(writes(spec)
+    ...(hasReplies(spec)
       ? [`    status, headers, body = _answer(_input(req), req, context, ${callbackArguments(spec)})`, "    return func.HttpResponse(body, status_code=status, headers=headers)"]
-      : [
+      : writes(spec)
+        ? [
+            `    status, content_type, value = _answer(_input(req), req, context, ${callbackArguments(spec)})`,
+            '    return func.HttpResponse(to_json(value, exclude_none=True), status_code=status, headers={"content-type": content_type})',
+          ]
+        : [
           `    status, value = _answer(_input(req), req, context, ${callbackArguments(spec)})`,
           "    return func.HttpResponse(",
           "        to_json(value, exclude_none=True),",
           "        status_code=status,",
           '        mimetype="application/json",',
-          '        headers={"content-type": "application/json"},',
-          "    )",
-        ]),
+            '        headers={"content-type": "application/json"},',
+            "    )",
+          ]),
   ]);
   blocks.push([
     `def blueprint(*, ${callbackParameters(spec)}) -> func.Blueprint:`,
@@ -678,7 +689,11 @@ function handBuiltTests(spec: Spec, flavor: Flavor): string[] {
 
 /** The test that a model property holding None is left out of the response body. */
 function noneTest(spec: Spec, flavor: Flavor): string[] {
-  if (!spec.output.accepted.schema) return [];
+  const replies = hasReplies(spec);
+  // Where the callbacks return a reply, `accepted` answers with the first response of a fixed status that has a body.
+  const choices = [{ name: "accepted", def: spec.output.accepted as ResponseDef, status: 0 as number | "default" }, { name: "rejected", def: spec.output.rejected, status: 0 }, ...spec.output.others.map((other) => ({ name: other.name, def: other as ResponseDef, status: other.status }))];
+  const target = choices.slice(0, replies ? choices.length : 1).find(({ def, status }) => def.schema !== undefined && status !== "default");
+  if (!target) return [];
   return [
     "",
     "",
@@ -692,7 +707,7 @@ function noneTest(spec: Spec, flavor: Flavor): string[] {
     ACCEPTED_PARAMETER,
     "def test_handler_model_with_none_property_omits_property(case):",
     `    request = ${flavor.build}`,
-    `    callbacks = {**_callbacks([], False), "accepted": lambda value, request, context: ${hasReplies(spec) ? 'replace(_reply("accepted"), body=_Sample(kept=1))' : "_Sample(kept=1)"}}`,
+    `    callbacks = {**_callbacks([], False), "accepted": lambda value, request, context: ${replies ? `replace(_reply(${quote(target.name)}), body=_Sample(kept=1))` : "_Sample(kept=1)"}}`,
     `    response = ${flavor.sendWith("callbacks")}`,
     `    assert json.loads(${flavor.body}) == {"kept": 1}`,
   ];
