@@ -178,7 +178,7 @@ export interface RuleDraft {
 }
 
 export const STYLES = ['json', 'form', 'csv', 'deepObject'] as const
-export const REQUEST_TYPES = ['application/json', 'application/x-www-form-urlencoded'] as const
+export const REQUEST_TYPES = ['application/json', 'application/x-www-form-urlencoded', 'multipart/form-data', 'application/octet-stream'] as const
 export const SCHEME_TYPES = ['apiKey', 'http', 'oauth2', 'openIdConnect'] as const
 export const API_KEY_PLACES = ['header', 'query', 'cookie'] as const
 export const HTTP_SCHEMES = ['basic', 'bearer'] as const

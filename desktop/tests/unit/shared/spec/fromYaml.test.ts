@@ -925,6 +925,6 @@ describe('fromYaml of the style of an item and of the form of the request body',
   })
 
   it('returns a problem for a type of the request body outside the list', () => {
-    expect(fromYaml(doc('requestContentType: multipart/form-data'))).toEqual({ ok: false, problems: [{ location: 'requestContentType', line: 4, message: BAD }] })
+    expect(fromYaml(doc('requestContentType: text/xml'))).toEqual({ ok: false, problems: [{ location: 'requestContentType', line: 4, message: BAD }] })
   })
 })
