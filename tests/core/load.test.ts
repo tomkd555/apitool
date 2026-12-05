@@ -948,3 +948,97 @@ describe("parseSpec requestContentType", () => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
 });
+
+describe("parseSpec definitions and $ref", () => {
+  const CARD = "  Card:\n    type: object\n    required: [number]\n    properties:\n      number: { type: string, minLength: 12 }\n";
+  const FOLDER = "  Folder:\n    type: object\n    required: [name]\n    properties:\n      name: { type: string }\n      children:\n        type: array\n        items: { $ref: \"#/definitions/Folder\" }\n";
+  /** A spec with `definitions`, the body items `a` and `b` and the body of the accepted response. */
+  const using = (definitions: string, a: string, b = "{ type: boolean }", accepted = "{ type: object }"): string =>
+    `endpoint: sample.check\nmethod: POST\npath: /sample\ndefinitions:\n${definitions}input:\n  body:\n    a:\n      required: false\n      schema: ${a}\n    b:\n      required: false\n      schema: ${b}\n` +
+    `output:\n  accepted: { status: 200, schema: ${accepted} }\n  rejected: { status: 422, schema: { type: object } }\n`;
+  const REF = '{ $ref: "#/definitions/Card" }';
+  const schemaOfItem = (text: string, index = 0) => load.parseSpec(text).items[index]?.schema;
+
+  it("returns the schema of the definition with its name", () => {
+    expect(schemaOfItem(using(CARD, REF))).toEqual({
+      type: "object",
+      definition: "Card",
+      required: ["number"],
+      properties: [{ name: "number", schema: { type: "string", minLength: 12 } }],
+    });
+  });
+
+  it("returns one schema object for two references on one side", () => {
+    const { items } = load.parseSpec(using(CARD, REF, REF));
+
+    expect(items[1]?.schema).toBe(items[0]?.schema);
+  });
+
+  it("returns the schema of a definition as the target of its reference to itself", () => {
+    const folder = schemaOfItem(using(FOLDER, '{ $ref: "#/definitions/Folder" }')) as ObjectSchema;
+
+    expect((folder.properties[1]?.schema as ArraySchema).items).toBe(folder);
+  });
+
+  it.each([
+    { name: "nullable", beside: "nullable: true", expected: { nullable: true } },
+    { name: "description", beside: "description: aaa", expected: { description: "aaa" } },
+    { name: "a default that the definition accepts", beside: 'default: { number: "123456789012" }', expected: { default: { number: "123456789012" } } },
+  ])("returns a copy of the definition with $name beside the reference", ({ beside, expected }) => {
+    const text = using(CARD, `{ $ref: "#/definitions/Card", ${beside} }`, REF);
+
+    expect(schemaOfItem(text, 0)).toEqual({ ...schemaOfItem(text, 1), ...expected });
+  });
+
+  it("returns a nullable element of a definition that refers to itself", () => {
+    const nullable = FOLDER.replace('{ $ref: "#/definitions/Folder" }', '{ $ref: "#/definitions/Folder", nullable: true }');
+    const folder = schemaOfItem(using(nullable, '{ $ref: "#/definitions/Folder" }')) as ObjectSchema;
+
+    expect((folder.properties[1]?.schema as ArraySchema).items).toEqual({ ...folder, nullable: true });
+  });
+
+  it.each([
+    { name: "the input side for a reference under input", text: using(CARD, REF), expected: ["input"] },
+    { name: "the output side for a reference under output", text: using(CARD, "{ type: boolean }", "{ type: boolean }", REF), expected: ["output"] },
+    { name: "both sides for a reference under each", text: using(CARD, REF, "{ type: boolean }", REF), expected: ["input", "output"] },
+    { name: "the output side for a definition without a reference", text: using(CARD, "{ type: boolean }"), expected: ["output"] },
+  ])("returns the definition with $name", ({ text, expected }) => {
+    const [definition] = load.parseSpec(text).definitions ?? [];
+
+    expect([definition?.name, Object.keys(definition ?? {}).filter((key) => key !== "name")]).toEqual(["Card", expected]);
+  });
+
+  it("returns no definitions for a spec without the key", () => {
+    expect(load.parseSpec(BASIC).definitions).toBeUndefined();
+  });
+
+  it("returns a pattern without examples in a definition that output alone refers to", () => {
+    const code = "  Code:\n    type: string\n    pattern: ^a+$\n";
+
+    expect(load.parseSpec(using(code, "{ type: boolean }", "{ type: boolean }", '{ $ref: "#/definitions/Code" }')).output.accepted.schema).toEqual({ type: "string", pattern: "^a+$", definition: "Code" });
+  });
+
+  it.each([
+    { name: "a reference to a name that definitions lacks", text: using(CARD, '{ $ref: "#/definitions/Bank" }'), error: formatError("input.body.a.schema.$ref") },
+    { name: "a reference in another form", text: using(CARD, '{ $ref: "#/components/schemas/Card" }'), error: formatError("input.body.a.schema.$ref") },
+    { name: "a reference that is no string", text: using(CARD, "{ $ref: 1 }"), error: formatError("input.body.a.schema.$ref") },
+    { name: "a schema keyword beside a reference", text: using(CARD, '{ $ref: "#/definitions/Card", type: object }'), error: formatError("input.body.a.schema.type") },
+    { name: "a default beside a reference that the definition rejects", text: using(CARD, '{ $ref: "#/definitions/Card", default: { number: "1" } }'), error: formatError("input.body.a.schema.default") },
+    { name: "a definition name that starts with a lower-case letter", text: using(CARD.replace("Card", "card"), "{ type: boolean }"), error: formatError("definitions.card") },
+    { name: "a definition name with a separator", text: using(CARD.replace("Card", "Card_a"), "{ type: boolean }"), error: formatError("definitions.Card_a") },
+    { name: "definitions that are no mapping", text: using("  - a\n", "{ type: boolean }"), error: formatError("definitions") },
+    { name: "an error in a definition without a reference", text: using("  Card:\n    type: text\n", "{ type: boolean }"), error: formatError("definitions.Card.type") },
+    {
+      name: "an error in a definition once for references on both sides",
+      text: using("  Card:\n    type: text\n", REF, "{ type: boolean }", REF),
+      error: formatError("definitions.Card.type"),
+    },
+    {
+      name: "a pattern without examples in a definition that input refers to",
+      text: using("  Code:\n    type: string\n    pattern: ^a+$\n", '{ $ref: "#/definitions/Code" }'),
+      error: formatError("definitions.Code.examples"),
+    },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});

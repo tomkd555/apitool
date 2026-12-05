@@ -33,6 +33,11 @@ export interface Common extends Annotations {
   nullable?: true;
   /** A `format` that no validator reads, such as `email` or `int64`. A string or a numeric schema takes one. */
   formatHint?: string;
+  /**
+   * The name of the definition that a `$ref` took the schema from. The uses of one definition on one side share
+   * the schema object, so the schemas of a definition that refers to itself form a cycle.
+   */
+  definition?: string;
 }
 
 export interface StringSchema extends Common {
@@ -173,6 +178,15 @@ export interface Spec {
   security?: SecurityScheme[];
   /** Present for a spec whose body is form text in place of JSON. */
   requestContentType?: typeof FORM_TYPE;
+  /** The definitions of the spec file, in file order, each with its schema on the sides that refer to it. */
+  definitions?: Definition[];
+}
+
+/** A definition has one schema for the items of `input` and one for the bodies of `output`: `examples` differ between them. */
+export interface Definition {
+  name: string;
+  input?: Schema;
+  output?: Schema;
 }
 
 /** Whether the handlers of the spec read a query item by a style. */

@@ -8,6 +8,8 @@ import {
   ANNOTATION_KEYS,
   API_KEY_PLACES,
   type ArraySchema,
+  type Common,
+  type Definition,
   ENDPOINT_ID,
   FORM_TYPE,
   FORMATS,
@@ -69,6 +71,8 @@ const FLOW_URLS = {
 } as const;
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const JSON_SUFFIX_TYPE = /^[a-z0-9][a-z0-9!#$&^_.-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*\+json$/;
+const REFERENCE = /^#\/definitions\/([A-Z][A-Za-z0-9]*)$/;
+const DEFINITION_NAME = /^[A-Z][A-Za-z0-9]*$/;
 const DECIMAL = /^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
 
 const SCHEMA_KEYS: Record<(typeof TYPES)[number], string[]> = {
@@ -119,12 +123,21 @@ function plain(value: unknown): Json {
 interface SchemaContext {
   /** Whether the schema describes an input item, which needs a base value, and `examples` when it has `pattern`. */
   input: boolean;
+  /** Present inside a definition, where a string schema takes `examples` on the output side too. */
+  inDefinition?: true;
   /** For an item directly under a location: the `examples` beside its `schema`, and their path. */
   itemExamples?: { value: unknown; path: Path };
 }
 
 class Loader {
   readonly errors: ErrorItem[] = [];
+  /** The definitions of the file by name, as written. */
+  private readonly sources = new Map<string, unknown>();
+  /** The schema of each definition read so far, by side; `null` for a definition with an error. */
+  private readonly resolved = { input: new Map<string, Schema | null>(), output: new Map<string, Schema | null>() };
+  /** The definitions whose schema is under way: a reference to one of them gets an object without keys so far. */
+  private readonly underWay = new Set<string>();
+  private readonly pending: Array<() => void> = [];
 
   constructor(
     private readonly doc: Document.Parsed,
@@ -133,6 +146,8 @@ class Loader {
 
   error(path: Path, message: string): void {
     const item: ErrorItem = { code: "spec_format", message, location: formatLocation(path) };
+    // A definition is read once for each side, and both readings report an error of its own keys.
+    if (this.errors.some((known) => known.location === item.location && known.message === message)) return;
     const line = this.lineOf(path);
     if (line !== undefined) item.line = line;
     this.errors.push(item);
@@ -420,6 +435,11 @@ class Loader {
     return schema;
   }
 
+  /** The context of a schema inside the schema of `ctx`. */
+  private inner(ctx: SchemaContext): SchemaContext {
+    return ctx.inDefinition ? { input: ctx.input, inDefinition: true } : { input: ctx.input };
+  }
+
   private arraySchema(map: YamlMap, path: Path, ctx: SchemaContext): ArraySchema | undefined {
     const minItems = this.integer(map, "minItems", path, 0, MAX_SAFE);
     const maxItems = this.integer(map, "maxItems", path, 0, MAX_SAFE);
@@ -434,7 +454,7 @@ class Loader {
       this.error(path, 'Write "items" for an array.');
       return undefined;
     }
-    const items = this.schema(rawItems, [...path, "items"], { input: ctx.input });
+    const items = this.schema(rawItems, [...path, "items"], this.inner(ctx));
     if (!items) return undefined;
     const schema: ArraySchema = { type: "array", items };
     if (minItems !== undefined) schema.minItems = minItems;
@@ -460,7 +480,7 @@ class Loader {
       for (const [name, raw] of properties ? entries(properties) : []) {
         const propertyPath = [...path, "properties", name];
         this.name(name, propertyPath, ctx.input ? "property" : "output");
-        const property = this.schema(raw, propertyPath, { input: ctx.input });
+        const property = this.schema(raw, propertyPath, this.inner(ctx));
         if (property) schema.properties.push({ name, schema: property });
         else complete = false;
       }
@@ -483,7 +503,7 @@ class Loader {
     }
     const additional = lookup(map, "additionalProperties");
     if (isMapValue(additional)) {
-      const judged = this.schema(additional, [...path, "additionalProperties"], { input: ctx.input });
+      const judged = this.schema(additional, [...path, "additionalProperties"], this.inner(ctx));
       if (judged) schema.additionalProperties = judged;
       else complete = false;
     } else if (additional !== undefined && typeof additional !== "boolean") {
@@ -495,12 +515,95 @@ class Loader {
   }
 
   /** Reads one schema. Returns `undefined` when the schema has an error. */
+  /** Runs `step` once no definition is under way: the schema of a reference back has its keys then. */
+  private later(step: () => void): void {
+    if (this.underWay.size === 0) step();
+    else this.pending.push(step);
+  }
+
+  /** The schema of the definition `name` on one side, or `undefined` for a definition with an error. */
+  private definition(name: string, input: boolean): Schema | undefined {
+    const side = input ? this.resolved.input : this.resolved.output;
+    const known = side.get(name);
+    if (known !== undefined) return known ?? undefined;
+    // The object stands for the definition while its schema is read, so that a reference back has a target.
+    const holder = { definition: name } as Schema;
+    side.set(name, holder);
+    this.underWay.add(`${name}:${input}`);
+    const schema = this.schema(this.sources.get(name), ["definitions", name], { input, inDefinition: true });
+    this.underWay.delete(`${name}:${input}`);
+    if (schema) Object.assign(holder, schema, { definition: name });
+    else side.set(name, null);
+    if (this.underWay.size === 0) this.pending.splice(0).forEach((step) => step());
+    return schema ? holder : undefined;
+  }
+
+  /** Reads a schema written as `$ref`, with `nullable` and the keys for the documents beside it. */
+  private reference(raw: YamlMap, path: Path, ctx: SchemaContext): Schema | undefined {
+    const before = this.errors.length;
+    this.map(raw, path, ["$ref", "nullable", ...ANNOTATION_KEYS]);
+    const text = lookup(raw, "$ref");
+    const name = typeof text === "string" ? REFERENCE.exec(text)?.[1] : undefined;
+    if (name === undefined || !this.sources.has(name)) {
+      this.error([...path, "$ref"], 'Write "$ref" as "#/definitions/<Name>" with the name of a definition of this file.');
+      return undefined;
+    }
+    const target = this.definition(name, ctx.input);
+    if (!target) return undefined;
+    const beside = entries(raw).filter(([key]) => key !== "$ref");
+    if (beside.length === 0) return this.errors.length === before ? target : undefined;
+    // A copy holds the keys beside the reference; the keys of the definition arrive once it is read.
+    const copy = {} as Schema;
+    const own = this.annotations(raw, path, copy);
+    this.later(() => {
+      Object.assign(copy, target, own, target.nullable || own.nullable ? { nullable: true } : {});
+      this.values(raw, path, copy);
+    });
+    return this.errors.length === before ? copy : undefined;
+  }
+
+  /** Reads `title`, `description`, the marks and `nullable` of `raw`, and returns the ones the file holds. */
+  private annotations(raw: YamlMap, path: Path, schema: Schema): Partial<Common> {
+    const own: Partial<Common> = {};
+    for (const key of ["title", "description"] as const) {
+      const text = lookup(raw, key);
+      if (text === undefined) continue;
+      if (typeof text !== "string" || text === "") this.error([...path, key], TEXT_MESSAGE(key));
+      else own[key] = text;
+    }
+    for (const key of ["deprecated", "readOnly", "writeOnly"] as const) {
+      const flag = lookup(raw, key);
+      if (flag === undefined) continue;
+      if (typeof flag !== "boolean") this.error([...path, key], FLAG_MESSAGE(key));
+      else own[key] = flag;
+    }
+    const nullable = lookup(raw, "nullable");
+    if (nullable !== undefined && typeof nullable !== "boolean") this.error([...path, "nullable"], FLAG_MESSAGE("nullable"));
+    else if (nullable === true) own.nullable = true;
+    if (lookup(raw, "readOnly") === true && lookup(raw, "writeOnly") === true) {
+      this.error([...path, "writeOnly"], 'Write true for one of "readOnly" and "writeOnly".');
+    }
+    Object.assign(schema, own);
+    return own;
+  }
+
+  /** Reads `default` and `example` of `raw`, each a valid value of `schema`. */
+  private values(raw: YamlMap, path: Path, schema: Schema): void {
+    for (const key of ["default", "example"] as const) {
+      const value = lookup(raw, key);
+      if (value === undefined) continue;
+      if (findViolation(schema, plain(value)) !== null) this.error([...path, key], `Write a valid value of this schema for "${key}".`);
+      else schema[key] = plain(value);
+    }
+  }
+
   schema(raw: unknown, path: Path, ctx: SchemaContext): Schema | undefined {
     const before = this.errors.length;
     if (!isMapValue(raw)) {
       this.error(path, "Write a schema as a mapping of keys and values.");
       return undefined;
     }
+    if (lookup(raw, "$ref") !== undefined) return this.reference(raw, path, ctx);
     const type = lookup(raw, "type");
     if (!TYPES.includes(type as never)) {
       this.error(
@@ -512,7 +615,7 @@ class Loader {
     const typeName = type as (typeof TYPES)[number];
     // A value of any type includes null, so the type takes no `nullable`.
     const allowed = [...SCHEMA_KEYS[typeName], ...ANNOTATION_KEYS, ...(typeName === "any" ? [] : ["nullable"])];
-    if (typeName === "string" && ctx.input && !ctx.itemExamples) allowed.push("examples");
+    if (typeName === "string" && (ctx.input || ctx.inDefinition) && !ctx.itemExamples) allowed.push("examples");
     this.map(raw, path, allowed);
 
     if (typeName !== "string" && ctx.itemExamples?.value !== undefined) {
@@ -526,31 +629,10 @@ class Loader {
     else if (typeName === "array") schema = this.arraySchema(raw, path, ctx);
     else if (typeName === "any") schema = { type: "any" };
     else schema = this.objectSchema(raw, path, ctx);
-    for (const key of ["title", "description"] as const) {
-      const text = lookup(raw, key);
-      if (text === undefined) continue;
-      if (typeof text !== "string" || text === "") this.error([...path, key], TEXT_MESSAGE(key));
-      else if (schema) schema[key] = text;
-    }
-    for (const key of ["deprecated", "readOnly", "writeOnly"] as const) {
-      const flag = lookup(raw, key);
-      if (flag === undefined) continue;
-      if (typeof flag !== "boolean") this.error([...path, key], FLAG_MESSAGE(key));
-      else if (schema) schema[key] = flag;
-    }
-    const nullable = lookup(raw, "nullable");
-    if (nullable !== undefined && typeof nullable !== "boolean") this.error([...path, "nullable"], FLAG_MESSAGE("nullable"));
-    else if (nullable === true && schema) schema.nullable = true;
-    if (lookup(raw, "readOnly") === true && lookup(raw, "writeOnly") === true) {
-      this.error([...path, "writeOnly"], 'Write true for one of "readOnly" and "writeOnly".');
-    }
+    this.annotations(raw, path, schema ?? ({} as Schema));
     if (this.errors.length > before || !schema) return undefined;
-    for (const key of ["default", "example"] as const) {
-      const value = lookup(raw, key);
-      if (value === undefined) continue;
-      if (findViolation(schema, plain(value)) !== null) this.error([...path, key], `Write a valid value of this schema for "${key}".`);
-      else schema[key] = plain(value);
-    }
+    const complete = schema;
+    this.later(() => this.values(raw, path, complete));
     return this.errors.length === before ? schema : undefined;
   }
 
@@ -928,6 +1010,7 @@ class Loader {
       "combination",
       "language",
       "platform",
+      "definitions",
       "input",
       "rules",
       "output",
@@ -971,6 +1054,13 @@ class Loader {
     if (deprecated !== undefined && typeof deprecated !== "boolean") this.error(["deprecated"], FLAG_MESSAGE("deprecated"));
     const security = this.security(root);
     const requestContentType = lookup(root, "requestContentType") === undefined ? JSON_TYPE : this.member(root, "requestContentType", [], [JSON_TYPE, FORM_TYPE]);
+
+    const rawDefinitions = lookup(root, "definitions");
+    const written = rawDefinitions === undefined ? undefined : this.map(rawDefinitions, ["definitions"]);
+    for (const [name, raw] of written ? entries(written) : []) {
+      if (DEFINITION_NAME.test(name)) this.sources.set(name, raw);
+      else this.error(["definitions", name], "Write the name of a definition with an upper-case letter first, then letters and digits.");
+    }
 
     const { locations, items } = this.items(root, typeof path === "string" ? path : undefined);
     const rules = this.errors.length === 0 ? this.rules(root, items) : [];
@@ -1023,6 +1113,19 @@ class Loader {
       }
     }
 
+    // A definition that no schema refers to is read as a schema of `output`, so that its errors are reported.
+    for (const name of this.sources.keys()) {
+      if (!this.resolved.input.has(name) && !this.resolved.output.has(name)) this.definition(name, false);
+    }
+    const definitions: Definition[] = [...this.sources.keys()].map((name) => {
+      const definition: Definition = { name };
+      const input = this.resolved.input.get(name);
+      const output = this.resolved.output.get(name);
+      if (input) definition.input = input;
+      if (output) definition.output = output;
+      return definition;
+    });
+
     if (this.errors.length > 0 || !accepted || !rejected) return undefined;
     const spec: Spec = {
       endpoint: endpoint as string,
@@ -1039,6 +1142,7 @@ class Loader {
     if (tags !== undefined) spec.tags = tags;
     if (typeof deprecated === "boolean") spec.deprecated = deprecated;
     if (security !== undefined) spec.security = security;
+    if (definitions.length > 0) spec.definitions = definitions;
     if (requestContentType === FORM_TYPE) {
       if (locations.includes("body")) spec.requestContentType = FORM_TYPE;
       else this.error(["requestContentType"], 'Write "requestContentType" for a spec with "body" under "input".');
