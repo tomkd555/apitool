@@ -1231,8 +1231,7 @@ function itemAccessors(spec: Spec): Map<string, string> {
   for (const location of spec.locations) {
     const names = new Names();
     for (const item of spec.items) {
-      if (item.location !== location) continue;
-      accessors.set(item.name, item.name === ROOT && location === "body" ? "input.body()" : `input.${location}().${names.take(lowerCamel(item.name))}()`);
+      if (item.location === location) accessors.set(item.name, `input.${location}().${names.take(lowerCamel(item.name))}()`);
     }
   }
   return accessors;
@@ -1905,7 +1904,7 @@ function testFile(spec: Spec): GeneratedFile {
   const outputParts = Array.from({ length: Math.ceil(outputs.length / CASES_PER_METHOD) }, (_, index) => `outputs${index + 1}`);
   const methodNames = new Names(["patterns", "decidesPattern", "check", "outputs", ...outputParts, "decidesOutput", "returnsTemplateUnchanged", "readsBoolean", "readsSafeIntegers", "refusesUnsafeIntegers", "refusesNonFiniteNumbers", "comparesElements"]);
   const locationOf = (name: string): string => spec.items.find((item) => item.name === name)?.location as string;
-  const node = (name: string): string => (name === ROOT ? 'input.get("body")' : `input.get(${quote(locationOf(name))}).get(${quote(name)})`);
+  const node = (name: string): string => `input.get(${quote(locationOf(name))}).get(${quote(name)})`;
   // The item `$root` is the body of the input, so it is set and removed without a name.
   let setsBody = false;
   let removesBody = false;

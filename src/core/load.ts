@@ -1232,6 +1232,8 @@ class Loader {
         const item = items.find((candidate) => candidate.name === name);
         if (!item) {
           this.error(at, `"${name}" in "when" matches no item directly under a location.`);
+        } else if (name === ROOT) {
+          this.error(at, 'Write items other than "$root" in "when".');
         } else if (isMapValue(value)) {
           this.map(value, at, ["present"]);
           const present = lookup(value, "present");

@@ -316,6 +316,7 @@ input:
 
 - `$root` is the one item under `body`, and its `required` is `true`.
 - The name `$root` is an error under another location, and so is a `$root` with the `requestContentType` of a form.
+- `$root` is an error in the `when` of a rule.
 - The validator input holds the value of the item under `body` itself, as in `{ "body": [{ "name": "a" }] }`. An input without `body` is rejected with `required:$root`.
 - `export-openapi` writes the schema of the item as the schema of the request body.
 

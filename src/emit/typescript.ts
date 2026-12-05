@@ -277,7 +277,7 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
 
 function accessor(spec: Spec, name: string): string {
   const item = spec.items.find((candidate) => candidate.name === name);
-  return rootItem(spec)?.name === name ? `input.${item?.location}` : `input.${item?.location}${member(name)}`;
+  return `input.${item?.location}${member(name)}`;
 }
 
 /** A boolean expression that is true for an input that meets `rule`. */
@@ -698,7 +698,7 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("function satisfiesRules(input: Input): boolean {");
     w.line("  return (");
     spec.rules.forEach((rule, index) => {
-      const at = (name: string): string => (name === root?.name ? `input.${locationOf(name)}` : `input.${locationOf(name)}?.[${quote(name)}]`);
+      const at = (name: string): string => `input.${locationOf(name)}?.[${quote(name)}]`;
       const when = rule.when.map(({ item, value, present }) => (present === undefined ? `${at(item)} === ${quote(value)}` : `${at(item)} ${present ? "!==" : "==="} undefined`));
       const then = [...rule.require.map((name) => `${at(name)} !== undefined`), ...rule.forbid.map((name) => `${at(name)} === undefined`)];
       w.line(`    (!(${when.join(" && ")}) || (${then.join(" && ")}))${index === spec.rules.length - 1 ? "" : " &&"}`);

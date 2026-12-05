@@ -1459,6 +1459,11 @@ describe("parseSpec of the item $root", () => {
     { name: "the item $root under query", text: bodied("  query:\n    $root: { required: true, schema: { type: string } }"), error: formatError("input.query.$root") },
     { name: "an item beside the item $root", text: bodied(`  body:\n${ROOT}\n    a: { required: false, schema: { type: string } }`), error: formatError("input.body.a") },
     { name: "the item $root in a form body", text: bodied(`  body:\n${ROOT}`, "requestContentType: application/x-www-form-urlencoded\n"), error: formatError("input.body.$root") },
+    {
+      name: "the item $root in the when of a rule",
+      text: bodied("  query:\n    q: { required: false, schema: { type: string } }\n  body:\n    $root: { required: true, schema: { type: string } }", "rules:\n  - id: r\n    when: { $root: a }\n    require: [q]\n"),
+      error: formatError("rules[0].when.$root"),
+    },
   ])("raises $name", ({ text, error }) => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
