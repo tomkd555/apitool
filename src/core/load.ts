@@ -242,9 +242,11 @@ class Loader {
     return undefined;
   }
 
-  private name(name: string, path: Path, input: boolean): void {
-    if (input && (name === "" || NAME_FORBIDDEN.test(name))) {
-      this.error(path, 'Write an item name or a property name as a string of at least one character without ".", "[", "]" and ":".');
+  private name(name: string, path: Path, kind: "item" | "property" | "output"): void {
+    if (kind === "item" && (name === "" || NAME_FORBIDDEN.test(name))) {
+      this.error(path, 'Write an item name as a string of at least one character without ".", "[", "]" and ":".');
+    } else if (kind === "property" && name === "") {
+      this.error(path, "Write a property name as a string of at least one character.");
     } else if (INHERITED_NAMES.has(name)) {
       this.error(path, `"${name}" cannot be an item name or a property name, because every JavaScript object inherits that name.`);
     }
@@ -454,7 +456,7 @@ class Loader {
       const properties = this.map(rawProperties, [...path, "properties"]);
       for (const [name, raw] of properties ? entries(properties) : []) {
         const propertyPath = [...path, "properties", name];
-        this.name(name, propertyPath, ctx.input);
+        this.name(name, propertyPath, ctx.input ? "property" : "output");
         const property = this.schema(raw, propertyPath, { input: ctx.input });
         if (property) schema.properties.push({ name, schema: property });
         else complete = false;
@@ -744,7 +746,7 @@ class Loader {
       locations.push(location as Location);
       for (const [name, rawItem] of entries(itemMap)) {
         const path: Path = ["input", location, name];
-        this.name(name, path, true);
+        this.name(name, path, "item");
         if (seen.has(name)) this.error(path, `The item name "${name}" appears more than once. Keep each item name unique in the spec file.`);
         seen.add(name);
         const itemDef = this.map(rawItem, path, ["required", "schema", "examples", "description", "deprecated"]);

@@ -156,3 +156,20 @@ describe("judgeInput with maps", () => {
     expect(judge.judgeInput(keywords, input)).toEqual(expected);
   });
 });
+
+describe("judgeInput with property names that hold separators", () => {
+  const names = fixtureSpec("property.names");
+  const value = (fields: object) => ({ body: { value: { "@odata.type": "abc", ...fields } } });
+
+  it.each([
+    { name: "no reason for a value of each property", input: value({ "a.b": 0, a_b: 0, class: "m", "x[0]": [true], "p:q": { "r.s": "2000-01-01" } }), expected: [] },
+    { name: "the name in brackets and quotes for a missing property with a dot", input: { body: { value: {} } }, expected: ['required:value["@odata.type"]'] },
+    { name: "the name in brackets and quotes for a value of a property with a dot", input: value({ "a.b": -1 }), expected: ['minimum:value["a.b"]'] },
+    { name: "the name after a dot for a property without a separator", input: value({ a_b: -1 }), expected: ["minimum:value.a_b"] },
+    { name: "the element mark after a name in brackets", input: value({ "x[0]": [1] }), expected: ['type:value["x[0]"][]'] },
+    { name: "a name in brackets inside another one", input: value({ "p:q": { "r.s": "abc" } }), expected: ['format:value["p:q"]["r.s"]'] },
+    { name: "a missing property inside a name in brackets", input: value({ "p:q": {} }), expected: ['required:value["p:q"]["r.s"]'] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(names, input)).toEqual(expected);
+  });
+});

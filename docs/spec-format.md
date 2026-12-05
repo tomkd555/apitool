@@ -248,7 +248,9 @@ An item definition has these keys:
 
 These rules apply to item names and to the property names of object schemas under `input`:
 
-- A name has at least one character and holds none of `.`, `[`, `]` and `:`. Generated reasons build on these characters, as in `minLength:tags[]` and `required:address.city`.
+- A name has at least one character.
+- An item name holds none of `.`, `[`, `]` and `:`. Generated reasons build on these characters, as in `minLength:tags[]` and `required:address.city`.
+- A property name may hold these 4 characters. A reason then writes the name in brackets and quotes, as in `required:value["@odata.type"]`.
 - An item name is unique in the whole file, across all locations. `rules` refer to an item by its name alone.
 
 A name also differs from the names every JavaScript object inherits:

@@ -1,0 +1,39 @@
+endpoint: property.names
+method: POST
+path: /entities
+input:
+  body:
+    value:
+      required: true
+      schema:
+        type: object
+        required: ["@odata.type"]
+        properties:
+          "@odata.type": { type: string, minLength: 1 }
+          a.b: { type: integer, minimum: 0 }
+          a_b: { type: integer, minimum: 0 }
+          class: { type: string, enum: [m, n] }
+          "x[0]":
+            type: array
+            maxItems: 2
+            items: { type: boolean }
+          "p:q":
+            type: object
+            required: [r.s]
+            properties:
+              r.s: { type: string, format: date }
+output:
+  accepted:
+    status: 200
+    schema:
+      type: object
+      properties:
+        "@odata.type": { type: string }
+  rejected:
+    status: 400
+    schema:
+      type: object
+      properties:
+        errors:
+          type: array
+          items: { type: string }

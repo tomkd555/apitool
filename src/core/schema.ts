@@ -165,6 +165,14 @@ export interface Spec {
   security?: SecurityScheme[];
 }
 
+/**
+ * How a property name follows the name of its holder in a node name and a reason: `.city`,
+ * or `["a.b"]` for a name that holds ".", "[", "]" or ":".
+ */
+export function propertySuffix(name: string): string {
+  return /[.[\]:]/.test(name) ? `[${JSON.stringify(name)}]` : `.${name}`;
+}
+
 export const API_KEY_PLACES = ["header", "query", "cookie"] as const;
 export const HTTP_SCHEMES = ["basic", "bearer"] as const;
 export const OAUTH_FLOWS = ["implicit", "password", "clientCredentials", "authorizationCode"] as const;

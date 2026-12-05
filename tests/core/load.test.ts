@@ -83,7 +83,6 @@ describe("parseSpec", () => {
     { name: "an array without items", text: schemaOf("{ type: array }"), error: formatError("input.body.target.schema") },
     { name: "a required name that is no property", text: schemaOf("{ type: object, properties: { a: { type: string } }, required: [b] }"), error: formatError("input.body.target.schema.required[0]") },
     { name: "an item name with a dot", text: specWith("a.b:\n  required: true\n  schema: { type: boolean }"), error: formatError("input.body.a.b") },
-    { name: "a property name with a colon", text: schemaOf('{ type: object, properties: { "a:b": { type: string } } }'), error: formatError("input.body.target.schema.properties.a:b") },
     { name: "combination 4", text: `${specWith("a:\n  required: true\n  schema: { type: boolean }")}combination: 4\n`, error: formatError("combination") },
     { name: "a when item that the input lacks", text: ruleWith("id: r\nwhen: { missing: free }\nforbid: [coupon]"), error: formatError("rules[0].when.missing") },
     { name: "a when item of type array", text: ruleWith("id: r\nwhen: { tags: a }\nforbid: [coupon]"), error: formatError("rules[0].when.tags") },
@@ -862,6 +861,33 @@ describe("parseSpec security", () => {
     { name: "two equal scopes of the endpoint", text: flowsOf(`password: { tokenUrl: "https://a.example/t", ${scopes} }`, ", scopes: [read, read]"), error: formatError("security[0].scopes") },
     { name: "an OpenID Connect scheme without a URL", text: secured("{ id: c, type: openIdConnect }"), error: formatError("security[0]") },
     { name: "a string as the scopes of an OpenID Connect scheme", text: secured('{ id: c, type: openIdConnect, openIdConnectUrl: "https://a.example/c", scopes: read }'), error: formatError("security[0].scopes") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec with names that hold separators", () => {
+  const named = (name: string): string => schemaOf(`{ type: object, properties: { ${JSON.stringify(name)}: { type: string } } }`);
+  const item = (name: string): string => specWith(`${JSON.stringify(name)}:\n  required: true\n  schema: { type: boolean }`);
+
+  it.each([
+    { name: "a property name with a dot", property: "a.b" },
+    { name: "a property name with a colon", property: "a:b" },
+    { name: "a property name with an opening bracket", property: "a[" },
+    { name: "a property name with a closing bracket", property: "a]" },
+    { name: "a property name of one separator", property: "." },
+  ])("returns $name under input", ({ property }) => {
+    const schema = load.parseSpec(named(property)).items[0]?.schema as ObjectSchema;
+
+    expect(schema.properties.map((entry) => entry.name)).toEqual([property]);
+  });
+
+  it.each([
+    { name: "an empty property name under input", text: named(""), error: formatError("input.body.target.schema.properties.") },
+    { name: "an item name with a colon", text: item("a:b"), error: formatError("input.body.a:b") },
+    { name: "an item name with an opening bracket", text: item("a["), error: formatError("input.body.a[") },
+    { name: "an item name with a closing bracket", text: item("a]"), error: formatError("input.body.a]") },
+    { name: "an empty item name", text: item(""), error: formatError("input.body.") },
   ])("raises $name", ({ text, error }) => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
