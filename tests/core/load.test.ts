@@ -706,3 +706,163 @@ describe("hasReplies", () => {
     expect(hasReplies(load.parseSpec(text))).toBe(expected);
   });
 });
+
+describe("parseSpec with the words of the documents", () => {
+  const top = (lines: string): string => `${BASIC}${lines}\n`;
+
+  it.each([
+    { name: "a summary", lines: "summary: aaa", read: (spec: Spec) => spec.summary, expected: "aaa" },
+    { name: "a summary of one character", lines: "summary: a", read: (spec: Spec) => spec.summary, expected: "a" },
+    { name: "a description", lines: "description: bbb", read: (spec: Spec) => spec.description, expected: "bbb" },
+    { name: "the tags in file order", lines: "tags: [ccc, aaa]", read: (spec: Spec) => spec.tags, expected: ["ccc", "aaa"] },
+    { name: "one tag", lines: "tags: [ccc]", read: (spec: Spec) => spec.tags, expected: ["ccc"] },
+    { name: "deprecated true", lines: "deprecated: true", read: (spec: Spec) => spec.deprecated, expected: true },
+    { name: "deprecated false", lines: "deprecated: false", read: (spec: Spec) => spec.deprecated, expected: false },
+    { name: "no summary for a spec without the key", lines: "deprecated: true", read: (spec: Spec) => spec.summary, expected: undefined },
+    { name: "the description of another response", lines: "  gone: { status: 410, description: ddd }", read: (spec: Spec) => spec.output.others, expected: [{ name: "gone", status: 410, description: "ddd" }] },
+  ])("returns $name", ({ lines, read, expected }) => {
+    expect(read(load.parseSpec(top(lines)))).toStrictEqual(expected);
+  });
+
+  it.each([
+    {
+      name: "the description of accepted",
+      text: BASIC.replace("accepted: { status: 200,", "accepted: { status: 200, description: eee,"),
+      read: (spec: Spec) => spec.output.accepted.description,
+      expected: "eee",
+    },
+    {
+      name: "the description of the response of a rule",
+      text: ruleWith("id: r\nwhen: { plan: free }\nforbid: [coupon]\nresponse: { status: 409, description: fff, schema: { type: object } }"),
+      read: (spec: Spec) => spec.rules[0]?.response?.description,
+      expected: "fff",
+    },
+  ])("returns $name", ({ text, read, expected }) => {
+    expect(read(load.parseSpec(text))).toBe(expected);
+  });
+
+  it.each([
+    { name: "an empty summary", lines: 'summary: ""', error: formatError("summary") },
+    { name: "a number as the summary", lines: "summary: 5", error: formatError("summary") },
+    { name: "an empty description", lines: 'description: ""', error: formatError("description") },
+    { name: "a list as the description", lines: "description: [aaa]", error: formatError("description") },
+    { name: "a string as the tags", lines: "tags: aaa", error: formatError("tags") },
+    { name: "an empty list of tags", lines: "tags: []", error: formatError("tags") },
+    { name: "two equal tags", lines: "tags: [aaa, aaa]", error: formatError("tags") },
+    { name: "an empty tag", lines: 'tags: [aaa, ""]', error: formatError("tags") },
+    { name: "a number as a tag", lines: "tags: [aaa, 5]", error: formatError("tags") },
+    { name: "a string as deprecated", lines: "deprecated: aaa", error: formatError("deprecated") },
+    { name: "an empty description of a response", lines: '  gone: { status: 410, description: "" }', error: formatError("output.gone.description") },
+    { name: "a number as the description of a response", lines: "  gone: { status: 410, description: 5 }", error: formatError("output.gone.description") },
+  ])("raises $name", ({ lines, error }) => {
+    expect(() => load.parseSpec(top(lines))).toThrow(error);
+  });
+});
+
+describe("parseSpec security", () => {
+  const secured = (schemes: string): string => `${BASIC}security: [${schemes}]\n`;
+  const flowsOf = (flows: string, more = ""): string => secured(`{ id: o, type: oauth2, flows: { ${flows} }${more} }`);
+  const scopes = "scopes: { read: aaa, write: bbb }";
+  const offered = { read: "aaa", write: "bbb" };
+
+  it.each([
+    { name: "an API key in a header", schemes: "{ id: k, type: apiKey, in: header, name: X-Key }", expected: [{ id: "k", type: "apiKey", in: "header", name: "X-Key" }] },
+    { name: "an API key in the query", schemes: "{ id: k, type: apiKey, in: query, name: key }", expected: [{ id: "k", type: "apiKey", in: "query", name: "key" }] },
+    { name: "an API key in a cookie", schemes: "{ id: k, type: apiKey, in: cookie, name: key }", expected: [{ id: "k", type: "apiKey", in: "cookie", name: "key" }] },
+    { name: "the HTTP scheme basic", schemes: "{ id: h, type: http, scheme: basic }", expected: [{ id: "h", type: "http", scheme: "basic" }] },
+    { name: "the HTTP scheme bearer", schemes: "{ id: h, type: http, scheme: bearer }", expected: [{ id: "h", type: "http", scheme: "bearer" }] },
+    { name: "a bearer format", schemes: "{ id: h, type: http, scheme: bearer, bearerFormat: JWT }", expected: [{ id: "h", type: "http", scheme: "bearer", bearerFormat: "JWT" }] },
+    {
+      name: "an OpenID Connect scheme with the scopes of the endpoint",
+      schemes: '{ id: c, type: openIdConnect, openIdConnectUrl: "https://a.example/c", scopes: [read] }',
+      expected: [{ id: "c", type: "openIdConnect", openIdConnectUrl: "https://a.example/c", scopes: ["read"] }],
+    },
+    {
+      name: "no scopes for an OpenID Connect scheme without the key",
+      schemes: '{ id: c, type: openIdConnect, openIdConnectUrl: "https://a.example/c" }',
+      expected: [{ id: "c", type: "openIdConnect", openIdConnectUrl: "https://a.example/c", scopes: [] }],
+    },
+    {
+      name: "two schemes in file order",
+      schemes: "{ id: h.b-1_x, type: http, scheme: basic }, { id: k, type: apiKey, in: header, name: X-Key }",
+      expected: [
+        { id: "h.b-1_x", type: "http", scheme: "basic" },
+        { id: "k", type: "apiKey", in: "header", name: "X-Key" },
+      ],
+    },
+  ])("returns $name", ({ schemes, expected }) => {
+    expect(load.parseSpec(secured(schemes)).security).toStrictEqual(expected);
+  });
+
+  it.each([
+    { name: "the flow implicit", flows: `implicit: { authorizationUrl: "https://a.example/a", ${scopes} }`, expected: { implicit: { authorizationUrl: "https://a.example/a", scopes: offered } } },
+    { name: "the flow password", flows: `password: { tokenUrl: "https://a.example/t", ${scopes} }`, expected: { password: { tokenUrl: "https://a.example/t", scopes: offered } } },
+    { name: "the flow clientCredentials", flows: `clientCredentials: { tokenUrl: "https://a.example/t", ${scopes} }`, expected: { clientCredentials: { tokenUrl: "https://a.example/t", scopes: offered } } },
+    {
+      name: "the flow authorizationCode with a refresh URL",
+      flows: `authorizationCode: { authorizationUrl: "https://a.example/a", tokenUrl: "https://a.example/t", refreshUrl: "https://a.example/r", ${scopes} }`,
+      expected: { authorizationCode: { authorizationUrl: "https://a.example/a", tokenUrl: "https://a.example/t", refreshUrl: "https://a.example/r", scopes: offered } },
+    },
+    { name: "a flow that offers no scope", flows: 'password: { tokenUrl: "https://a.example/t", scopes: {} }', expected: { password: { tokenUrl: "https://a.example/t", scopes: {} } } },
+  ])("returns $name of an OAuth 2.0 scheme", ({ flows, expected }) => {
+    expect(load.parseSpec(flowsOf(flows)).security).toStrictEqual([{ id: "o", type: "oauth2", flows: expected, scopes: [] }]);
+  });
+
+  it.each([
+    { name: "a scope that one flow offers", more: ", scopes: [write]", expected: ["write"] },
+    { name: "two scopes in file order", more: ", scopes: [write, read]", expected: ["write", "read"] },
+  ])("returns $name as the scopes of the endpoint", ({ more, expected }) => {
+    const [scheme] = load.parseSpec(flowsOf(`password: { tokenUrl: "https://a.example/t", ${scopes} }`, more)).security ?? [];
+
+    expect(scheme).toMatchObject({ scopes: expected });
+  });
+
+  it("returns no security for a spec without the key", () => {
+    expect(load.parseSpec(BASIC).security).toBeUndefined();
+  });
+
+  it.each([
+    { name: "a string as security", text: `${BASIC}security: aaa\n`, error: formatError("security") },
+    { name: "an empty list of schemes", text: secured(""), error: formatError("security") },
+    { name: "a string as a scheme", text: secured("aaa"), error: formatError("security[0]") },
+    { name: "a scheme without an id", text: secured("{ type: http, scheme: basic }"), error: formatError("security[0].id") },
+    { name: "an id with a space", text: secured('{ id: "a b", type: http, scheme: basic }'), error: formatError("security[0].id") },
+    { name: "an empty id", text: secured('{ id: "", type: http, scheme: basic }'), error: formatError("security[0].id") },
+    { name: "an id on two schemes", text: secured("{ id: h, type: http, scheme: basic }, { id: h, type: http, scheme: bearer }"), error: formatError("security[1].id") },
+    { name: "a scheme without a type", text: secured("{ id: h, scheme: basic }"), error: formatError("security[0].type") },
+    { name: "a type outside the list", text: secured("{ id: h, type: mutualTLS }"), error: formatError("security[0].type") },
+    { name: "an API key in the body", text: secured("{ id: k, type: apiKey, in: body, name: key }"), error: formatError("security[0].in") },
+    { name: "an API key without a place", text: secured("{ id: k, type: apiKey, name: key }"), error: formatError("security[0].in") },
+    { name: "an API key without a name", text: secured("{ id: k, type: apiKey, in: header }"), error: formatError("security[0]") },
+    { name: "an API key with an empty name", text: secured('{ id: k, type: apiKey, in: header, name: "" }'), error: formatError("security[0].name") },
+    { name: "a key of another type on an API key", text: secured("{ id: k, type: apiKey, in: header, name: key, scheme: basic }"), error: formatError("security[0].scheme") },
+    { name: "the HTTP scheme digest", text: secured("{ id: h, type: http, scheme: digest }"), error: formatError("security[0].scheme") },
+    { name: "a bearer format with the scheme basic", text: secured("{ id: h, type: http, scheme: basic, bearerFormat: JWT }"), error: formatError("security[0].bearerFormat") },
+    { name: "an empty bearer format", text: secured('{ id: h, type: http, scheme: bearer, bearerFormat: "" }'), error: formatError("security[0].bearerFormat") },
+    { name: "scopes on an HTTP scheme", text: secured("{ id: h, type: http, scheme: bearer, scopes: [read] }"), error: formatError("security[0].scopes") },
+    { name: "an OAuth 2.0 scheme without flows", text: secured("{ id: o, type: oauth2 }"), error: formatError("security[0]") },
+    { name: "an empty map of flows", text: flowsOf(""), error: formatError("security[0].flows") },
+    { name: "a flow outside the list", text: flowsOf(`device: { tokenUrl: "https://a.example/t", ${scopes} }`), error: formatError("security[0].flows.device") },
+    { name: "the flow implicit without an authorization URL", text: flowsOf(`implicit: { ${scopes} }`), error: formatError("security[0].flows.implicit") },
+    {
+      name: "the flow authorizationCode without a token URL",
+      text: flowsOf(`authorizationCode: { authorizationUrl: "https://a.example/a", ${scopes} }`),
+      error: formatError("security[0].flows.authorizationCode"),
+    },
+    {
+      name: "a token URL on the flow implicit",
+      text: flowsOf(`implicit: { authorizationUrl: "https://a.example/a", tokenUrl: "https://a.example/t", ${scopes} }`),
+      error: formatError("security[0].flows.implicit.tokenUrl"),
+    },
+    { name: "an empty refresh URL", text: flowsOf(`password: { tokenUrl: "https://a.example/t", refreshUrl: "", ${scopes} }`), error: formatError("security[0].flows.password.refreshUrl") },
+    { name: "a flow without scopes", text: flowsOf('password: { tokenUrl: "https://a.example/t" }'), error: formatError("security[0].flows.password") },
+    { name: "a list as the scopes of a flow", text: flowsOf('password: { tokenUrl: "https://a.example/t", scopes: [read] }'), error: formatError("security[0].flows.password.scopes") },
+    { name: "a number as the description of a scope", text: flowsOf('password: { tokenUrl: "https://a.example/t", scopes: { read: 5 } }'), error: formatError("security[0].flows.password.scopes.read") },
+    { name: "a scope that no flow offers", text: flowsOf(`password: { tokenUrl: "https://a.example/t", ${scopes} }`, ", scopes: [admin]"), error: formatError("security[0].scopes") },
+    { name: "two equal scopes of the endpoint", text: flowsOf(`password: { tokenUrl: "https://a.example/t", ${scopes} }`, ", scopes: [read, read]"), error: formatError("security[0].scopes") },
+    { name: "an OpenID Connect scheme without a URL", text: secured("{ id: c, type: openIdConnect }"), error: formatError("security[0]") },
+    { name: "a string as the scopes of an OpenID Connect scheme", text: secured('{ id: c, type: openIdConnect, openIdConnectUrl: "https://a.example/c", scopes: read }'), error: formatError("security[0].scopes") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseDocument } from 'yaml'
-import { emptyDraft } from '../../../../src/shared/spec/draft'
+import { emptyDraft, emptyScheme } from '../../../../src/shared/spec/draft'
 import { toYaml } from '../../../../src/shared/spec/toYaml'
 import { item, response, rule, schema, validDraft } from './helpers'
 
@@ -608,5 +608,89 @@ describe('toYaml of the keys of a response', () => {
     }
   ])('writes $name', ({ fields, expected }) => {
     expect(accepted(fields)).toContain(expected)
+  })
+})
+
+describe('toYaml of the keys of the endpoint for the documents and of security', () => {
+  const scheme = (fields: object) => ({ ...emptyScheme(), ...fields })
+
+  it.each([
+    {
+      name: 'the keys for the documents between the path and the combination',
+      draft: validDraft({ summary: 'aaa', description: 'bbb', tags: ['ccc', 'ddd'], deprecated: true, combination: '3' }),
+      expected: lines('path: /abc', 'summary: aaa', 'description: bbb', 'tags:', '  - ccc', '  - ddd', 'deprecated: true', 'combination: 3')
+    },
+    { name: 'the mark deprecated as false', draft: validDraft({ deprecated: false }), expected: lines('path: /abc', 'deprecated: false', 'output:') },
+    {
+      name: 'the description of a response after its status',
+      draft: validDraft({ output: { accepted: { ...response('200'), description: 'eee' }, rejected: response('400') } }),
+      expected: lines('  accepted:', '    status: 200', '    description: eee', '    schema:')
+    },
+    {
+      name: 'an API key',
+      draft: validDraft({ security: [scheme({ id: 'k', type: 'apiKey', in: 'header', name: 'X-Key' })] }),
+      expected: lines('security:', '  - id: k', '    type: apiKey', '    in: header', '    name: X-Key', 'output:')
+    },
+    {
+      name: 'an HTTP scheme',
+      draft: validDraft({ security: [scheme({ id: 'h', type: 'http', scheme: 'bearer', bearerFormat: 'JWT' })] }),
+      expected: lines('security:', '  - id: h', '    type: http', '    scheme: bearer', '    bearerFormat: JWT', 'output:')
+    },
+    {
+      name: 'an OpenID Connect scheme',
+      draft: validDraft({ security: [scheme({ id: 'c', type: 'openIdConnect', openIdConnectUrl: 'https://a.example/c', scopes: ['read'] })] }),
+      expected: lines('security:', '  - id: c', '    type: openIdConnect', '    openIdConnectUrl: https://a.example/c', '    scopes:', '      - read', 'output:')
+    },
+    {
+      name: 'the flows of an OAuth 2.0 scheme with their URLs and scopes',
+      draft: validDraft({
+        security: [
+          scheme({
+            id: 'o',
+            type: 'oauth2',
+            flows: [
+              { name: 'password', authorizationUrl: '', tokenUrl: 'https://a.example/t', refreshUrl: '', scopes: [] },
+              {
+                name: 'authorizationCode',
+                authorizationUrl: 'https://a.example/a',
+                tokenUrl: 'https://a.example/t',
+                refreshUrl: 'https://a.example/r',
+                scopes: [
+                  { name: 'read', description: 'aaa' },
+                  { name: 'write', description: '' }
+                ]
+              }
+            ],
+            scopes: ['read']
+          })
+        ]
+      }),
+      expected: lines(
+        'security:',
+        '  - id: o',
+        '    type: oauth2',
+        '    flows:',
+        '      password:',
+        '        tokenUrl: https://a.example/t',
+        '        scopes: {}',
+        '      authorizationCode:',
+        '        authorizationUrl: https://a.example/a',
+        '        tokenUrl: https://a.example/t',
+        '        refreshUrl: https://a.example/r',
+        '        scopes:',
+        '          read: aaa',
+        '          write: ""',
+        '    scopes:',
+        '      - read',
+        'output:'
+      )
+    },
+    { name: 'the id and the type of a new scheme', draft: validDraft({ security: [scheme({})] }), expected: lines('security:', '  - id: ""', '    type: ""', 'output:') }
+  ])('writes $name', ({ draft, expected }) => {
+    expect(toYaml(draft)).toContain(expected)
+  })
+
+  it('writes none of these keys for a draft without them', () => {
+    expect(toYaml(validDraft())).not.toMatch(/^(summary|description|tags|deprecated|security):/m)
   })
 })

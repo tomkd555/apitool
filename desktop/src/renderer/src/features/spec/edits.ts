@@ -1,6 +1,8 @@
 import {
+  emptyScheme,
   emptySchema,
   type ExamplesDraft,
+  type FlowDraft,
   type HeaderDraft,
   type ItemDraft,
   type LocationDraft,
@@ -8,6 +10,7 @@ import {
   type ResponseDraft,
   type RuleDraft,
   type SchemaDraft,
+  type SecurityDraft,
   type SpecDraft,
   type TypeName
 } from '../../../../shared/spec/draft'
@@ -30,6 +33,42 @@ export function withDescription(item: ItemDraft, text: string): ItemDraft {
 export function withDeprecated(item: ItemDraft, deprecated: boolean): ItemDraft {
   const { deprecated: _earlier, ...rest } = item
   return deprecated ? { ...rest, deprecated: true } : rest
+}
+
+/** `holder` with `text` under `key`, and without the key for an empty text. */
+export function withText<T extends object>(holder: T, key: keyof T & string, text: string): T {
+  const rest = Object.fromEntries(Object.entries(holder).filter(([name]) => name !== key)) as T
+  return text === '' ? rest : { ...rest, [key]: text }
+}
+
+/** The draft with `tags`, and without the key for an empty list. */
+export function withTags(draft: SpecDraft, tags: string[]): SpecDraft {
+  const { tags: _earlier, ...rest } = draft
+  return tags.length === 0 ? rest : { ...rest, tags }
+}
+
+/** The draft with the mark `deprecated`, and without the key once the mark is taken away. */
+export function withEndpointDeprecated(draft: SpecDraft, deprecated: boolean): SpecDraft {
+  const { deprecated: _earlier, ...rest } = draft
+  return deprecated ? { ...rest, deprecated: true } : rest
+}
+
+/** The draft with `security` as its schemes, and without the key for an empty list. */
+export function withSecurity(draft: SpecDraft, security: SecurityDraft[]): SpecDraft {
+  const { security: _earlier, ...rest } = draft
+  return security.length === 0 ? rest : { ...rest, security }
+}
+
+/** The scheme with `type`: its `id` stays, and the keys of the earlier type go. */
+export function changeSchemeType(scheme: SecurityDraft, type: SecurityDraft['type']): SecurityDraft {
+  return { ...emptyScheme(), id: scheme.id, type }
+}
+
+/** `flows` with the flow `name` at the end when `checked`, else without it. */
+export function toggleFlow(flows: FlowDraft[], name: FlowDraft['name'], checked: boolean): FlowDraft[] {
+  const rest = flows.filter((flow) => flow.name !== name)
+  if (!checked) return rest
+  return flows.length === rest.length ? [...flows, { name, authorizationUrl: '', tokenUrl: '', refreshUrl: '', scopes: [] }] : flows
 }
 
 /** The draft with `others` as the responses beside `accepted` and `rejected`, and without the key for an empty list. */

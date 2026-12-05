@@ -82,6 +82,11 @@ output:
 | `endpoint` | yes | The identifier of the endpoint |
 | `method` | yes | The HTTP method |
 | `path` | yes | The URL path |
+| `summary` | no | A short title of the endpoint for the documents |
+| `description` | no | A longer text about the endpoint for the documents |
+| `tags` | no | The tags that group the endpoint in the documents |
+| `deprecated` | no | `true` or `false`: whether the endpoint is deprecated |
+| `security` | no | The security schemes that grant access to the endpoint |
 | `combination` | no | `2` or `3`; the default is `2` |
 | `language` | no | `typescript`, `python` or `java`: the language of the generated code |
 | `platform` | no | `aws-lambda` or `azure-functions`: the platform of the generated handler |
@@ -119,6 +124,67 @@ input:
 Each `{name}` in `path` needs an item of that name under `input.path`, and each item under `input.path` needs its `{name}` in `path`.
 
 `export-openapi` writes one document for all registered endpoints, and it fails when a second endpoint has the same `method` and `path`.
+
+### `summary`, `description`, `tags` and `deprecated`
+
+These keys describe the endpoint in the OpenAPI and Markdown documents. The generated code is the same with and without them.
+
+```yaml
+summary: Read a record
+description: Returns the record that has the id of the path.
+tags: [records]
+deprecated: true
+```
+
+| Key | Value |
+| --- | --- |
+| `summary` | A string of at least one character |
+| `description` | A string of at least one character. The OpenAPI document writes it before the pattern table of the operation. |
+| `tags` | A list of one or more strings of at least one character that differ from each other |
+| `deprecated` | `true` or `false` |
+
+### `security`
+
+`security` lists the security schemes that grant access to the endpoint. A request needs one of them, as in the `security` of an OpenAPI operation. The key describes the endpoint in the documents, and the generated code is the same with and without it.
+
+```yaml
+security:
+  - id: oauth
+    type: oauth2
+    flows:
+      authorizationCode:
+        authorizationUrl: https://auth.example.com/authorize
+        tokenUrl: https://auth.example.com/token
+        scopes:
+          records.read: Read the records
+    scopes: [records.read]
+  - id: api_key
+    type: apiKey
+    in: header
+    name: X-API-Key
+```
+
+A scheme has an `id` and a `type`. The documents refer to the scheme by its `id`. It holds letters, digits, `.`, `-` and `_`, and the ids of one spec differ from each other. The other keys depend on the `type`:
+
+| `type` | Keys |
+| --- | --- |
+| `apiKey` | `in`: `header`, `query` or `cookie`. `name`: the name of the header, the query parameter or the cookie. |
+| `http` | `scheme`: `basic` or `bearer`. `bearerFormat`, optional and for `bearer`: a hint about the format of the token, such as `JWT`. |
+| `oauth2` | `flows`: one or more flows, as OpenAPI writes them. `scopes`, optional: the scopes that the endpoint requires. |
+| `openIdConnect` | `openIdConnectUrl`: the URL of the discovery document. `scopes`, optional: the scopes that the endpoint requires. |
+
+The flows of an `oauth2` scheme are `implicit`, `password`, `clientCredentials` and `authorizationCode`. A flow has these keys:
+
+| Key | Flows | Value |
+| --- | --- | --- |
+| `authorizationUrl` | `implicit`, `authorizationCode` | Required: a string of at least one character |
+| `tokenUrl` | `password`, `clientCredentials`, `authorizationCode` | Required: a string of at least one character |
+| `refreshUrl` | Every flow | Optional: a string of at least one character |
+| `scopes` | Every flow | Required: a mapping from each scope that the flow offers to its description, or `{}` for a flow without scopes |
+
+Each scope under the `scopes` of an `oauth2` scheme is a scope that one of its flows offers.
+
+`export-openapi` writes each scheme once under `components.securitySchemes`, and the `security` of the operation holds the schemes of the endpoint with their scopes. It fails when two endpoints define one `id` in different ways.
 
 ### `combination`
 
@@ -524,6 +590,7 @@ A response has these keys:
 | Key | Required | Value |
 | --- | --- | --- |
 | `status` | yes | The HTTP status code, an integer from 100 to 599. One response under a name of your own may have the word `default` here, and your code then gives the status code. |
+| `description` | no | The words for the response in the documents, a string of at least one character. The default is a text that says which response it is, such as `Response for an accepted input`. |
 | `schema` | no | The [schema](#schemas) of the response body. A response without `schema` has no body. |
 | `headers` | no | The headers of the response. Each header name maps to `required`, which is `true` or `false`, and to a `schema` of the type `string`, `integer`, `number` or `boolean`. |
 | `contentType` | no | The content type of the body: `application/json`, which is the default, or a type that ends in `+json`, such as `application/problem+json`. A response with `contentType` has a `schema`. |
@@ -1010,6 +1077,10 @@ The document is OpenAPI 3.1.0, and some keys of a spec take another form in it:
 | `headers` of a response | `headers` of the response, each with its `schema`, and with `required: true` for a required header |
 | `contentType` of a response | The media type under `content` |
 | `status: default` | The response `default` |
+| `summary`, `tags` and `deprecated` of the endpoint | The same keys of the operation |
+| `description` of the endpoint | The start of the `description` of the operation, before the pattern table |
+| `description` of a response | The `description` of the response |
+| `security` | The `security` of the operation, and one entry for each `id` under `components.securitySchemes` |
 | Responses that share a status | One response whose `description` joins theirs. Bodies of one content type that differ become the members of `oneOf`. |
 
 ## Errors

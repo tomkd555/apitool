@@ -82,6 +82,11 @@ output:
 | `endpoint` | 必須 | エンドポイントの識別子 |
 | `method` | 必須 | HTTP メソッド |
 | `path` | 必須 | URL のパス |
+| `summary` | 任意 | 文書に出力する、エンドポイントの短い表題 |
+| `description` | 任意 | 文書に出力する、エンドポイントの説明 |
+| `tags` | 任意 | 文書でエンドポイントを分類するタグ |
+| `deprecated` | 任意 | 呼び出し側が使用をやめるべきエンドポイントは `true` |
+| `security` | 任意 | エンドポイントへのアクセスを許可するセキュリティスキーム |
 | `combination` | 任意 | `2` または `3`。既定値は `2` です。 |
 | `language` | 任意 | `typescript`、`python`、`java` のいずれか。生成するコードの言語です。 |
 | `platform` | 任意 | `aws-lambda` または `azure-functions`。生成するハンドラーのプラットフォームです。 |
@@ -119,6 +124,67 @@ input:
 `path` の `{name}` には同じ名前の項目が `input.path` に必要で、`input.path` の項目にも、対応する `{name}` が `path` に必要です。
 
 なお、`export-openapi` は登録済みのすべてのエンドポイントを1つの文書に出力するため、`method` と `path` が同じエンドポイントが2つあると失敗します。
+
+### `summary`、`description`、`tags`、`deprecated`
+
+これらのキーには、OpenAPI と Markdown の文書に出力するエンドポイントの説明を記述します。なお、これらのキーを記述しても、生成されるコードは同じです。
+
+```yaml
+summary: Read a record
+description: Returns the record that has the id of the path.
+tags: [records]
+deprecated: true
+```
+
+| キー | 値 |
+| --- | --- |
+| `summary` | 1文字以上の文字列 |
+| `description` | 1文字以上の文字列。OpenAPI の文書では、オペレーションのパターン表の前に出力されます。 |
+| `tags` | 重複のない1つ以上の文字列の配列。各要素は1文字以上の文字列です。 |
+| `deprecated` | `true` または `false` |
+
+### `security`
+
+`security` には、エンドポイントへのアクセスを許可するセキュリティスキームを列挙します。リクエストは、OpenAPI のオペレーションの `security` と同じく、そのうちの1つを満たす必要があります。なお、このキーは文書に出力する説明で、記述しても、生成されるコードは同じです。
+
+```yaml
+security:
+  - id: oauth
+    type: oauth2
+    flows:
+      authorizationCode:
+        authorizationUrl: https://auth.example.com/authorize
+        tokenUrl: https://auth.example.com/token
+        scopes:
+          records.read: Read the records
+    scopes: [records.read]
+  - id: api_key
+    type: apiKey
+    in: header
+    name: X-API-Key
+```
+
+スキームには、`id` と `type` を記述します。このうち `id` は、文書がスキームを参照する名前で、使用できる文字は、英字、数字、`.`、`-`、`_` です。また、1つの仕様の `id` は互いに異なる必要があります。一方、それ以外のキーは、`type` によって決まります。
+
+| `type` | キー |
+| --- | --- |
+| `apiKey` | `in` には、`header`、`query`、`cookie` のいずれかを記述します。`name` には、ヘッダー、クエリパラメーター、Cookie の名前を記述します。 |
+| `http` | `scheme` には、`basic` または `bearer` を記述します。`bearerFormat` は任意のキーで、`bearer` の場合に、`JWT` のようなトークンの形式を記述します。 |
+| `oauth2` | `flows` には、1つ以上のフローを OpenAPI と同じ形式で記述します。`scopes` は任意のキーで、エンドポイントが要求するスコープを記述します。 |
+| `openIdConnect` | `openIdConnectUrl` には、ディスカバリードキュメントの URL を記述します。`scopes` は任意のキーで、エンドポイントが要求するスコープを記述します。 |
+
+`oauth2` のスキームのフローは、`implicit`、`password`、`clientCredentials`、`authorizationCode` の4つです。このうち使用するフローに、次のキーを記述します。
+
+| キー | フロー | 値 |
+| --- | --- | --- |
+| `authorizationUrl` | `implicit`、`authorizationCode` | 必須。1文字以上の文字列です。 |
+| `tokenUrl` | `password`、`clientCredentials`、`authorizationCode` | 必須。1文字以上の文字列です。 |
+| `refreshUrl` | すべてのフロー | 任意。1文字以上の文字列です。 |
+| `scopes` | すべてのフロー | 必須。フローが提供する各スコープと、その説明を対応づけるマップです。スコープのないフローでは `{}` と記述します。 |
+
+また、`oauth2` のスキームの `scopes` には、そのスキームのいずれかのフローが提供するスコープを記述します。
+
+`export-openapi` は、各スキームを `components.securitySchemes` に1回出力します。また、オペレーションの `security` には、エンドポイントのスキームとスコープを出力します。ただし、2つのエンドポイントが同じ `id` を異なる内容で定義している場合、`export-openapi` は失敗します。
 
 ### `combination`
 
@@ -524,6 +590,7 @@ rules:
 | キー | 必須 | 値 |
 | --- | --- | --- |
 | `status` | 必須 | HTTP のステータスコード。100 以上 599 以下の整数です。任意の名前のレスポンスの1つには、整数の代わりに `default` と記述できます。その場合、ステータスコードは開発者のコードが指定します。 |
+| `description` | 任意 | 文書に出力する、レスポンスの説明。1文字以上の文字列です。既定値は、`Response for an accepted input` のように、どのレスポンスかを表す文です。 |
 | `schema` | 任意 | レスポンスボディの[スキーマ](#スキーマ)。`schema` のないレスポンスには、ボディがありません。 |
 | `headers` | 任意 | レスポンスのヘッダー。ヘッダー名ごとに、`true` または `false` の `required` と `schema` を記述します。この `schema` のデータ型は、`string`、`integer`、`number`、`boolean` のいずれかです。 |
 | `contentType` | 任意 | ボディのコンテンツタイプ。既定値の `application/json` か、`application/problem+json` のように `+json` で終わるタイプを記述します。`contentType` を記述するレスポンスには、`schema` が必要です。 |
@@ -1046,6 +1113,10 @@ Python のテストは、次のリクエストも送信します。
 | レスポンスの `headers` | レスポンスの `headers`。各ヘッダーに `schema` が出力され、必須のヘッダーには `required: true` も出力されます。 |
 | レスポンスの `contentType` | `content` の下のメディアタイプ |
 | `status: default` | `default` のレスポンス |
+| エンドポイントの `summary`、`tags`、`deprecated` | オペレーションの同じキー |
+| エンドポイントの `description` | オペレーションの `description` の先頭。パターン表の前に出力されます。 |
+| レスポンスの `description` | レスポンスの `description` |
+| `security` | オペレーションの `security`。`components.securitySchemes` には、`id` ごとに定義が1つ出力されます。 |
 | ステータスが同じ複数のレスポンス | 1つのレスポンス。`description` は各レスポンスの説明をつないだもので、コンテンツタイプが同じで内容の異なるボディは `oneOf` の要素になります。 |
 
 ## エラー

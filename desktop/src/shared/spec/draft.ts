@@ -112,6 +112,8 @@ export interface HeaderDraft {
 export interface ResponseDraft {
   status: string
   schema: SchemaDraft
+  /** Absent where the file has no `description` key. */
+  description?: string
   /** Absent where the file has no `contentType` key. */
   contentType?: string
   /** The headers in the file's order; absent where the file has none. */
@@ -142,10 +144,53 @@ export interface RuleDraft {
   response: ResponseDraft | null
 }
 
+export const SCHEME_TYPES = ['apiKey', 'http', 'oauth2', 'openIdConnect'] as const
+export const API_KEY_PLACES = ['header', 'query', 'cookie'] as const
+export const HTTP_SCHEMES = ['basic', 'bearer'] as const
+export const FLOWS = ['implicit', 'password', 'clientCredentials', 'authorizationCode'] as const
+
+/** A scope that a flow offers, with its description. */
+export interface ScopeDraft {
+  name: string
+  description: string
+}
+
+/** One flow of an `oauth2` scheme. '' stands for a URL the file leaves out. */
+export interface FlowDraft {
+  name: (typeof FLOWS)[number]
+  authorizationUrl: string
+  tokenUrl: string
+  refreshUrl: string
+  scopes: ScopeDraft[]
+}
+
+/**
+ * One scheme of `security`. '' and an empty list stand for a key the file leaves out. A scheme
+ * holds the keys of its `type` alone: a change of `type` starts from `emptyScheme()`.
+ */
+export interface SecurityDraft {
+  id: string
+  type: (typeof SCHEME_TYPES)[number] | ''
+  in: (typeof API_KEY_PLACES)[number] | ''
+  name: string
+  scheme: (typeof HTTP_SCHEMES)[number] | ''
+  bearerFormat: string
+  flows: FlowDraft[]
+  openIdConnectUrl: string
+  /** The scopes that the endpoint requires. */
+  scopes: string[]
+}
+
 export interface SpecDraft {
   endpoint: string
   method: (typeof METHODS)[number] | ''
   path: string
+  /** Each of the next five is absent where the file has no such key. */
+  summary?: string
+  description?: string
+  tags?: string[]
+  deprecated?: boolean
+  security?: SecurityDraft[]
   /** '' stands for no `combination` key. */
   combination: '2' | '3' | ''
   /** Absent where the file has no `language` key. */
@@ -189,6 +234,10 @@ export function emptySchema(): SchemaDraft {
     required: [],
     additionalProperties: null
   }
+}
+
+export function emptyScheme(): SecurityDraft {
+  return { id: '', type: '', in: '', name: '', scheme: '', bearerFormat: '', flows: [], openIdConnectUrl: '', scopes: [] }
 }
 
 export function emptyResponse(): ResponseDraft {

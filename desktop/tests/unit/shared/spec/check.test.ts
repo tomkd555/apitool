@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { emptyDraft } from '../../../../src/shared/spec/draft'
+import { emptyDraft, emptyScheme, type SecurityDraft } from '../../../../src/shared/spec/draft'
 import { check, countItems } from '../../../../src/shared/spec/check'
 import { fromYaml } from '../../../../src/shared/spec/fromYaml'
 import { item, response, rule, schema, validDraft } from './helpers'
@@ -192,6 +192,38 @@ describe('check of the headers of a response', () => {
   it.each([
     { name: 'a_response_with_a_header', draft: withHeaders(header('X-Count', 'integer')) },
     { name: 'a_response_without_a_body', draft: validDraft({ output: { accepted: { status: '204', schema: schema({}) }, rejected: response('400') } }) }
+  ])('returns no error for a valid draft: $name', ({ draft }) => {
+    expect(check(draft)).toEqual([])
+  })
+})
+
+describe('check of security', () => {
+  const scheme = (fields: object) => ({ ...emptyScheme(), ...fields })
+  const password = (scopes: Array<{ name: string; description: string }>) => ({ name: 'password', authorizationUrl: '', tokenUrl: 'https://a.example/t', refreshUrl: '', scopes })
+  const secured = (...schemes: object[]) => validDraft({ security: schemes as SecurityDraft[] })
+
+  it('returns an error that names the scope for one name on two scopes of a flow', () => {
+    const flows = [password([{ name: 'read', description: 'aaa' }, { name: 'read', description: 'bbb' }])]
+
+    expect(check(secured(scheme({ id: 'o', type: 'oauth2', flows })))).toEqual([
+      { location: 'security[0].flows.password.scopes.read', message: expect.stringContaining('"read"') }
+    ])
+  })
+
+  it.each([
+    { name: 'an_api_key_without_a_name', draft: secured(scheme({ id: 'k', type: 'apiKey', in: 'header' })), expected: ['security[0]'] },
+    { name: 'a_scheme_without_a_type', draft: secured(scheme({ id: 'k' })), expected: ['security[0].type'] },
+    { name: 'an_empty_tag', draft: validDraft({ tags: [''] }), expected: ['tags'] }
+  ])('returns the error apitool reports for $name', ({ draft, expected }) => {
+    expect(check(draft).map((error) => error.location)).toEqual(expected)
+  })
+
+  it.each([
+    { name: 'an_api_key', draft: secured(scheme({ id: 'k', type: 'apiKey', in: 'header', name: 'X-Key' })) },
+    { name: 'an_http_scheme', draft: secured(scheme({ id: 'h', type: 'http', scheme: 'bearer', bearerFormat: 'JWT' })) },
+    { name: 'an_openid_connect_scheme', draft: secured(scheme({ id: 'c', type: 'openIdConnect', openIdConnectUrl: 'https://a.example/c' })) },
+    { name: 'an_oauth2_scheme', draft: secured(scheme({ id: 'o', type: 'oauth2', flows: [password([{ name: 'read', description: 'aaa' }])], scopes: ['read'] })) },
+    { name: 'the_keys_for_the_documents', draft: validDraft({ summary: 'aaa', description: 'bbb', tags: ['ccc'], deprecated: true }) }
   ])('returns no error for a valid draft: $name', ({ draft }) => {
     expect(check(draft)).toEqual([])
   })

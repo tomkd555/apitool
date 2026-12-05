@@ -114,6 +114,8 @@ export interface ResponseHeader {
 
 /** What a response carries, apart from its status. */
 export interface ResponseDef {
+  /** The words of the documents for the response. Present only when the spec file has the key. */
+  description?: string;
   /** Absent for a response without a body. */
   schema?: Schema;
   /** Present when the response declares headers, in file order. */
@@ -154,7 +156,34 @@ export interface Spec {
   rules: Rule[];
   /** `others` holds the responses beside `accepted` and `rejected`, in file order. */
   output: { accepted: OutputDef; rejected: OutputDef; others: NamedOutput[] };
+  /** The words of the documents for the endpoint. Each is present only when the spec file has the key. */
+  summary?: string;
+  description?: string;
+  tags?: string[];
+  deprecated?: boolean;
+  /** The security schemes that grant access to the endpoint, any one of them, in file order. */
+  security?: SecurityScheme[];
 }
+
+export const API_KEY_PLACES = ["header", "query", "cookie"] as const;
+export const HTTP_SCHEMES = ["basic", "bearer"] as const;
+export const OAUTH_FLOWS = ["implicit", "password", "clientCredentials", "authorizationCode"] as const;
+
+/** One flow of an `oauth2` scheme, as OpenAPI writes it. */
+export interface OAuthFlow {
+  authorizationUrl?: string;
+  tokenUrl?: string;
+  refreshUrl?: string;
+  /** Each scope the flow offers, with its description. */
+  scopes: { [scope: string]: string };
+}
+
+/** `id` names the scheme in the documents. `scopes` holds the scopes that the endpoint requires. */
+export type SecurityScheme =
+  | { id: string; type: "apiKey"; in: (typeof API_KEY_PLACES)[number]; name: string }
+  | { id: string; type: "http"; scheme: (typeof HTTP_SCHEMES)[number]; bearerFormat?: string }
+  | { id: string; type: "oauth2"; flows: { [Flow in (typeof OAUTH_FLOWS)[number]]?: OAuthFlow }; scopes: string[] }
+  | { id: string; type: "openIdConnect"; openIdConnectUrl: string; scopes: string[] };
 
 /** The responses a spec defines with the name the generated code and the request case file use for each, in the order accepted, rejected, rules, others. */
 export function responsesOf(spec: Spec): Array<{ target: string; def: ResponseDef; status: number | "default" }> {

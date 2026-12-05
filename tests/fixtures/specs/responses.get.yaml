@@ -1,6 +1,24 @@
 endpoint: responses.get
 method: GET
 path: /records/{id}
+summary: Read a record
+description: Returns the record that has the id of the path.
+tags: [records]
+security:
+  - id: oauth
+    type: oauth2
+    flows:
+      authorizationCode:
+        authorizationUrl: https://auth.example.com/authorize
+        tokenUrl: https://auth.example.com/token
+        scopes:
+          records.read: Read the records
+          records.write: Change the records
+    scopes: [records.read]
+  - id: api_key
+    type: apiKey
+    in: header
+    name: X-API-Key
 input:
   path:
     id:
@@ -35,6 +53,7 @@ output:
           items: { type: string }
   not_found:
     status: 404
+    description: No record has the id.
     schema:
       type: object
       required: [code]
