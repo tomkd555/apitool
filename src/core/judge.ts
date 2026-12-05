@@ -62,7 +62,10 @@ function isPlainObject(value: Json | undefined): value is { [key: string]: Json 
 
 export function findViolation(schema: Schema, value: Json): Violation | null {
   const here = (keyword: string): Violation => ({ keyword, at: "" });
+  if (value === null && schema.nullable) return null;
   switch (schema.type) {
+    case "any":
+      return null;
     case "string": {
       if (typeof value !== "string" || !isWellFormed(value)) return here("type");
       const length = codePointLength(value);
@@ -87,6 +90,7 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
       if (schema.multipleOf !== undefined && !decIsMultiple(decOf(value), decOf(schema.multipleOf))) {
         return here("multipleOf");
       }
+      if (schema.enum !== undefined && !schema.enum.includes(value)) return here("enum");
       return null;
     }
     case "boolean":
@@ -99,6 +103,8 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
         const inner = findViolation(schema.items, element);
         if (inner) return { keyword: inner.keyword, at: `[]${inner.at}` };
       }
+      // The JSON text of a scalar tells equal values: 1 and 1.0 have one text, and so have 0 and -0.
+      if (schema.uniqueItems && new Set(value.map((element) => JSON.stringify(element))).size !== value.length) return here("uniqueItems");
       return null;
     }
     case "object": {
@@ -110,6 +116,16 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
         }
         const inner = findViolation(property, value[name] as Json);
         if (inner) return { keyword: inner.keyword, at: `.${name}${inner.at}` };
+      }
+      if (schema.additionalProperties !== undefined) {
+        for (const key of Object.keys(value)) {
+          if (schema.properties.some((property) => property.name === key)) continue;
+          if (schema.additionalProperties === false) return here("additionalProperties");
+          // Zod leaves the key `__proto__` out of the properties it judges by a schema, so every validator does.
+          if (key === "__proto__") continue;
+          const inner = findViolation(schema.additionalProperties, value[key] as Json);
+          if (inner) return { keyword: inner.keyword, at: `.${key}${inner.at}` };
+        }
       }
       return null;
     }

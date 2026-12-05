@@ -173,6 +173,10 @@ input:
 | `required` | 必須 | 必須項目は `true`、任意項目は `false`。`path` の項目には `true` を記述します。 |
 | `schema` | 必須 | 項目の値の[スキーマ](#スキーマ) |
 | `examples` | `pattern` がある場合は必須 | `pattern` に一致する文字列と、一致しない文字列。[パターンの例](#パターンの例)を参照してください。 |
+| `description` | 任意 | 項目を説明する1文字以上の文字列 |
+| `deprecated` | 任意 | 呼び出し側が送信をやめるべき項目は `true` |
+
+`description` と `deprecated` は、スキーマの[文書用のキー](#文書用のキー)と同じく、文書に出力されます。`export-openapi` は、`body` 以外の項目ではパラメーターに、`body` の項目ではボディのスキーマのプロパティに出力します。そのため、`body` の項目では、この2つのキーをそれぞれ、項目とスキーマのどちらか一方に記述します。
 
 ### 名前
 
@@ -193,16 +197,17 @@ __defineGetter__  __defineSetter__  __lookupGetter__  __lookupSetter__
 
 ## スキーマ
 
-スキーマは、`type` と、そのデータ型のキーワードを持つキーと値の組です。キーワードは JSON Schema に従いますが、使用できるキーワードは次の表のキーワードと [`title`](#title) で、`uniqueItems` のようなほかのキーワードはエラーになります。
+スキーマは、`type` と、そのデータ型のキーワードを持つキーと値の組です。キーワードは JSON Schema に従いますが、使用できるのは、次の表のキーワードと、表に続く3つの節のキーです。そのため、`const` のようなほかのキーワードはエラーになります。
 
 | `type` | キーワード |
 | --- | --- |
 | `string` | `minLength`、`maxLength`、`enum`、`pattern`、`format` |
-| `integer` | `minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`multipleOf` |
-| `number` | `minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`multipleOf` |
+| `integer` | `minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`multipleOf`、`enum`、`format` |
+| `number` | `minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`multipleOf`、`enum`、`format` |
 | `boolean` | なし |
-| `array` | `items`、`minItems`、`maxItems` |
-| `object` | `properties`、`required` |
+| `array` | `items`、`minItems`、`maxItems`、`uniqueItems` |
+| `object` | `properties`、`required`、`additionalProperties` |
+| `any` | なし |
 
 また、スキーマは、`items` と `properties` を通して、何階層でも入れ子にできます。
 
@@ -218,22 +223,77 @@ age:
 
 `export-openapi` は、`title` を OpenAPI の文書のスキーマと、Markdown の仕様書の項目の表の `Title` 列に出力します。`title` を記述しても、バリデーションコードと生成されるテストは変わりません。
 
+### 文書用のキー
+
+どのデータ型のスキーマにも、次の任意のキーを記述できます。これらのキーは文書に出力され、記述しても値の判定は変わりません。
+
+| キー | 値 |
+| --- | --- |
+| `description` | 1文字以上の文字列 |
+| `default` | 項目がない場合にサーバーが使用する値。スキーマで有効な値を記述します。 |
+| `example` | 値の例。スキーマで有効な値を記述します。 |
+| `deprecated` | `true` または `false` |
+| `readOnly` | サーバーが送信し、クライアントが送信しない値は `true` |
+| `writeOnly` | クライアントが送信し、サーバーがレスポンスに含めない値は `true` |
+
+```yaml
+limit:
+  required: false
+  schema: { type: integer, minimum: 1, maximum: 100, default: 20, description: The number of rows on a page }
+```
+
+- 1つのスキーマに記述できるのは、`readOnly: true` と `writeOnly: true` のどちらか一方で、両方を記述するとエラーになります。
+- `export-openapi` は、`example` を OpenAPI 3.1 のキーワード `examples` の要素として出力し、ほかのキーは同じ名前で出力します。
+- Markdown の仕様書では、`default`、`example`、`deprecated`、`readOnly`、`writeOnly` が `Values` 列に出力されます。また、`description` のある仕様では、項目の表に `Description` 列が追加されます。
+- バリデーションコードはこれらのキーを読み取らないため、指定されていない項目はそのまま扱われ、`default` の値は呼び出し側が適用します。
+
+### `nullable`
+
+どのデータ型のスキーマにも、`nullable: true` を記述できます。記述すると、`type` の値に加えて、`null` も有効な値になります。
+
+```yaml
+middle_name:
+  required: true
+  schema: { type: string, minLength: 1, nullable: true }
+```
+
+- `nullable: true` のある必須項目は、`null` を受理しますが、キーのない入力は拒否します。
+- `enum` の要素は文字列または数値のため、`null` も受理する場合は、`enum` と一緒に `nullable: true` を記述します。
+- また、`nullable: true` のあるスキーマでは、`default` と `example` に `null` を記述できます。
+- `export-openapi` は、このスキーマを `type: [string, "null"]` のように2つのデータ型で出力します。また、`enum` がある場合は、その要素に `null` を追加します。
+
 ### `string`
 
-`string` のスキーマには、長さ、`enum`、`pattern`、`format` のうち1種類の制約を記述でき、制約のないスキーマはすべての文字列を受理します。
+`string` のスキーマには、次の表のキーワードを単独でも組み合わせても記述できます。バリデーションコードは、スキーマの各キーワードを満たす文字列を受理し、キーワードのないスキーマではすべての文字列を受理します。
 
 | キーワード | 値 |
 | --- | --- |
 | `minLength`、`maxLength` | 0 以上 9007199254740991 以下の整数。`minLength` は `maxLength` 以下にします。長さは Unicode のコードポイントで数えるため、`😀` の長さは 1 です。 |
 | `enum` | 重複のない1つ以上の文字列の配列。値は、大文字と小文字を含めて、いずれかの要素と一致する必要があります。 |
 | `pattern` | [パターン](#パターン)の構文で記述した正規表現 |
-| `format` | `date`、`date-time`、`uuid` のいずれか |
+| `format` | 1文字以上の文字列。バリデーションコードが判定するのは、`date`、`date-time`、`uuid` です。 |
 
 `"1"`、`"true"`、`"null"` のように、YAML が別のデータ型として読み込む `enum` の要素は、引用符で囲んで記述してください。
 
 また、`input` のスキーマで `maxLength: 0` を記述する場合は、`minLength: 0` も記述してください。
 
-`format` の値と、その値で受理される文字列は次のとおりです。
+複数のキーワードを記述したスキーマには、次の規則が適用されます。
+
+- `enum` の各要素は、スキーマのほかのキーワードを満たす必要があります。
+- また、`input` のスキーマでは、`examples` の `valid` の文字列も、ほかのキーワードを満たす必要があります。
+- `input` のスキーマには有効な文字列が1つ以上必要なため、`{ type: string, format: date, maxLength: 9 }` はエラーになります。
+- 拒否の判定になった値の理由は、最初に違反したキーワードで、判定の順序は `minLength`、`maxLength`、`enum`、`pattern`、`format` です。
+
+```yaml
+code:
+  required: true
+  schema: { type: string, minLength: 2, maxLength: 4, pattern: "^[a-z]+$" }
+  examples: { valid: ab, invalid: A1 }
+```
+
+`email` や `uri` のように、上の3つ以外の `format` は、文書用の注記として扱われます。この場合、バリデーションコードはすべての文字列を受理し、Markdown の仕様書には `not validated` と出力されます。
+
+判定される `format` の値と、その値で受理される文字列は次のとおりです。
 
 | `format` | 受理される文字列 |
 | --- | --- |
@@ -252,6 +312,8 @@ age:
 | `minimum`、`maximum` | 下限と上限。境界の値は有効です。 |
 | `exclusiveMinimum`、`exclusiveMaximum` | 下限と上限。境界の値は無効です。 |
 | `multipleOf` | 0 より大きい値。項目の値は、この値の倍数である必要があります。 |
+| `enum` | 重複のない1つ以上の数値の配列。値は、いずれかの要素と等しい必要があります。`2` と `2.0` は同じ数値です。 |
+| `format` | `int64` や `double` のような1文字以上の文字列。文書用の注記として扱われます。 |
 
 - 下限は `minimum` と `exclusiveMinimum` のどちらか一方で記述し、上限も `maximum` と `exclusiveMaximum` のどちらか一方で記述します。また、下限は上限以下にします。
 - 下限、上限、`multipleOf` は `18`、`-1.5`、`1e3` のように10進数で記述し、`0x10`、`.inf`、`.nan` はエラーになります。
@@ -259,6 +321,7 @@ age:
 - `number` では、これらの値を有効数字15桁以下で記述し、`multipleOf` は小数点以下6桁までです。
 - `multipleOf` を記述すると、下限と上限もその倍数で記述します。そのため、`{ type: integer, minimum: 1, multipleOf: 5 }` はエラーになります。
 - `input` のスキーマには、制約を満たす値が1つ以上必要です。そのため、`{ type: integer, exclusiveMinimum: 0, exclusiveMaximum: 1 }` はエラーになります。
+- また、`enum` の各要素は、スキーマのほかのキーワードを満たす必要があり、`integer` のスキーマの要素は整数です。
 
 `multipleOf` は、値を最短の10進表記にしたうえで、誤差のない10進数の計算で判定されます。そのため、`multipleOf: 0.1` の場合、`0.3` は有効で、`0.15` は無効です。
 
@@ -272,8 +335,17 @@ age:
 | --- | --- | --- |
 | `items` | 必須 | 各要素のスキーマ |
 | `minItems`、`maxItems` | 任意 | 0 以上 9007199254740991 以下の整数。`minItems` は `maxItems` 以下にします。 |
+| `uniqueItems` | 任意 | `true` を記述すると、等しい要素が2つある配列を拒否します。既定値は `false` です。 |
 
 `input` のスキーマでは、`maxItems` を 1 以上にします。
+
+`uniqueItems: true` を記述できるのは、`items` のデータ型が `string`、`integer`、`number`、`boolean` の配列です。一方、配列の配列と、オブジェクトの配列ではエラーになります。
+
+- 数値は値で比較されるため、`1` と `1.0`、`100` と `1e2`、`0` と `-0` はそれぞれ等しい要素です。
+- 文字列はコードポイントで比較されるため、`a` と `A` は異なる要素です。
+- `items` に `nullable` がある場合、2つの `null` は等しい要素です。
+- 等しい要素が2つある配列は、理由 `uniqueItems:<name>` で拒否の判定になります。ただし、要素の違反と、`minItems`、`maxItems` の違反が先に判定されます。
+- `input` のスキーマでは、`items` に `minItems` 個以上の異なる値が必要です。そのため、`{ type: array, items: { type: boolean }, uniqueItems: true, minItems: 3 }` はエラーになります。
 
 ### `object`
 
@@ -281,8 +353,30 @@ age:
 | --- | --- | --- |
 | `properties` | 任意 | プロパティ名とスキーマの組 |
 | `required` | 任意 | 必須のプロパティ名の配列。各名前は `properties` のキーで、記述できるのは1回です。 |
+| `additionalProperties` | 任意 | `properties` にないプロパティの扱いを決める `true`、`false`、またはスキーマ。既定値は `true` です。 |
 
-`required` にないプロパティは任意で、`properties` にないプロパティは、バリデーションコードが無視します。
+`required` にないプロパティは任意です。また、`properties` にないプロパティの判定は、`additionalProperties` の値で次のように決まります。
+
+| `additionalProperties` | `properties` にないプロパティ |
+| --- | --- |
+| `true`、またはキーなし | バリデーションコードが無視します。 |
+| `false` | 理由 `additionalProperties:<name>` で拒否の判定になります。この名前は、オブジェクトの名前です。 |
+| スキーマ | そのスキーマで判定されます。違反した値の理由は、`minLength:labels.env` のように、キーワードとキーで表されます。 |
+
+`properties` がなく、`additionalProperties` にスキーマを記述したオブジェクトは、キーとそのスキーマの値を対応づけるマップになります。
+
+```yaml
+labels:
+  required: false
+  schema:
+    type: object
+    additionalProperties: { type: string, minLength: 1, maxLength: 63 }
+```
+
+- Zod がオブジェクトからキー `__proto__` を除くため、バリデーションコードは、このキーをスキーマの判定の対象から除きます。そのため、このキーの値は受理され、ハンドラーはこのキーのないオブジェクトを渡します。一方、`constructor` のような JavaScript のオブジェクトのほかの名前は、通常のキーとして判定されます。
+- また、`input` のスキーマでは、このスキーマの `pattern` に対する `examples` を、スキーマの中に記述します。
+- なお、生成されるコードは、これらのプロパティを言語ごとの形式で保持します。その形式は、TypeScript ではオブジェクトの残りのキー、Python では `dict` のフィールド、Java では `Map` のコンポーネントです。
+- Java では、レスポンスのレコードの `Map` のコンポーネントの名前は `additionalProperties` です。そのため、Jackson でこのレコードを JSON から読み込むと、この名前のキーはコンポーネント自体に対応づけられます。
 
 ```yaml
 address:
@@ -298,6 +392,21 @@ address:
         properties:
           lat: { type: number, minimum: -90, maximum: 90 }
 ```
+
+### `any`
+
+`type: any` のスキーマは、文字列や `null` から配列やオブジェクトまで、どのデータ型の JSON の値も受理します。記述できるのは[文書用のキー](#文書用のキー)です。また、`null` は最初から有効な値のため、`nullable` はエラーになります。
+
+```yaml
+metadata:
+  required: false
+  schema: { type: any, description: Data that the server stores as it is }
+```
+
+- データ型が `any` の必須の項目とプロパティは、`null` を受理しますが、キーのない入力は拒否します。
+- データ型が `any` の項目を条件の `when` に記述すると、エラーになります。
+- また、`export-openapi` は、このスキーマを `type` なしで出力します。
+- なお、生成されるコードは、この値を TypeScript では `unknown`、Python では `Any`、Java では `JsonNode` として扱います。
 
 ## パターン
 
@@ -391,7 +500,8 @@ rules:
 
 - 条件は、`when` のすべての項目が指定され、それぞれの値が記述した値と等しい入力に適用されます。そのため、指定されていない項目や、値の異なる項目が1つでもある入力は、その条件を満たします。
 - `when` に記述できる項目のデータ型は `string`、`integer`、`number`、`boolean` で、値には、その項目のスキーマで有効な値を記述します。
-- `require` と `forbid` には、合わせて1つ以上の項目を記述しますが、記述できる項目は `required: false` の任意項目です。
+- `require` と `forbid` には、合わせて1つ以上の項目を記述しますが、記述できる項目は `required: false` の任意項目です。また、`nullable: true` のある項目を記述すると、どちらのキーでもエラーになります。
+- `when` に記述した `nullable: true` のある項目は、記述した値と等しい場合に一致します。そのため、値が `null` の入力には、その条件は適用されません。
 - 1つの条件の中で1つの項目を記述できるのは、`when`、`require`、`forbid` を通して1か所です。
 - 入力は、これらの条件をすべて満たすと受理されます。
 
@@ -436,7 +546,7 @@ rules:
 
 - 宣言した場所は、項目が空の場合も含めてオブジェクトとして指定する必要があり、場所のない入力は、理由 `type:<location>` で拒否の判定になります。
 - 値は、JSON のデータ型のまま判定されます。そのため、`integer` の項目への文字列 `"5"` と、`boolean` の項目への文字列 `"true"` は、`type` の違反になります。この違反を避けるには、クエリ、ヘッダー、パスの文字列を、呼び出し側がバリデーションの前に変換してください。生成される[ハンドラー](#ハンドラー)は、この変換をします。
-- `null` は、任意項目を含むすべての項目で `type` の違反になるため、任意項目を指定しない場合はキーを省略します。
+- `null` は、`nullable: true` のない項目では、任意項目を含めて `type` の違反になります。そのため、任意項目を指定しない場合はキーを省略します。
 - 一方、仕様にない場所、項目、プロパティは無視されます。
 
 バリデーションコードは、入力を拒否する場合、違反した項目ごとに1つ、違反した条件ごとに1つの理由を返します。
@@ -445,6 +555,8 @@ rules:
 | --- | --- |
 | `required:<name>` | 必須の項目またはプロパティの不足 |
 | `<keyword>:<name>` | そのキーワードへの違反。`minimum:age` や `type:plan` のようになります。 |
+| `additionalProperties:<name>` | `properties` にないプロパティを持つオブジェクト |
+| `uniqueItems:<name>` | 等しい要素が2つある配列 |
 | `rule:<id>` | その条件への違反 |
 
 項目の中の名前は、プロパティを「.」、配列の要素を `[]` で表します。たとえば、`required:address.city`、`minLength:tags[]`、`enum:lines[].sku` と表記されます。
@@ -502,7 +614,7 @@ AWS Lambda のハンドラーは、次のイベントに共通する5つのフ�
 | すべての項目がスキーマを満たし、`rules` の順で最初に違反した条件に `response` がある場合 | その `response` の `status` | その条件のコールバック |
 | それ以外の拒否。最初に違反した条件に `response` がない場合も含みます。 | `output.rejected.status` | `rejected` |
 
-各コールバックは、それぞれの引数の後に、プラットフォームのリクエストオブジェクトとコンテキストも受け取ります。レスポンスには、このステータスとヘッダー `content-type: application/json` が付き、ボディは、コールバックの戻り値を JSON で表した文字列です。Python と Java では、値が `None` または `null` のプロパティは JSON に出力されません。
+各コールバックは、それぞれの引数の後に、プラットフォームのリクエストオブジェクトとコンテキストも受け取ります。レスポンスには、このステータスとヘッダー `content-type: application/json` が付き、ボディは、コールバックの戻り値を JSON で表した文字列です。Python と Java では、値が `None` または `null` のプロパティは JSON に出力されません。ただし、`nullable: true` のある必須のプロパティと、データ型が `any` の必須のプロパティは、`null` として出力されます。
 
 ハンドラーは認証を確認せず、コールバックで発生した例外は、そのままプラットフォームに渡ります。AWS SAM のテンプレートや `host.json` などのデプロイ用のファイルは、開発者が作成してください。
 
@@ -788,6 +900,15 @@ Python のテストは、次のリクエストも送信します。
 ```
 
 `schema` と `examples` は、メディアタイプのオブジェクトに移ります。ほかのパラメーターと、`platform` のない仕様のパラメーターは、`schema` で出力されます。
+
+出力される文書は OpenAPI 3.1.0 で、仕様の次のキーは別の形式で出力されます。
+
+| 仕様の記述 | OpenAPI の文書での形式 |
+| --- | --- |
+| `nullable: true` | `type: [<type>, "null"]`。`enum` がある場合は、その要素に `null` が追加されます。 |
+| `example` | `examples` の要素 |
+| `type: any` | `type` のないスキーマ |
+| 項目の `description` と `deprecated` | パラメーターの同じキー。`body` の項目では、プロパティの同じキーです。 |
 
 ## エラー
 

@@ -17,13 +17,25 @@ export function newItem(): ItemDraft {
   return { name: '', required: true, schema: emptySchema(), examples: null }
 }
 
+/** The item with `text` as its `description`, and without the key for an empty text. */
+export function withDescription(item: ItemDraft, text: string): ItemDraft {
+  const { description: _earlier, ...rest } = item
+  return text === '' ? rest : { ...rest, description: text }
+}
+
+/** The item with the mark `deprecated`, and without the key once the mark is taken away. */
+export function withDeprecated(item: ItemDraft, deprecated: boolean): ItemDraft {
+  const { deprecated: _earlier, ...rest } = item
+  return deprecated ? { ...rest, deprecated: true } : rest
+}
+
 /** A new rule: one empty row under `when`, which a rule needs at least one of. */
 export function newRule(): RuleDraft {
   return { id: '', when: [{ item: '', value: '', kind: 'string' }], require: [], forbid: [], response: null }
 }
 
 /** The choices of the data type pull-down: a `type`, or a `format` of a string. `decimal` stands for the type `number`. */
-export const KINDS = ['integer', 'decimal', 'string', 'date', 'datetime', 'boolean', 'uuid', 'array', 'object'] as const
+export const KINDS = ['integer', 'decimal', 'string', 'date', 'datetime', 'boolean', 'uuid', 'array', 'object', 'any'] as const
 export type Kind = (typeof KINDS)[number]
 
 const KIND_TYPE: Record<Kind, TypeName> = {
@@ -35,7 +47,8 @@ const KIND_TYPE: Record<Kind, TypeName> = {
   boolean: 'boolean',
   uuid: 'string',
   array: 'array',
-  object: 'object'
+  object: 'object',
+  any: 'any'
 }
 const KIND_FORMAT: Record<Kind, SchemaDraft['format']> = {
   integer: '',
@@ -46,7 +59,8 @@ const KIND_FORMAT: Record<Kind, SchemaDraft['format']> = {
   boolean: '',
   uuid: 'uuid',
   array: '',
-  object: ''
+  object: '',
+  any: ''
 }
 
 /** The choice of the data type pull-down that shows a schema, and '' for a schema without a type. */
@@ -55,15 +69,20 @@ export function kindOf(schema: SchemaDraft): Kind | '' {
   if (schema.type === 'number') return 'decimal'
   if (schema.type !== 'string') return schema.type
   if (schema.format === 'date-time') return 'datetime'
-  return schema.format === '' ? 'string' : schema.format
+  return schema.format === 'date' || schema.format === 'uuid' ? schema.format : 'string'
 }
 
-/** The schema of a changed data type: the title stays, every other keyword starts empty, and a format choice sets `format`. */
+/**
+ * The schema of a changed data type. The title, the description and the marks `deprecated`, `readOnly` and `writeOnly`
+ * stay, every other keyword starts empty, and a format choice sets `format`.
+ */
 export function changeKind(schema: SchemaDraft, kind: Kind | ''): SchemaDraft {
   if (kindOf(schema) === kind) return schema
-  if (kind === '') return { ...emptySchema(), title: schema.title }
+  const { title, description, deprecated, readOnly, writeOnly } = schema
+  const kept = { ...emptySchema(), title, description, deprecated, readOnly, writeOnly }
+  if (kind === '') return kept
   const type = KIND_TYPE[kind]
-  return { ...emptySchema(), type, title: schema.title, format: KIND_FORMAT[kind], items: type === 'array' ? emptySchema() : null }
+  return { ...kept, type, format: KIND_FORMAT[kind], items: type === 'array' ? emptySchema() : null }
 }
 
 /** The most digits a number holds in all, which is the limit of the significant digits of a bound. */
@@ -222,10 +241,13 @@ export function whenItemNames(draft: SpecDraft, current: string): string[] {
   return current !== '' && !unique.includes(current) ? [...unique, current] : unique
 }
 
-/** The names the checkboxes of Required items and Forbidden items list: the optional items, then each name the list already holds. */
+/**
+ * The names the checkboxes of Required items and Forbidden items list: the optional items a rule can name, then each
+ * name the list already holds. A rule names no nullable item.
+ */
 export function checklistNames(draft: SpecDraft, held: string[]): string[] {
   const names = itemsOf(draft)
-    .filter((item) => item.required === false && item.name !== '')
+    .filter((item) => item.required === false && item.name !== '' && item.schema.nullable !== true)
     .map((item) => item.name)
   const unique = names.filter((name, i) => names.indexOf(name) === i)
   return [...unique, ...held.filter((name, i) => !unique.includes(name) && held.indexOf(name) === i)]

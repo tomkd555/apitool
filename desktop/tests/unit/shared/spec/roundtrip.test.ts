@@ -343,3 +343,82 @@ describe('fromYaml of toYaml of a draft with titles', () => {
     expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
   })
 })
+
+describe('fromYaml of toYaml of a spec file with the keys for documents, values and other properties', () => {
+  it('gives the spec apitool reads from the file', () => {
+    const text = fixture('schema.keywords')
+
+    expect(parseSpec(toYaml(read(text)))).toEqual(parseSpec(text))
+  })
+})
+
+describe('fromYaml of toYaml of a draft with the keys for documents, values and other properties', () => {
+  it.each([
+    { name: 'empty_string', type: 'string' as const, value: '' },
+    { name: 'string_that_reads_as_a_boolean', type: 'string' as const, value: 'true' },
+    { name: 'string_with_a_line_feed', type: 'string' as const, value: 'abc\ndef' },
+    { name: 'number_with_a_trailing_zero', type: 'number' as const, value: '1.0' },
+    { name: 'integer', type: 'integer' as const, value: '-5' },
+    { name: 'boolean', type: 'boolean' as const, value: 'false' },
+    { name: 'object', type: 'object' as const, value: '{"a":1.0,"b":[null,"c: d"]}' },
+    { name: 'json_string_for_any_type', type: 'any' as const, value: '"abc"' },
+    { name: 'null_for_any_type', type: 'any' as const, value: 'null' },
+    { name: 'list_with_spaces_for_any_type', type: 'any' as const, value: '[1, {"a": "# b"}]' }
+  ])('returns the same default and example: $name', ({ type, value }) => {
+    const draft = validDraft({
+      input: [{ location: 'body', items: [item('abc', { schema: schema({ type, default: value, example: value }) })] }]
+    })
+
+    expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
+  })
+
+  it.each([
+    {
+      name: 'every_key_of_a_string',
+      fields: {
+        type: 'string' as const,
+        description: 'abc: def\nghi',
+        format: 'email',
+        minLength: '1',
+        nullable: true,
+        deprecated: true,
+        readOnly: false,
+        writeOnly: true
+      }
+    },
+    { name: 'members_and_format_of_a_number', fields: { type: 'number' as const, enum: ['1', '2.50', '1e3'], format: 'double', nullable: false } },
+    {
+      name: 'distinct_elements',
+      fields: { type: 'array' as const, items: schema({ type: 'integer', description: 'あああ' }), uniqueItems: true, default: '[1,2]' }
+    },
+    { name: 'closed_object', fields: { type: 'object' as const, additionalProperties: false } },
+    { name: 'open_object', fields: { type: 'object' as const, additionalProperties: true } },
+    {
+      name: 'map',
+      fields: {
+        type: 'object' as const,
+        properties: [{ name: 'abc', schema: schema({ type: 'any', description: 'あああ' }) }],
+        required: ['abc'],
+        additionalProperties: schema({ type: 'string', minLength: '1', nullable: true })
+      }
+    },
+    { name: 'map_of_a_schema_without_a_type', fields: { type: 'object' as const, additionalProperties: schema({}) } }
+  ])('returns the same draft: $name', ({ fields }) => {
+    const draft = validDraft({
+      input: [{ location: 'body', items: [item('abc', { schema: schema(fields) })] }],
+      output: { accepted: response('200', fields), rejected: response('400') }
+    })
+
+    expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
+  })
+
+  it.each([
+    { name: 'description', fields: { description: 'abc\ndef' } },
+    { name: 'deprecated_true', fields: { deprecated: true } },
+    { name: 'deprecated_false', fields: { deprecated: false } }
+  ])('returns the same item: $name', ({ fields }) => {
+    const draft = validDraft({ input: [{ location: 'header', items: [item('abc', fields)] }] })
+
+    expect(fromYaml(toYaml(draft))).toEqual({ ok: true, draft, comments: false })
+  })
+})

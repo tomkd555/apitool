@@ -1,7 +1,7 @@
 import { decOf, decQuotient, MAX_SAFE, nextDouble } from "./decimal.js";
 import { type ItemNode, itemNode } from "./matrix.js";
 import type { Item, Json, NumericSchema, Rule, Schema, Spec } from "./schema.js";
-import { baseValue } from "./values.js";
+import { ANY_VALUES, baseValue, duplicated, nonMember, undeclaredName } from "./values.js";
 
 /**
  * A language-neutral description of a random value generator. Each target
@@ -24,8 +24,8 @@ export type Gen =
   | { g: "dateTime" }
   | { g: "uuid" }
   | { g: "bool" }
-  /** An array of `item`. With `head`, the first element comes from `head` and the lengths count the rest. */
-  | { g: "array"; item: Gen; minLength: number; maxLength?: number; head?: Gen }
+  /** An array of `item`. With `head`, the first element comes from `head` and the lengths count the rest. With `unique`, no two elements are equal. */
+  | { g: "array"; item: Gen; minLength: number; maxLength?: number; head?: Gen; unique?: true }
   /** An object. A field that is not required is present in some values and absent in others. */
   | { g: "object"; fields: Array<{ name: string; gen: Gen; required: boolean }> };
 
@@ -119,6 +119,7 @@ function decimalGen(min: bigint, max: bigint, mantissa: bigint, scale: number, l
 }
 
 function validNumeric(schema: NumericSchema): Gen {
+  if (schema.enum !== undefined) return { g: "oneOf", values: schema.enum };
   if (schema.type === "integer") {
     const { min, max, step } = integerRange(schema);
     return intGen(min, max, step) as Gen;
@@ -138,12 +139,16 @@ function validNumeric(schema: NumericSchema): Gen {
 
 export function validGen(schema: Schema): Gen {
   switch (schema.type) {
+    case "any":
+      return { g: "oneOf", values: ANY_VALUES.map(([, value]) => value) };
     case "integer":
     case "number":
       return validNumeric(schema);
     case "string": {
       if (schema.enum !== undefined) return { g: "oneOf", values: schema.enum };
       if (schema.pattern !== undefined) return { g: "const", value: schema.examples?.valid ?? "" };
+      // The format generators give texts of many lengths, so a format beside a length takes its base value.
+      if (schema.format !== undefined && (schema.minLength !== undefined || schema.maxLength !== undefined)) return { g: "const", value: baseValue(schema) };
       if (schema.format === "date") return { g: "date" };
       if (schema.format === "date-time") return { g: "dateTime" };
       if (schema.format === "uuid") return { g: "uuid" };
@@ -156,17 +161,19 @@ export function validGen(schema: Schema): Gen {
     case "array": {
       const gen: Gen = { g: "array", item: validGen(schema.items), minLength: schema.minItems ?? 0 };
       if (schema.maxItems !== undefined) gen.maxLength = schema.maxItems;
+      if (schema.uniqueItems) gen.unique = true;
       return gen;
     }
-    case "object":
-      return {
-        g: "object",
-        fields: schema.properties.map((property) => ({
-          name: property.name,
-          gen: validGen(property.schema),
-          required: schema.required.includes(property.name),
-        })),
-      };
+    case "object": {
+      const fields = schema.properties.map((property) => ({
+        name: property.name,
+        gen: validGen(property.schema),
+        required: schema.required.includes(property.name),
+      }));
+      const judged = schema.additionalProperties;
+      if (judged !== undefined && judged !== false) fields.push({ name: undeclaredName(schema), gen: validGen(judged), required: false });
+      return { g: "object", fields };
+    }
   }
 }
 
@@ -204,18 +211,20 @@ function numericViolation(schema: NumericSchema, keyword: string): Gen | null {
     : decimalGen(max + 1n, max + BigInt(SPREAD), mantissa, scale, limit);
 }
 
-function ownViolations(schema: Schema): Array<{ keyword: string; gen: Gen }> {
-  const out: Array<{ keyword: string; gen: Gen }> = [];
+/** `at` is the place of the violation inside the value, such as `.additional`; absent for the value itself. */
+function ownViolations(schema: Schema): Array<{ keyword: string; gen: Gen; at?: string }> {
+  const out: Array<{ keyword: string; gen: Gen; at?: string }> = [];
   const add = (keyword: string, gen: Gen | null): void => {
     if (gen) out.push({ keyword, gen });
   };
-  add("type", { g: "const", value: schema.type === "string" ? 0 : "x" });
+  if (schema.type !== "any") add("type", { g: "const", value: schema.type === "string" ? 0 : "x" });
   switch (schema.type) {
     case "integer":
     case "number":
       for (const keyword of ["minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum", "multipleOf"] as const) {
         if (schema[keyword] !== undefined) add(keyword, numericViolation(schema, keyword));
       }
+      if (schema.enum !== undefined) add("enum", { g: "const", value: nonMember(schema) });
       break;
     case "string":
       if (schema.minLength !== undefined && schema.minLength > 0) {
@@ -235,6 +244,23 @@ function ownViolations(schema: Schema): Array<{ keyword: string; gen: Gen }> {
       }
       if (schema.maxItems !== undefined) {
         add("maxItems", { g: "array", item, minLength: schema.maxItems + 1, maxLength: schema.maxItems + 3 });
+      }
+      if (schema.uniqueItems) {
+        const twice = duplicated(schema);
+        if (twice !== undefined) add("uniqueItems", { g: "const", value: twice });
+      }
+      break;
+    }
+    case "object": {
+      const judged = schema.additionalProperties;
+      if (judged === undefined) break;
+      const name = undeclaredName(schema);
+      const declared = (validGen(schema) as Extract<Gen, { g: "object" }>).fields.filter((field) => field.name !== name);
+      const with_ = (gen: Gen): Gen => ({ g: "object", fields: [...declared, { name, gen, required: true }] });
+      if (judged === false) {
+        add("additionalProperties", with_({ g: "const", value: "x" }));
+      } else {
+        for (const inner of ownViolations(judged)) out.push({ keyword: inner.keyword, gen: with_(inner.gen), at: `.${name}${inner.at ?? ""}` });
       }
       break;
     }
@@ -290,8 +316,8 @@ export function testPlan(spec: Spec): TestPlan {
           gen: node.path.length === 0 ? null : genWith(item.schema, node.path, null),
         });
       }
-      for (const { keyword, gen } of ownViolations(node.schema)) {
-        violations.push({ item, node: node.name, keyword, gen: genWith(item.schema, node.path, gen) });
+      for (const { keyword, gen, at } of ownViolations(node.schema)) {
+        violations.push({ item, node: `${node.name}${at ?? ""}`, keyword, gen: genWith(item.schema, node.path, gen) });
       }
       node.children.forEach(walk);
     };

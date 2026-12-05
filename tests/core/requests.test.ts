@@ -330,3 +330,42 @@ describe("requestCases for the items that a reader of JSON would change", () => 
     expect(queryCase(item, text)).toBeUndefined();
   });
 });
+
+const responseOf = (schema: string) =>
+  parseSpec(`endpoint: sample.written
+method: GET
+path: /written
+output:
+  accepted: { status: 200, schema: ${schema} }
+  rejected: { status: 400, schema: { type: object } }
+`);
+
+describe("requestsJson response samples", () => {
+  it.each([
+    {
+      name: "null under a required nullable property",
+      schema: "{ type: object, required: [a, b], properties: { a: { type: string, nullable: true }, b: { type: integer, minimum: 2 }, c: { type: string, nullable: true } } }",
+      expected: { a: null, b: 2 },
+    },
+    { name: "null under a required property of the type any", schema: "{ type: object, required: [a], properties: { a: { type: any } } }", expected: { a: null } },
+    { name: "one key in a map", schema: "{ type: object, additionalProperties: { type: integer, minimum: 3 } }", expected: { additional: 3 } },
+    {
+      name: "one key in a map under an optional property",
+      schema: "{ type: object, properties: { m: { type: object, additionalProperties: { type: boolean } }, n: { type: string } } }",
+      expected: { m: { additional: true } },
+    },
+    {
+      name: "a map key beside the declared name additional",
+      schema: "{ type: object, required: [additional], properties: { additional: { type: string } }, additionalProperties: { type: boolean } }",
+      expected: { additional: "a", additional_: true },
+    },
+    {
+      name: "the written forms inside an array element",
+      schema: "{ type: array, items: { type: object, required: [a], properties: { a: { type: number, nullable: true } } } }",
+      expected: [{ a: null }],
+    },
+    { name: "the base value for a schema without a written form", schema: "{ type: object, required: [a], properties: { a: { type: string } } }", expected: { a: "a" } },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(JSON.parse(requests.requestsJson(responseOf(schema), [])).responses.accepted).toEqual(expected);
+  });
+});

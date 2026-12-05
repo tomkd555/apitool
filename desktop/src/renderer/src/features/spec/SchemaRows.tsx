@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useStrings } from '@/i18n'
 import { cn } from '@/lib/utils'
-import { emptySchema, type ExamplesDraft, type SchemaDraft } from '../../../../shared/spec/draft'
+import { emptySchema, FORMATS, type ExamplesDraft, type SchemaDraft } from '../../../../shared/spec/draft'
 import {
   addProperty,
   changeKind,
@@ -27,6 +27,7 @@ import {
   LABEL_HIDDEN,
   RemoveButton,
   SelectField,
+  TextAreaField,
   TextField,
   useNewRow,
   type Change
@@ -44,6 +45,8 @@ type NumericKey =
   | 'maxItems'
 
 const KIND_OPTIONS = KINDS.map((kind) => ({ value: kind, label: kind }))
+const ADDITIONAL_OPTIONS = ['true', 'false', 'schema'].map((choice) => ({ value: choice, label: choice }))
+type Mark = 'nullable' | 'deprecated' | 'readOnly' | 'writeOnly' | 'uniqueItems'
 
 /**
  * One row of the table: a single column while the form is narrow, the first four columns and the buttons on one line
@@ -157,12 +160,7 @@ function EnumField({
   )
 }
 
-/** Whether the data type has keywords that the row leaves to its detail. */
-function hasDetail(kind: Kind | ''): boolean {
-  return kind === 'string' || kind === 'integer' || kind === 'decimal' || kind === 'array'
-}
-
-/** Whether a keyword of the detail holds a value, which opens the detail at start. */
+/** Whether a keyword of the detail holds a value, which opens the detail at start. The data type shows a format a validator checks. */
 function detailFilled(schema: SchemaDraft): boolean {
   return (
     schema.enum.length > 0 ||
@@ -171,8 +169,27 @@ function detailFilled(schema: SchemaDraft): boolean {
     schema.exclusiveMaximum !== '' ||
     schema.minItems !== '' ||
     schema.maxItems !== '' ||
-    (schema.multipleOf !== '' && (schema.type === 'integer' || digitsOf(schema).fraction === ''))
+    (schema.multipleOf !== '' && (schema.type === 'integer' || digitsOf(schema).fraction === '')) ||
+    (schema.format !== '' && !(FORMATS as readonly string[]).includes(schema.format)) ||
+    schema.description !== '' ||
+    schema.default !== null ||
+    schema.example !== null ||
+    schema.deprecated !== null ||
+    schema.readOnly !== null ||
+    schema.writeOnly !== null ||
+    schema.nullable !== null ||
+    schema.uniqueItems !== null ||
+    schema.additionalProperties !== null
   )
+}
+
+/** The `description` and the mark `deprecated` that an item directly under a location holds beside its schema. */
+export interface ItemNotes {
+  description: string | undefined
+  deprecated: boolean | undefined
+  location: string
+  setDescription: (text: string, key: string) => void
+  setDeprecated: (deprecated: boolean) => void
 }
 
 /** What a row shows before its data type: an item and a property have a name and a required mark, an element and a response body neither. */
@@ -190,7 +207,9 @@ export interface RowLead {
  * One schema as a row: the logical name, the physical name, the data type, the required mark, the digits and the range,
  * then its detail, the properties of an object and the element of an array as rows of their own, one level deeper.
  * `input` decides whether `examples` shows beside a `pattern`. An item directly under a location keeps its `examples`
- * beside the schema: `itemExamples` carries them.
+ * beside the schema: `itemExamples` carries them. `itemNotes` carries its `description` and its mark `deprecated`; the
+ * detail then names the ones inside the schema `schema.description` and `schema.deprecated`, and shows them while the
+ * schema holds them.
  */
 export function SchemaRow({
   schema,
@@ -198,6 +217,7 @@ export function SchemaRow({
   location,
   input,
   itemExamples,
+  itemNotes,
   depth,
   lead
 }: {
@@ -206,6 +226,7 @@ export function SchemaRow({
   location: string
   input: boolean
   itemExamples?: { value: ExamplesDraft | null; onChange: Change<ExamplesDraft | null>; location: string }
+  itemNotes?: ItemNotes
   depth: number
   lead: RowLead
 }) {
@@ -216,8 +237,32 @@ export function SchemaRow({
   const propertyRow = useNewRow()
   const [toggled, setToggled] = useState<boolean | null>(null)
   const kind = kindOf(schema)
-  const open = hasDetail(kind) && (toggled ?? detailFilled(schema))
+  const isText = schema.type === 'string'
+  const isNumeric = kind === 'integer' || kind === 'decimal'
+  const notesFilled = itemNotes !== undefined && (itemNotes.description !== undefined || itemNotes.deprecated !== undefined)
+  const open = kind !== '' && (toggled ?? (notesFilled || detailFilled(schema)))
   const set = (patch: Partial<SchemaDraft>, key?: string) => onChange({ ...schema, ...patch }, key)
+  const additional = schema.additionalProperties
+  const mark = (key: Mark, label: string = key, className?: string) => (
+    <CheckField
+      key={key}
+      label={label}
+      checked={schema[key] === true}
+      location={`${location}.${key}`}
+      onChange={(checked) => set({ [key]: checked ? true : null })}
+      className={className}
+    />
+  )
+  const value = (key: 'default' | 'example') => (
+    <TextField
+      key={key}
+      label={key}
+      value={schema[key] ?? ''}
+      location={`${location}.${key}`}
+      onChange={(next, k) => set({ [key]: next === '' ? null : next }, k)}
+      className="min-w-36 flex-1"
+    />
+  )
   const numeric = (key: NumericKey, label: string, className: string) => (
     <TextField
       key={key}
@@ -241,8 +286,8 @@ export function SchemaRow({
   }
   const examples = itemExamples ? itemExamples.value : schema.examples
   const digits = digitsOf(schema)
-  const hasDigits = kind === 'string' || kind === 'integer' || kind === 'decimal'
-  const hasRange = kind === 'integer' || kind === 'decimal'
+  const hasDigits = isText || isNumeric
+  const hasRange = isNumeric
   const group = 'flex items-start gap-2 @5xl/form:row-start-1'
   const groupCaption = 'h-8 text-sm leading-8 text-muted-foreground @5xl/form:sr-only'
   const removeName = lead.name ? (lead.name.value === '' ? form.physicalName : lead.name.value) : ''
@@ -297,7 +342,7 @@ export function SchemaRow({
                 <span id={digitsId} className={groupCaption}>
                   {form.digits}
                 </span>
-                {kind === 'string' && (
+                {isText && (
                   <>
                     {numeric('minLength', form.minDigits, cell)}
                     {TILDE}
@@ -346,7 +391,7 @@ export function SchemaRow({
           </div>
         )}
         <div className="flex justify-end gap-1 @2xl/form:col-start-5 @2xl/form:row-start-1 @5xl/form:col-start-7">
-          {hasDetail(kind) && (
+          {kind !== '' && (
             <Button type="button" variant="ghost" aria-expanded={open} aria-controls={open ? detailId : undefined} onClick={() => setToggled(!open)}>
               {form.detail}
               {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
@@ -358,7 +403,7 @@ export function SchemaRow({
       <BlockErrors location={location} />
       {open && (
         <div id={detailId} className={cn('flex flex-col gap-3 border-l-2 border-border pl-4', depth > 0 ? 'ml-8' : 'ml-4')}>
-          {kind === 'string' && (
+          {isText && (
             <>
               <EnumField members={schema.enum} onChange={(members, key) => set({ enum: members }, key)} location={location} />
               <TextField
@@ -377,19 +422,83 @@ export function SchemaRow({
               )}
             </>
           )}
-          {(kind === 'integer' || kind === 'decimal') && (
-            <div className="flex flex-wrap items-start gap-2">
-              {keyword('exclusiveMinimum')}
-              {keyword('exclusiveMaximum')}
-              {keyword('multipleOf')}
-            </div>
+          {isNumeric && (
+            <>
+              <div className="flex flex-wrap items-start gap-2">
+                {keyword('exclusiveMinimum')}
+                {keyword('exclusiveMaximum')}
+                {keyword('multipleOf')}
+              </div>
+              <EnumField members={schema.enum} onChange={(members, key) => set({ enum: members }, key)} location={location} />
+            </>
           )}
           {kind === 'array' && (
-            <div className="flex flex-wrap items-start gap-2">
+            <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
               {keyword('minItems')}
               {keyword('maxItems')}
+              {mark('uniqueItems', 'uniqueItems', 'self-end')}
             </div>
           )}
+          {kind === 'object' && (
+            <SelectField
+              label="additionalProperties"
+              value={additional === null ? '' : typeof additional === 'boolean' ? String(additional) : 'schema'}
+              options={ADDITIONAL_OPTIONS}
+              location={`${location}.additionalProperties`}
+              onChange={(choice) =>
+                set({
+                  additionalProperties:
+                    choice === '' ? null : choice === 'schema' ? (typeof additional === 'object' && additional !== null ? additional : emptySchema()) : choice === 'true'
+                })
+              }
+              className="w-56"
+            />
+          )}
+          {(isText || isNumeric) && (
+            <TextField
+              label="format"
+              value={schema.format}
+              location={`${location}.format`}
+              onChange={(format, key) => set({ format }, key)}
+              className="w-56"
+            />
+          )}
+          {itemNotes && (
+            <TextAreaField
+              label="description"
+              value={itemNotes.description ?? ''}
+              location={`${itemNotes.location}.description`}
+              onChange={itemNotes.setDescription}
+              className="max-w-xl"
+            />
+          )}
+          {(!itemNotes || schema.description !== '') && (
+            <TextAreaField
+              label={itemNotes ? 'schema.description' : 'description'}
+              value={schema.description}
+              location={`${location}.description`}
+              onChange={(description, key) => set({ description }, key)}
+              className="max-w-xl"
+            />
+          )}
+          <div className="flex max-w-xl flex-wrap items-start gap-2">
+            {value('default')}
+            {value('example')}
+          </div>
+          <div className="flex flex-wrap items-start gap-x-6 gap-y-2">
+            {kind !== 'any' && mark('nullable')}
+            {itemNotes && (
+              <CheckField
+                label="deprecated"
+                checked={itemNotes.deprecated === true}
+                location={`${itemNotes.location}.deprecated`}
+                onChange={itemNotes.setDeprecated}
+              />
+            )}
+            {(!itemNotes || schema.deprecated !== null) && mark('deprecated', itemNotes ? 'schema.deprecated' : 'deprecated')}
+            {mark('readOnly')}
+            {mark('writeOnly')}
+          </div>
         </div>
       )}
       {kind === 'array' && (
@@ -438,6 +547,16 @@ export function SchemaRow({
             {schema.properties.length === 0 && <EmptyText>{form.noProperties}</EmptyText>}
             <ActionButton onClick={addOne}>{form.addProperty}</ActionButton>
           </div>
+          {typeof additional === 'object' && additional !== null && (
+            <SchemaRow
+              schema={additional}
+              onChange={(next, key) => set({ additionalProperties: next }, key)}
+              location={`${location}.additionalProperties`}
+              input={input}
+              depth={depth + 1}
+              lead={{ fixedName: 'additionalProperties' }}
+            />
+          )}
         </>
       )}
     </div>

@@ -1,8 +1,9 @@
 import type { ErrorItem } from "./errors.js";
-import { isWellFormed, judgeInput } from "./judge.js";
-import { outputRows } from "./matrix.js";
+import { findViolation, isWellFormed, judgeInput } from "./judge.js";
+import { outputRows, validBase } from "./matrix.js";
 import type { Pattern } from "./patterns.js";
 import type { Item, Json, Platform, Schema, Spec } from "./schema.js";
+import { undeclaredName } from "./values.js";
 
 /** The text a request carries, by location. `body` is the decoded text, or `null` for a request without a body. */
 export interface WireRequest {
@@ -295,6 +296,7 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
 
 function typeSample(schema: Schema): Json {
   switch (schema.type) {
+    case "any":
     case "string":
       return "";
     case "integer":
@@ -309,6 +311,43 @@ function typeSample(schema: Schema): Json {
   }
 }
 
+/** Whether a handler writes a value of `schema` in a form of its own: null under a required key, or the keys of a map. */
+function hasWrittenForm(schema: Schema, required = false): boolean {
+  if (required && (schema.nullable === true || schema.type === "any")) return true;
+  if (schema.type === "array") return hasWrittenForm(schema.items);
+  if (schema.type !== "object") return false;
+  if (schema.additionalProperties !== undefined && schema.additionalProperties !== false) return true;
+  return schema.properties.some((property) => hasWrittenForm(property.schema, schema.required.includes(property.name)));
+}
+
+/**
+ * A value of `schema` that shows each written form: null under a required nullable key and one key in a map.
+ * `undefined` when a part has no valid value.
+ */
+function writtenSample(schema: Schema, required = false): Json | undefined {
+  if (required && (schema.nullable === true || schema.type === "any")) return null;
+  if (schema.type === "array" && hasWrittenForm(schema.items)) {
+    const element = writtenSample(schema.items);
+    return element === undefined ? undefined : [element];
+  }
+  if (schema.type !== "object") return validBase(schema);
+  const value: { [key: string]: Json } = {};
+  for (const property of schema.properties) {
+    const needed = schema.required.includes(property.name);
+    if (!needed && !hasWrittenForm(property.schema)) continue;
+    const inner = writtenSample(property.schema, needed);
+    if (inner === undefined) return undefined;
+    value[property.name] = inner;
+  }
+  const judged = schema.additionalProperties;
+  if (judged !== undefined && judged !== false) {
+    const inner = writtenSample(judged);
+    if (inner === undefined) return undefined;
+    value[undeclaredName(schema)] = inner;
+  }
+  return value;
+}
+
 /** One sample body for each response the spec defines. */
 function sampleResponses(spec: Spec): { [name: string]: Json } {
   const rows = outputRows(spec);
@@ -321,7 +360,9 @@ function sampleResponses(spec: Spec): { [name: string]: Json } {
   }
   const out: { [name: string]: Json } = {};
   for (const [target, schema] of targets) {
-    out[target] = rows.find((row) => row.target === target && row.expected === "accept")?.value ?? typeSample(schema);
+    const written = hasWrittenForm(schema) ? writtenSample(schema) : undefined;
+    const first = rows.find((row) => row.target === target && row.expected === "accept")?.value;
+    out[target] = written !== undefined && findViolation(schema, written) === null ? written : (first ?? typeSample(schema));
   }
   return out;
 }

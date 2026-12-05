@@ -75,6 +75,43 @@ export function TextField({
   )
 }
 
+/** A text field of several lines, for a text that holds line breaks. */
+export function TextAreaField({
+  label,
+  value,
+  onChange,
+  location,
+  className
+}: {
+  label: string
+  value: string
+  onChange: (value: string, key: string) => void
+  location: string
+  className?: string
+}) {
+  const errors = useFieldErrors(location)
+  const changed = useRef(false)
+  return (
+    <FormField label={label} error={errors.join(' ') || undefined} errorLang="en" className={className}>
+      {(control) => (
+        <textarea
+          id={control.id}
+          aria-invalid={control['aria-invalid']}
+          aria-describedby={control['aria-describedby']}
+          rows={2}
+          value={value}
+          className="block w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 text-base transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40"
+          onChange={(event) => {
+            changed.current = true
+            onChange(event.target.value, location)
+          }}
+          onBlur={() => settle(location, value, changed)}
+        />
+      )}
+    </FormField>
+  )
+}
+
 /** A text field of a value the form works out from other fields; it owns no error. */
 export function DerivedField({
   label,

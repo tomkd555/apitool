@@ -143,3 +143,194 @@ describe("baseValue", () => {
     expect(values.baseValue(schema)).toEqual(expected);
   });
 });
+
+describe("choices of a nullable schema", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "null as a valid value before the value of another type",
+      schema: { type: "integer", minimum: 1, nullable: true },
+      expected: [invalid("min-1", 0, "minimum"), valid("min", 1), valid("min+1", 2), valid("null", null), invalid("wrong-type", "x", "type")],
+    },
+    {
+      name: "null as a valid value of a nullable object",
+      schema: { type: "object", properties: [], required: [], nullable: true },
+      expected: [valid("null", null), invalid("wrong-type", "x", "type")],
+    },
+    {
+      name: "null as a valid value of a nullable enum",
+      schema: { type: "string", enum: ["a"], nullable: true },
+      expected: [valid("member-1", "a"), invalid("not-member", "__invalid__", "enum"), valid("null", null), invalid("wrong-type", 0, "type")],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+});
+
+describe("choices of a closed object", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "the base value with one undeclared property",
+      schema: { type: "object", properties: [{ name: "a", schema: { type: "boolean" } }], required: ["a"], additionalProperties: false },
+      expected: [invalid("additional-property", { a: true, additional: "x" }, "additionalProperties"), invalid("wrong-type", "x", "type")],
+    },
+    {
+      name: "an undeclared name that differs from the declared ones",
+      schema: { type: "object", properties: [{ name: "additional", schema: { type: "boolean" } }], required: [], additionalProperties: false },
+      expected: [invalid("additional-property", { additional_: "x" }, "additionalProperties"), invalid("wrong-type", "x", "type")],
+    },
+    {
+      name: "the wrong type alone for an open object",
+      schema: { type: "object", properties: [], required: [] },
+      expected: [invalid("wrong-type", "x", "type")],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+});
+
+describe("baseValue of a format beside a length", () => {
+  it.each<{ name: string; schema: Schema; expected: string }>([
+    { name: "the date-time of 20 characters without a length", schema: { type: "string", format: "date-time" }, expected: "2000-01-01T00:00:00Z" },
+    { name: "the date-time of 22 characters for minLength 21", schema: { type: "string", format: "date-time", minLength: 21 }, expected: "2000-01-01T00:00:00.1Z" },
+    { name: "the date-time of 26 characters for minLength 26", schema: { type: "string", format: "date-time", minLength: 26 }, expected: "2000-01-01T00:00:00.12345Z" },
+    { name: "the date-time of 31 characters for minLength 31", schema: { type: "string", format: "date-time", minLength: 31, maxLength: 35 }, expected: "2000-01-01T00:00:00.12345+00:00" },
+    { name: "the date-time of 20 characters where the lengths allow none", schema: { type: "string", format: "date-time", minLength: 21, maxLength: 21 }, expected: "2000-01-01T00:00:00Z" },
+    { name: "the date-time of 20 characters for maxLength 20", schema: { type: "string", format: "date-time", maxLength: 20 }, expected: "2000-01-01T00:00:00Z" },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toBe(expected);
+  });
+});
+
+describe("choices of the added schema keywords", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "each member and a number outside the members for an integer enum",
+      schema: { type: "integer", enum: [1, 2, 5] },
+      expected: [valid("member-1", 1), valid("member-2", 2), valid("member-3", 5), invalid("not-member", 0, "enum"), invalid("wrong-type", "x", "type")],
+    },
+    {
+      name: "a number outside the members that meets the bounds",
+      schema: { type: "integer", minimum: 1, maximum: 3, enum: [1, 3] },
+      expected: [valid("member-1", 1), valid("member-2", 3), invalid("not-member", 2, "enum"), invalid("wrong-type", "x", "type")],
+    },
+    {
+      name: "a number past the largest member when the bounds leave no other number",
+      schema: { type: "integer", minimum: 1, maximum: 2, enum: [1, 2] },
+      expected: [valid("member-1", 1), valid("member-2", 2), invalid("not-member", 3, "maximum"), invalid("wrong-type", "x", "type")],
+    },
+    {
+      name: "one value of each JSON type for the type any",
+      schema: { type: "any" },
+      expected: [valid("string", "a"), valid("number", 0), valid("boolean", true), valid("null", null), valid("array", []), valid("object", {})],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+});
+
+describe("choices of a distinct array", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "distinct elements at each size and one element twice",
+      schema: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 2, uniqueItems: true },
+      expected: [
+        invalid("min-1", [], "minItems"),
+        valid("min", ["a"]),
+        valid("min+1", ["a", "b"]),
+        invalid("max+1", ["a", "b", "c"], "maxItems"),
+        invalid("duplicate", ["a", "a"], "uniqueItems"),
+        invalid("wrong-type", "x", "type"),
+      ],
+    },
+    {
+      name: "the members of an enum as the distinct elements",
+      schema: { type: "array", items: { type: "integer", enum: [1, 2] }, minItems: 2, uniqueItems: true },
+      expected: [invalid("min-1", [1], "minItems"), valid("min", [1, 2]), invalid("duplicate", [1, 1], "uniqueItems"), invalid("wrong-type", "x", "type")],
+    },
+    {
+      name: "no duplicate when maxItems is 1",
+      schema: { type: "array", items: { type: "boolean" }, maxItems: 1, uniqueItems: true },
+      expected: [valid("max-1", []), valid("max", [true]), invalid("max+1", [true, false], "maxItems"), invalid("wrong-type", "x", "type")],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+});
+
+describe("withHead", () => {
+  it.each<{ name: string; schema: Schema; head: unknown; expected: unknown[] }>([
+    { name: "the head in place of the first base element", schema: { type: "array", items: { type: "string" }, minItems: 2 }, head: "x", expected: ["x", "a"] },
+    { name: "other elements that differ from the head", schema: { type: "array", items: { type: "integer", enum: [1, 2, 5] }, minItems: 2, uniqueItems: true }, head: 2, expected: [2, 1] },
+    { name: "the head alone for a base value of one element", schema: { type: "array", items: { type: "boolean" }, uniqueItems: true }, head: false, expected: [false] },
+  ])("returns $name", ({ schema, head, expected }) => {
+    expect(values.withHead(schema as never, head as never)).toEqual(expected);
+  });
+});
+
+describe("choices of a map", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "each choice of the value schema under an undeclared key, then a refused value under __proto__",
+      schema: { type: "object", properties: [], required: [], additionalProperties: { type: "boolean" } },
+      expected: [
+        valid("additional:true", { additional: true }),
+        valid("additional:false", { additional: false }),
+        { ...invalid("additional:wrong-type", { additional: "x" }, "type"), at: ".additional" },
+        valid("additional:proto", { ["__proto__"]: "x" }),
+        invalid("wrong-type", "x", "type"),
+      ],
+    },
+    {
+      name: "the declared required property beside the undeclared key",
+      schema: { type: "object", properties: [{ name: "additional", schema: { type: "integer", minimum: 1 } }], required: ["additional"], additionalProperties: { type: "any" } },
+      expected: [
+        valid("additional:string", { additional: 1, additional_: "a" }),
+        valid("additional:number", { additional: 1, additional_: 0 }),
+        valid("additional:boolean", { additional: 1, additional_: true }),
+        valid("additional:null", { additional: 1, additional_: null }),
+        valid("additional:array", { additional: 1, additional_: [] }),
+        valid("additional:object", { additional: 1, additional_: {} }),
+        invalid("wrong-type", "x", "type"),
+      ],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+});
+
+describe("choices of a date-time beside a length", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "date-times at the length bounds after the texts of the letter a",
+      schema: { type: "string", format: "date-time", minLength: 23, maxLength: 24 },
+      expected: [
+        invalid("min-1", "a".repeat(22), "minLength"),
+        invalid("min", "a".repeat(23), "format"),
+        invalid("min+1", "a".repeat(24), "format"),
+        invalid("max+1", "a".repeat(25), "maxLength"),
+        valid("valid-format", "2000-01-01T00:00:00.12Z"),
+        invalid("invalid-format", "invalid", "minLength"),
+        invalid("format-min-1", "2000-01-01T00:00:00.1Z", "minLength"),
+        valid("format-min+1", "2000-01-01T00:00:00.123Z"),
+        invalid("format-max+1", "2000-01-01T00:00:00.1234Z", "maxLength"),
+        invalid("wrong-type", 0, "type"),
+      ],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+});
+
+describe("dateTimeOf", () => {
+  it.each([
+    { name: "the date-time without a fraction for 20", length: 20, expected: "2000-01-01T00:00:00Z" },
+    { name: "no date-time for 21", length: 21, expected: undefined },
+    { name: "a fraction of 1 digit for 22", length: 22, expected: "2000-01-01T00:00:00.1Z" },
+    { name: "a fraction of 9 digits for 30", length: 30, expected: "2000-01-01T00:00:00.123456789Z" },
+    { name: "a fraction of 5 digits and an offset for 31", length: 31, expected: "2000-01-01T00:00:00.12345+00:00" },
+    { name: "a fraction of 9 digits and an offset for 35", length: 35, expected: "2000-01-01T00:00:00.123456789+00:00" },
+    { name: "no date-time for 36", length: 36, expected: undefined },
+  ])("returns $name", ({ length, expected }) => {
+    expect(values.dateTimeOf(length)).toBe(expected);
+  });
+});

@@ -59,8 +59,16 @@ function allSchemas(spec: Spec): Schema[] {
  * the following lines are indented from `indent`.
  */
 function zodLines(schema: Schema, indent: string): string[] {
+  const lines = typedLines(schema, indent);
+  if (schema.nullable) lines.push(`${indent}  .nullable()`);
+  return lines;
+}
+
+function typedLines(schema: Schema, indent: string): string[] {
   const chain = (call: string): string => `${indent}  ${call}`;
   switch (schema.type) {
+    case "any":
+      return ["z.unknown()"];
     case "string": {
       if (schema.enum !== undefined) {
         return [`z.enum(${list(schema.enum)})`];
@@ -93,6 +101,7 @@ function zodLines(schema: Schema, indent: string): string[] {
           lines.push(chain(`.refine((value) => ${check})`));
         }
       }
+      if (schema.enum !== undefined) lines.push(chain(`.refine((value) => ${list(schema.enum)}.includes(value))`));
       return lines;
     }
     case "boolean":
@@ -102,10 +111,11 @@ function zodLines(schema: Schema, indent: string): string[] {
       const lines: string[] = ["z.array(", `${indent}  ${inner[0] as string}`, ...inner.slice(1), `${indent})`];
       if (schema.minItems !== undefined) lines.push(chain(`.min(${schema.minItems})`));
       if (schema.maxItems !== undefined) lines.push(chain(`.max(${schema.maxItems})`));
+      if (schema.uniqueItems) lines.push(chain(".refine((items) => new Set(items).size === items.length)"));
       return lines;
     }
     case "object": {
-      const lines: string[] = ["z.object({"];
+      const lines: string[] = [schema.additionalProperties === false ? "z.strictObject({" : "z.object({"];
       for (const property of schema.properties) {
         const inner = zodLines(property.schema, `${indent}  `);
         if (!schema.required.includes(property.name)) {
@@ -115,6 +125,11 @@ function zodLines(schema: Schema, indent: string): string[] {
         lines.push(`${indent}  ${key(property.name)}: ${inner[0] as string}`, ...inner.slice(1));
       }
       lines.push(`${indent}})`);
+      const judged = schema.additionalProperties;
+      if (judged !== undefined && judged !== false) {
+        const inner = zodLines(judged, `${indent}    `);
+        lines.push(`${indent}  .catchall(`, `${indent}    ${inner[0] as string}`, ...inner.slice(1), `${indent}  )`);
+      }
       return lines;
     }
   }
@@ -340,9 +355,10 @@ function arbitrary(gen: Gen, indent: string): string {
     case "bool":
       return "fc.boolean()";
     case "array": {
-      const rest = `fc.array(${arbitrary(gen.item, indent)}, ${options([
+      const rest = `fc.${gen.unique ? "uniqueArray" : "array"}(${arbitrary(gen.item, indent)}, ${options([
         ["minLength", gen.minLength],
         ["maxLength", gen.maxLength],
+        ["comparator", gen.unique ? '"SameValueZero"' : undefined],
       ])})`;
       if (!gen.head) return rest;
       return `fc.tuple(${arbitrary(gen.head, indent)}, ${rest}).map(([head, rest]) => [head, ...rest])`;
