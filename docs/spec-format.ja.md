@@ -538,6 +538,7 @@ code:
 - 下限、上限、`multipleOf` は `18`、`-1.5`、`1e3` のように10進数で記述し、`0x10`、`.inf`、`.nan` はエラーになります。
 - `integer` では、これらの値に、絶対値が 9007199254740991 以下の整数を記述します。
 - `format: int64` を記述した場合は、境界値、`enum` の要素、`const` に記述できる整数の範囲が広がります。下限は -9223372036854775808、上限は 9223372036854775807 です。一方、`multipleOf` の上限は 9007199254740991 のままです。
+- 生成されるコードは、`format: int64` の整数を、TypeScript では `bigint`、Python では `int`、Java では `Long` として扱います。また、JSON の文字列では、すべての桁を読み書きします。なお、TypeScript では、この整数がある仕様の生成コードに、Node.js 22 以降が必要です。
 - `number` では、これらの値を有効数字15桁以下で記述し、`multipleOf` は小数点以下6桁までです。
 - `multipleOf` を記述すると、下限と上限もその倍数で記述します。そのため、`{ type: integer, minimum: 1, multipleOf: 5 }` はエラーになります。
 - `input` のスキーマには、制約を満たす値が1つ以上必要です。そのため、`{ type: integer, exclusiveMinimum: 0, exclusiveMaximum: 1 }` はエラーになります。

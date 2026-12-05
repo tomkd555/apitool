@@ -5,7 +5,7 @@ import { LANGS, runOperation } from "../src/core/operations.js";
 import { PLATFORMS, type Platform } from "../src/core/schema.js";
 import { fixtureText } from "./helpers.js";
 
-const FIXTURES = ["conformance.cases", "edge.cases", "orders.update", "users.create"];
+const FIXTURES = ["conformance.cases", "edge.cases", "orders.update", "users.create", "response.media", "response.mixed", "request.multipart", "request.binary"];
 
 const TARGETS = LANGS.flatMap((lang) => PLATFORMS.map((platform) => ({ lang, platform })));
 

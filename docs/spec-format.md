@@ -538,6 +538,7 @@ An `integer` value is a number with no fraction whose absolute value is at most 
 - Write bounds and `multipleOf` in decimal notation, such as `18`, `-1.5` and `1e3`. `0x10`, `.inf` and `.nan` are errors.
 - For `integer`, each bound and `multipleOf` is an integer with an absolute value of at most 9007199254740991.
 - With `format: int64`, a bound, a member of `enum` and the `const` are integers from -9223372036854775808 to 9223372036854775807. `multipleOf` keeps the limit of 9007199254740991.
+- The generated code holds an integer of the format `int64` as a `bigint` in TypeScript, an `int` in Python and a `Long` in Java, and reads and writes it in JSON text with every digit. In TypeScript, the generated code of a spec with such an integer needs Node.js 22 or later.
 - For `number`, each bound and `multipleOf` is written with at most 15 digits, counted from its first non-zero digit to its last one, and `multipleOf` has at most 6 decimal places.
 - With `multipleOf`, every bound is itself a multiple of it: `{ type: integer, minimum: 1, multipleOf: 5 }` is an error.
 - A schema under `input` leaves at least one valid value: `{ type: integer, exclusiveMinimum: 0, exclusiveMaximum: 1 }` is an error.
