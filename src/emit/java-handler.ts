@@ -917,6 +917,8 @@ function lambdaFile(spec: Spec): GeneratedFile {
   const hasHeader = itemsOf(spec, "header").length > 0 || hasMultipart(spec);
   const hasCookie = itemsOf(spec, "cookie").length > 0;
   const root = rootItem(spec) !== undefined;
+  // The empty object fails a required item as a missing body does, so no branch gives it.
+  const requiredBody = itemsOf(spec, "body").some((item) => item.required);
   const bytes = hasBytesBody(spec);
   const forms = bodyForms(spec);
   const written = forms.text || forms.binary;
@@ -933,7 +935,7 @@ function lambdaFile(spec: Spec): GeneratedFile {
   if (hasHeader || hasCookie || features.headers) imports.add("java.util.Map");
   if (hasCookie) for (const name of ["java.util.ArrayList", "java.util.HashMap", "java.util.List"]) imports.add(name);
   if (replies && features.headers) imports.add("java.util.LinkedHashMap");
-  if (root || bytes) imports.add("java.util.Objects");
+  if (root || requiredBody || bytes) imports.add("java.util.Objects");
   if (forms.binary) imports.add("java.util.Base64");
   if (hasBody) {
     for (const name of ["java.nio.charset.StandardCharsets", "java.util.Base64", "java.util.regex.Pattern"]) imports.add(name);
@@ -1077,9 +1079,9 @@ function lambdaFile(spec: Spec): GeneratedFile {
     w.line();
     if (bytes) w.block(lambdaBytesBody(spec));
     else w.block([
-      form ? FORM_BODY_DOC : root ? ROOT_BODY_DOC : BODY_DOC,
+      form ? FORM_BODY_DOC : root || requiredBody ? ROOT_BODY_DOC : BODY_DOC,
       "    private static JsonNode bodyOf(JsonNode event) {",
-      ...(form || root
+      ...(form || root || requiredBody
         ? ['        String text = Objects.requireNonNullElse(text(event.path("body")), "");']
         : ['        String text = text(event.path("body"));', "        if (text == null || text.isEmpty()) {", "            return MAPPER.createObjectNode();", "        }"]),
       ...(form
@@ -1139,6 +1141,8 @@ function azureFile(spec: Spec): GeneratedFile {
   const hasHeader = itemsOf(spec, "header").length > 0 || hasMultipart(spec);
   const hasCookie = itemsOf(spec, "cookie").length > 0;
   const root = rootItem(spec) !== undefined;
+  // The empty object fails a required item as a missing body does, so no branch gives it.
+  const requiredBody = itemsOf(spec, "body").some((item) => item.required);
   const bytes = hasBytesBody(spec);
   const forms = bodyForms(spec);
   const written = forms.text || forms.binary;
@@ -1324,7 +1328,7 @@ function azureFile(spec: Spec): GeneratedFile {
     w.line();
     if (bytes) w.block(azureBytesBody(spec));
     else w.block([
-      styles.form ? FORM_BODY_DOC : root ? ROOT_BODY_DOC : BODY_DOC,
+      styles.form ? FORM_BODY_DOC : root || requiredBody ? ROOT_BODY_DOC : BODY_DOC,
       "    private static JsonNode bodyOf(HttpRequestMessage<Optional<String>> request) {",
       "        Optional<String> body = request.getBody();",
       '        String text = body == null ? "" : body.orElse("");',
@@ -1338,7 +1342,7 @@ function azureFile(spec: Spec): GeneratedFile {
             "        }",
             "        return fields(pairs, BODY);",
           ]
-        : [root ? "        return parse(text);" : "        return text.isEmpty() ? MAPPER.createObjectNode() : parse(text);"]),
+        : [root || requiredBody ? "        return parse(text);" : "        return text.isEmpty() ? MAPPER.createObjectNode() : parse(text);"]),
       "    }",
     ]);
   }

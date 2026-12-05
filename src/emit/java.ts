@@ -1956,6 +1956,7 @@ function testFile(spec: Spec): GeneratedFile {
   // The item `$root` is the body of the input, so it is set and removed without a name.
   let setsBody = false;
   let removesBody = false;
+  let comparesExactly = false;
   const setItem = (input: string, item: { location: string; name: string }, value: string): string => {
     if (item.name !== ROOT) return `withItem(${input}, ${quote(item.location)}, ${quote(item.name)}, ${value})`;
     setsBody = true;
@@ -2056,7 +2057,13 @@ function testFile(spec: Spec): GeneratedFile {
     spec.rules.forEach((rule, index) => {
       const when = rule.when.map(({ item, value, present }) => {
         if (present !== undefined) return `${node(item)} ${present ? "!=" : "=="} null`;
-        return typeof value === "string" ? `isString(${node(item)}, ${quote(value)})` : typeof value === "boolean" ? `isBoolean(${node(item)}, ${value})` : `isNumber(${node(item)}, ${double(value)})`;
+        if (typeof value === "string") return `isString(${node(item)}, ${quote(value)})`;
+        if (typeof value === "boolean") return `isBoolean(${node(item)}, ${value})`;
+        if (isInt64(spec.items.find((candidate) => candidate.name === item)?.schema as Schema)) {
+          comparesExactly = true;
+          return `isExactly(${node(item)}, ${long(value)})`;
+        }
+        return `isNumber(${node(item)}, ${double(value)})`;
       });
       const then = [...rule.require.map((name) => `${node(name)} != null`), ...rule.forbid.map((name) => `${node(name)} == null`)];
       const clause = `(!(${when.join(" && ")}) || (${then.join(" && ")}))`;
@@ -2276,6 +2283,15 @@ function testFile(spec: Spec): GeneratedFile {
     w.block(["    private static JsonNode withoutBody(JsonNode input) {", "        ObjectNode changed = (ObjectNode) input.deepCopy();", '        changed.remove("body");', "        return changed;", "    }", ""]);
   }
   w.block(TEST_HELPERS(wide));
+  if (comparesExactly) {
+    w.block([
+      "",
+      "    /** Whether {@code node} is a number equal to {@code value}; a double would round an integer above 2^53. */",
+      "    private static boolean isExactly(JsonNode node, long value) {",
+      "        return node != null && node.isNumber() && node.decimalValue().compareTo(BigDecimal.valueOf(value)) == 0;",
+      "    }",
+    ]);
+  }
   if (plan.items.some(({ gen }) => usesUnique(gen))) w.block(UNIQUE_HELPERS);
   w.line("}");
   return w.file(`test/java/${PACKAGE_PATH}/${testClass}.java`);
