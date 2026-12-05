@@ -306,20 +306,28 @@ function stylesOf(spec: Spec): Styles {
   };
 }
 
-/** The Java expression of the shape by which the texts of a value of `schema` are read. */
-function shapeOf(schema: Schema): string {
-  if (schema.type === "string") return "TEXT";
-  if (schema.type === "array") return `new Shape(false, ${shapeOf(schema.items)}, Map.of(), null)`;
-  if (schema.type !== "object") return "JSON";
-  const properties = schema.properties.map((property) => `Map.entry(${quote(property.name)}, ${shapeOf(property.schema)})`);
-  const other = typeof schema.additionalProperties === "object" ? shapeOf(schema.additionalProperties) : "null";
-  return `new Shape(false, null, ${properties.length === 0 ? "Map.of()" : `Map.ofEntries(${properties.join(", ")})`}, ${other})`;
+/** The Java expression of the shape of a value of `schema` besides its `json` mark, or `undefined` for a string, whose text is read as received. */
+function shapeOf(schema: Schema): string | undefined {
+  if (schema.type === "string") return undefined;
+  const items = schema.type === "array" ? shapeOf(schema.items) : undefined;
+  const properties = schema.type === "object" ? propertyShapes(schema.properties) : undefined;
+  const other = schema.type === "object" && typeof schema.additionalProperties === "object" ? shapeOf(schema.additionalProperties) : undefined;
+  if (items === undefined && properties === undefined && other === undefined) return "AS_JSON";
+  return `shape(true, ${items ?? "null"}, ${properties ?? "Map.of()"}, ${other ?? "null"})`;
 }
 
-/** The expression of the shapes of the body fields, by field name. */
-function bodyShapes(spec: Spec): string {
-  const entries = itemsOf(spec, "body").map((item) => `Map.entry(${quote(item.name)}, ${shapeOf(item.schema)})`);
-  return entries.length === 0 ? "Map.of()" : `Map.ofEntries(${entries.join(", ")})`;
+/** The Java expression of the map of the shapes of the named schemas whose texts are read as JSON, or `undefined` when there is none. */
+function propertyShapes(properties: Array<{ name: string; schema: Schema }>): string | undefined {
+  const shapes = properties.flatMap((property) => {
+    const shape = shapeOf(property.schema);
+    return shape === undefined ? [] : [`Map.entry(${quote(property.name)}, ${shape})`];
+  });
+  return shapes.length === 0 ? undefined : `Map.ofEntries(${shapes.join(", ")})`;
+}
+
+/** The expression of the shape of the body fields. */
+function bodyShape(spec: Spec): string {
+  return `shape(false, null, ${propertyShapes(itemsOf(spec, "body")) ?? "Map.of()"}, null)`;
 }
 
 /** The statements that put the value of a query item with a style into `queryItems`; `find` is the expression of the one text of the item. */
@@ -337,7 +345,7 @@ function styledStatements(item: Item, find: string): string[] {
       "                }",
       "            }",
       "            if (!own.isEmpty()) {",
-      `                ObjectNode held = fields(own, Map.of(${name}, ${shapeOf(item.schema)}));`,
+      `                ObjectNode held = fields(own, shape(false, null, ${propertyShapes([item]) as string}, null));`,
       "                if (held == null) {",
       `                    queryItems.put(${name}, own.get(0).text());`,
       "                } else {",
@@ -417,8 +425,8 @@ const RAW_PAIRS = [
   "        List<Pair> pairs = new ArrayList<>();",
   '        for (String part : raw.split("&")) {',
   "            if (!part.isEmpty()) {",
-  "                int at = part.indexOf('=');",
-  '                pairs.add(at < 0 ? new Pair(urlDecoded(part), "") : new Pair(urlDecoded(part.substring(0, at)), urlDecoded(part.substring(at + 1))));',
+  '                String[] sides = part.split("=", 2);',
+  '                pairs.add(new Pair(urlDecoded(sides[0]), sides.length == 2 ? urlDecoded(sides[1]) : ""));',
   "            }",
   "        }",
   "        return pairs;",
@@ -432,20 +440,22 @@ const RAW_PAIRS = [
 
 /** The helpers of the decoding rule that builds a value from the pairs of a query or of a body. */
 const FIELDS = [
-  "    /** How the texts of a place are read: as received for {@code text}, else as JSON; {@code items} and {@code properties} with {@code other} shape the elements of an array and the properties of an object. */",
-  "    private record Shape(boolean text, Shape items, Map<String, Shape> properties, Shape other) {}",
+  "    /** How the texts under a place are read: as JSON with {@code json}, else as received. {@code items}, {@code properties} and {@code other} hold the shapes of the places under an array and an object that are read as JSON or hold such a place. */",
+  "    private record Shape(boolean json, Shape items, Map<String, Shape> properties, Shape other) {}",
+  "",
+  "    /** The shape of a place whose text is read as received. */",
+  "    private static final Shape AS_TEXT = shape(false, null, Map.of(), null);",
+  "",
+  "    private static Shape shape(boolean json, Shape items, Map<String, Shape> properties, Shape other) {",
+  "        return new Shape(json, items, properties, other);",
+  "    }",
   "",
   "    /** A text, or the places under an object or an array. */",
-  "    private static final class Node {",
-  "        final String text;",
-  "        final boolean array;",
-  "        final Map<String, Node> children = new LinkedHashMap<>();",
+  "    private sealed interface Node permits Text, Branch {}",
   "",
-  "        Node(String text, boolean array) {",
-  "            this.text = text;",
-  "            this.array = array;",
-  "        }",
-  "    }",
+  "    private record Text(String text) implements Node {}",
+  "",
+  "    private record Branch(boolean array, Map<String, Node> children) implements Node {}",
   "",
   String.raw`    private static final Pattern BRACKETED = Pattern.compile("([^\\[\\]]+)((?:\\[[^\\[\\]]*\\])*)");`,
   '    private static final Pattern INDEX = Pattern.compile("(?:0|[1-9][0-9]*)?");',
@@ -463,64 +473,69 @@ const FIELDS = [
   "        return steps;",
   "    }",
   "",
-  "    /** Puts {@code text} at {@code path} under {@code holder}. Returns false for a place that holds a value already or a value of another kind. */",
-  "    private static boolean place(Map<String, Node> holder, boolean inArray, List<String> path, String text) {",
-  '        String key = inArray && path.get(0).isEmpty() ? String.valueOf(holder.size()) : path.get(0);',
-  "        Node found = holder.get(key);",
-  "        if (path.size() == 1) {",
-  "            if (found != null) {",
+  "    /** Puts {@code text} at the place that {@code path} leads to under {@code root}. Returns false for a place that holds a value already or a value of another kind. */",
+  "    private static boolean place(Map<String, Node> root, List<String> path, String text) {",
+  "        Map<String, Node> holder = root;",
+  "        String key = path.get(0);",
+  "        for (String step : path.subList(1, path.size())) {",
+  "            boolean array = INDEX.matcher(step).matches();",
+  "            Node next = holder.computeIfAbsent(key, ignored -> new Branch(array, new LinkedHashMap<>()));",
+  "            if (!(next instanceof Branch branch) || branch.array() != array) {",
   "                return false;",
   "            }",
-  "            holder.put(key, new Node(text, false));",
-  "            return true;",
+  "            holder = branch.children();",
+  "            // An empty step stands for the next element of the array.",
+  "            key = step.isEmpty() ? String.valueOf(holder.size()) : step;",
   "        }",
-  "        boolean array = INDEX.matcher(path.get(1)).matches();",
-  "        Node next = found != null ? found : new Node(null, array);",
-  "        if (next.text != null || next.array != array) {",
-  "            return false;",
-  "        }",
-  "        holder.put(key, next);",
-  "        return place(next.children, array, path.subList(1, path.size()), text);",
+  "        return holder.putIfAbsent(key, new Text(text)) == null;",
   "    }",
   "",
-  "    /** The value of {@code node}, read by {@code shape}. Throws for an array whose indices leave a gap. */",
-  "    private static JsonNode valueOf(Node node, Shape shape) {",
-  "        if (node.text != null) {",
-  "            return shape == null || shape.text() ? MAPPER.stringNode(node.text) : read(node.text);",
+  "    /** Whether each array at or under {@code node} holds its elements under the indices from 0 on. */",
+  "    private static boolean whole(Node node) {",
+  "        if (!(node instanceof Branch branch)) {",
+  "            return true;",
   "        }",
-  "        if (node.array) {",
+  "        int index = 0;",
+  "        for (Node child : branch.children().values()) {",
+  "            if ((branch.array() && !branch.children().containsKey(String.valueOf(index))) || !whole(child)) {",
+  "                return false;",
+  "            }",
+  "            index++;",
+  "        }",
+  "        return true;",
+  "    }",
+  "",
+  "    /** The value of {@code node}: a text is read by {@code shape}, and the places under an array or an object by the shapes that {@code shape} holds for them. */",
+  "    private static JsonNode valueOf(Node node, Shape shape) {",
+  "        if (node instanceof Text leaf) {",
+  "            return shape.json() ? read(leaf.text()) : MAPPER.stringNode(leaf.text());",
+  "        }",
+  "        Branch branch = (Branch) node;",
+  "        if (branch.array()) {",
   "            ArrayNode elements = MAPPER.createArrayNode();",
-  "            Shape items = shape == null ? null : shape.items();",
-  "            for (int i = 0; i < node.children.size(); i++) {",
-  "                Node child = node.children.get(String.valueOf(i));",
-  "                if (child == null) {",
-  '                    throw new IllegalArgumentException("the indices of an array leave a gap");',
-  "                }",
-  "                elements.add(valueOf(child, items));",
+  "            Shape items = Objects.requireNonNullElse(shape.items(), AS_TEXT);",
+  "            for (int i = 0; i < branch.children().size(); i++) {",
+  "                elements.add(valueOf(branch.children().get(String.valueOf(i)), items));",
   "            }",
   "            return elements;",
   "        }",
   "        ObjectNode properties = MAPPER.createObjectNode();",
-  "        for (Map.Entry<String, Node> child : node.children.entrySet()) {",
-  "            Shape inner = shape == null ? null : shape.properties().getOrDefault(child.getKey(), shape.other());",
-  "            properties.set(child.getKey(), valueOf(child.getValue(), inner));",
+  "        Shape other = Objects.requireNonNullElse(shape.other(), AS_TEXT);",
+  "        for (Map.Entry<String, Node> child : branch.children().entrySet()) {",
+  "            properties.set(child.getKey(), valueOf(child.getValue(), shape.properties().getOrDefault(child.getKey(), other)));",
   "        }",
   "        return properties;",
   "    }",
   "",
-  "    /** The fields that {@code pairs} hold, read by {@code shapes}; null when the decoding rule cannot read the pairs. */",
-  "    private static ObjectNode fields(List<Pair> pairs, Map<String, Shape> shapes) {",
-  "        Node root = new Node(null, false);",
+  "    /** The value of the fields that {@code pairs} hold, read by {@code shape}; null when the decoding rule cannot read the pairs. */",
+  "    private static ObjectNode fields(List<Pair> pairs, Shape shape) {",
+  "        Branch root = new Branch(false, new LinkedHashMap<>());",
   "        for (Pair pair : pairs) {",
-  "            if (!place(root.children, false, steps(pair.name()), pair.text())) {",
+  "            if (!place(root.children(), steps(pair.name()), pair.text())) {",
   "                return null;",
   "            }",
   "        }",
-  "        try {",
-  "            return (ObjectNode) valueOf(root, new Shape(false, null, shapes, null));",
-  "        } catch (IllegalArgumentException exception) {",
-  "            return null;",
-  "        }",
+  "        return whole(root) ? (ObjectNode) valueOf(root, shape) : null;",
   "    }",
 ];
 
@@ -530,29 +545,26 @@ const FORM_PAIRS = [
   "        List<Pair> pairs = new ArrayList<>();",
   '        for (String part : text.split("&")) {',
   "            if (!part.isEmpty()) {",
-  "                int at = part.indexOf('=');",
-  '                pairs.add(at < 0 ? new Pair(formText(part), "") : new Pair(formText(part.substring(0, at)), formText(part.substring(at + 1))));',
+  '                String[] sides = part.split("=", 2);',
+  '                pairs.add(new Pair(formText(sides[0]), sides.length == 2 ? formText(sides[1]) : ""));',
   "            }",
   "        }",
   "        return pairs;",
   "    }",
   "",
+  '    private static final Pattern PERCENT = Pattern.compile("%([0-9A-Fa-f]{2})|[^%]+|%");',
+  "",
   '    /** The text of one side of a pair: "+" is a space and a percent sequence is a byte of UTF-8 text. */',
   "    private static String formText(String piece) throws CharacterCodingException {",
   "        ByteArrayOutputStream bytes = new ByteArrayOutputStream();",
-  "        int i = 0;",
-  "        while (i < piece.length()) {",
-  "            if (piece.charAt(i) == '%') {",
-  "                if (i + 2 >= piece.length() || hex(piece.charAt(i + 1)) < 0 || hex(piece.charAt(i + 2)) < 0) {",
-  '                    throw new IllegalArgumentException("broken percent sequence");',
-  "                }",
-  "                bytes.write(hex(piece.charAt(i + 1)) * 16 + hex(piece.charAt(i + 2)));",
-  "                i += 3;",
+  "        Matcher part = PERCENT.matcher(piece);",
+  "        while (part.find()) {",
+  "            if (part.group(1) != null) {",
+  "                bytes.write(Integer.parseInt(part.group(1), 16));",
+  '            } else if (part.group().equals("%")) {',
+  '                throw new IllegalArgumentException("broken percent sequence");',
   "            } else {",
-  "                int next = piece.indexOf('%', i);",
-  "                int end = next < 0 ? piece.length() : next;",
-  "                bytes.writeBytes(piece.substring(i, end).replace('+', ' ').getBytes(StandardCharsets.UTF_8));",
-  "                i = end;",
+  "                bytes.writeBytes(part.group().replace('+', ' ').getBytes(StandardCharsets.UTF_8));",
   "            }",
   "        }",
   "        return StandardCharsets.UTF_8",
@@ -561,14 +573,6 @@ const FORM_PAIRS = [
   "            .onUnmappableCharacter(CodingErrorAction.REPORT)",
   "            .decode(ByteBuffer.wrap(bytes.toByteArray()))",
   "            .toString();",
-  "    }",
-  "",
-  '    private static final String HEX = "0123456789abcdefABCDEF";',
-  "",
-  "    /** The value of a hexadecimal digit; -1 for another character. */",
-  "    private static int hex(char digit) {",
-  "        int index = HEX.indexOf(digit);",
-  "        return index < 16 ? index : index - 6;",
   "    }",
 ];
 
@@ -580,11 +584,11 @@ function styleHelpers(spec: Spec, queryPairs: string[]): string[][] {
   if (styles.paired || styles.form) blocks.push(PAIR);
   if (styles.paired) blocks.push(queryPairs, RAW_PAIRS);
   if (styles.fields) {
-    const shapes = [...styles.items.filter((item) => item.style === "deepObject").map((item) => shapeOf(item.schema)), ...(styles.form ? [bodyShapes(spec)] : [])].join(" ");
-    const constants = ["TEXT", "JSON"].filter((name) => new RegExp(`\\b${name}\\b`).test(shapes)).map((name) => `    private static final Shape ${name} = new Shape(${name === "TEXT"}, null, Map.of(), null);`);
-    blocks.push([...FIELDS.slice(0, 2), ...(constants.length > 0 ? ["", ...constants] : []), ...FIELDS.slice(2)]);
+    const shapes = [...styles.items.filter((item) => item.style === "deepObject").map((item) => shapeOf(item.schema)), ...(styles.form ? [bodyShape(spec)] : [])].join(" ");
+    const json = /\bAS_JSON\b/.test(shapes);
+    blocks.push([...FIELDS.slice(0, 5), ...(json ? ["", "    /** The shape of a place whose text is read as JSON. */", "    private static final Shape AS_JSON = shape(true, null, Map.of(), null);"] : []), ...FIELDS.slice(5)]);
   }
-  if (styles.form) blocks.push([`    private static final Map<String, Shape> BODY_SHAPES = ${bodyShapes(spec)};`], FORM_PAIRS);
+  if (styles.form) blocks.push([`    private static final Shape BODY = ${bodyShape(spec)};`], FORM_PAIRS);
   return blocks;
 }
 
@@ -595,7 +599,7 @@ function styleImports(spec: Spec): string[] {
   if (styles.arrays) names.push("tools.jackson.databind.node.ArrayNode");
   if (styles.paired || styles.form) names.push("java.util.ArrayList", "java.util.List");
   if (styles.paired) names.push("java.net.URLDecoder", "java.nio.charset.StandardCharsets", "java.util.Map");
-  if (styles.fields) names.push("java.util.ArrayList", "java.util.LinkedHashMap", "java.util.List", "java.util.Map", "java.util.regex.Matcher", "java.util.regex.Pattern");
+  if (styles.fields) names.push("java.util.ArrayList", "java.util.LinkedHashMap", "java.util.List", "java.util.Map", "java.util.Objects", "java.util.regex.Matcher", "java.util.regex.Pattern");
   if (styles.form) names.push("java.io.ByteArrayOutputStream", "java.nio.ByteBuffer", "java.nio.charset.CharacterCodingException", "java.nio.charset.CodingErrorAction", "java.nio.charset.StandardCharsets");
   return names;
 }
@@ -785,20 +789,21 @@ function lambdaFile(spec: Spec): GeneratedFile {
     w.block([
       form ? FORM_BODY_DOC : BODY_DOC,
       "    private static JsonNode bodyOf(JsonNode event) {",
-      '        String text = text(event.path("body"));',
-      "        if (text == null || text.isEmpty()) {",
-      "            return MAPPER.createObjectNode();",
-      "        }",
+      ...(form
+        ? ['        String text = Objects.requireNonNullElse(text(event.path("body")), "");']
+        : ['        String text = text(event.path("body"));', "        if (text == null || text.isEmpty()) {", "            return MAPPER.createObjectNode();", "        }"]),
       ...(form
         ? [
+            "        List<Pair> pairs;",
             "        try {",
             '            if (event.path("isBase64Encoded").isBoolean() && event.path("isBase64Encoded").booleanValue()) {',
             "                text = decode(text);",
             "            }",
-            "            return fields(formPairs(text), BODY_SHAPES);",
+            "            pairs = formPairs(text);",
             "        } catch (IllegalArgumentException | CharacterCodingException exception) {",
             "            return null;",
             "        }",
+            "        return fields(pairs, BODY);",
           ]
         : [
             '        if (event.path("isBase64Encoded").isBoolean() && event.path("isBase64Encoded").booleanValue()) {',
@@ -1023,14 +1028,13 @@ function azureFile(spec: Spec): GeneratedFile {
       '        String text = body == null ? "" : body.orElse("");',
       ...(stylesOf(spec).form
         ? [
-            "        if (text.isEmpty()) {",
-            "            return MAPPER.createObjectNode();",
-            "        }",
+            "        List<Pair> pairs;",
             "        try {",
-            "            return fields(formPairs(text), BODY_SHAPES);",
+            "            pairs = formPairs(text);",
             "        } catch (IllegalArgumentException | CharacterCodingException exception) {",
             "            return null;",
             "        }",
+            "        return fields(pairs, BODY);",
           ]
         : ["        return text.isEmpty() ? MAPPER.createObjectNode() : parse(text);"]),
       "    }",

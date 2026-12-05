@@ -631,7 +631,13 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
     }
     w.line("    input.query = query;");
   }
-  if (hasBody) {
+  if (form) {
+    // Form text without a pair holds no field, so a request without a body takes the way of the others.
+    w.line(lambda ? '    const parsed = parseBody(request.body ?? "", request.isBase64Encoded === true);' : "    const parsed = parseBody(await request.arrayBuffer());");
+    w.line("    if (parsed !== undefined) {");
+    w.line("      input.body = parsed.value;");
+    w.line("    }");
+  } else if (hasBody) {
     if (lambda) {
       w.line('    if (request.body == null || request.body === "") {');
       w.line("      input.body = {};");
