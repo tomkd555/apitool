@@ -71,7 +71,7 @@ input:
         properties:
           id: { type: integer }
         patternProperties:
-          "^[a-z]+_at$": { type: string, format: date }
+          "^[a-z]+_at$": { type: string, minLength: 2 }
     mixed:
       required: false
       schema:

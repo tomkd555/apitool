@@ -847,7 +847,7 @@ describe("documents of an object with patternProperties", () => {
     {
       name: "the pattern beside additionalProperties false",
       read: () => operation().requestBody.content["application/json"].schema.properties.strict.patternProperties,
-      expected: { "^[a-z]+_at$": { type: "string", format: "date" } },
+      expected: { "^[a-z]+_at$": { type: "string", minLength: 2 } },
     },
     {
       name: "the pattern of a property of a response body",
