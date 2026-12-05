@@ -985,3 +985,19 @@ describe("openapiDocument for responses with text and bytes", () => {
     expect(responses()[status].content).toEqual(expected);
   });
 });
+
+describe("openapiDocument for bodies of parts and of bytes", () => {
+  const body = (name: string, path: string, method: string) => {
+    const spec = fixtureSpec(name);
+    return parse(docs.openapiDocument([{ spec, rows: buildMatrix(spec) }])).paths[path][method].requestBody.content;
+  };
+
+  it.each([
+    { name: "the parts as the properties of an object under multipart/form-data", read: () => Object.keys(body("request.multipart", "/uploads/{folder}", "post")["multipart/form-data"].schema.properties), expected: ["file", "title", "size", "tags", "thumbnails", "meta"] },
+    { name: "a part of bytes with the format binary", read: () => body("request.multipart", "/uploads/{folder}", "post")["multipart/form-data"].schema.properties.file, expected: { type: "string", format: "binary" } },
+    { name: "no examples for a body with a part of bytes", read: () => Object.keys(body("request.multipart", "/uploads/{folder}", "post")["multipart/form-data"]), expected: ["schema"] },
+    { name: "the schema of bytes alone under application/octet-stream", read: () => body("request.binary", "/blobs/{name}", "put"), expected: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } },
+  ])("writes $name", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+});

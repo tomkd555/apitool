@@ -88,7 +88,7 @@ output:
 | `deprecated` | 任意 | 呼び出し側が使用をやめるべきエンドポイントは `true` |
 | `security` | 任意 | エンドポイントへのアクセスを許可するセキュリティスキーム |
 | `servers` | 任意 | エンドポイントを提供するサーバーの URL |
-| `requestContentType` | 任意 | リクエストボディの形式。既定値の `application/json` か、`application/x-www-form-urlencoded` を記述します。 |
+| `requestContentType` | 任意 | リクエストボディの形式。既定値は `application/json` です。ほかに、`application/x-www-form-urlencoded`、`multipart/form-data`、`application/octet-stream` を記述できます。 |
 | `combination` | 任意 | `2` または `3`。既定値は `2` です。 |
 | `language` | 任意 | `typescript`、`python`、`java` のいずれか。生成するコードの言語です。 |
 | `platform` | 任意 | `aws-lambda` または `azure-functions`。生成するハンドラーのプラットフォームです。 |
@@ -207,13 +207,19 @@ servers:
 
 ### `requestContentType`
 
-リクエストボディの形式を指定します。既定値は `application/json` です。`application/x-www-form-urlencoded` を記述すると、ハンドラーはボディをフォーム形式の文字列として読み取ります。なお、どちらの値でも、生成されるバリデーションコードは同じです。このキーを記述する仕様には、`input` に `body` が必要です。
+リクエストボディの形式を指定します。既定値は `application/json` です。ほかに、次の3つの値を記述できます。
+
+- `application/x-www-form-urlencoded`
+- `multipart/form-data`
+- `application/octet-stream`
+
+ハンドラーは、記述した値の形式でボディを読み取ります。一方、バリデーションコードは、どの値でも同じ入力を判定します。なお、このキーを記述する仕様には、`input` に `body` が必要です。
 
 ```yaml
 requestContentType: application/x-www-form-urlencoded
 ```
 
-ハンドラーは、フォーム形式の文字列を次の読み取り規則で読み取ります。
+**フォーム形式。** `application/x-www-form-urlencoded` を記述すると、ハンドラーは、ボディを次の読み取り規則で読み取ります。
 
 | 対象 | 規則 |
 | --- | --- |
@@ -234,6 +240,59 @@ requestContentType: application/x-www-form-urlencoded
 - `a[0]` を伴わない `a[1]=1` を記述したボディのように、配列のインデックスが 0 から連続していないボディ
 
 `a[b` のように角括弧の形になっていない名前は、その名前全体を1つのフィールドとして読み取ります。なお、フォーム形式には、`null`、空の配列、空のオブジェクトの表記がありません。空の名前、数字だけの名前、`[` または `]` を含む名前のプロパティも、フォーム形式では表記できません。
+
+**パート。** `multipart/form-data` を記述すると、`body` の各項目が、項目名を名前とするボディのパートになります。
+
+```yaml
+requestContentType: multipart/form-data
+input:
+  body:
+    file:
+      required: true
+      schema: { type: string, format: binary }
+    title:
+      required: true
+      schema: { type: string }
+    tags:
+      required: false
+      schema: { type: array, items: { type: string } }
+```
+
+- バイト列の項目には、スキーマ `{ type: string, format: binary }` を記述します。このスキーマには、ほかのキーワードと `nullable` を記述できません。また、入力では、パートのバイト列を Base64 の文字列で保持します。
+- そのほかのパートの内容は、UTF-8 の文字列として、項目のスキーマで読み取られます。データ型が `string` の場合は文字列をそのまま値にし、ほかのデータ型の場合は JSON として読み込みます。
+- 配列の項目は、同じ名前の各パートを、パートの順に1つずつ要素にします。このとき、各パートは `items` のスキーマで読み取られます。
+- 一方、どの項目にも一致しない名前のパートは、読み飛ばされます。
+- なお、この形式の仕様に項目 `$root` を記述した場合と、`Content-Type` という名前のヘッダー項目を記述した場合は、エラーになります。
+
+ハンドラーは、ボディを次の規則で読み取ります。
+
+| 対象 | 規則 |
+| --- | --- |
+| 境界文字列 | リクエストの `Content-Type` ヘッダーの `boundary` パラメーター。ヘッダーのタイプは `multipart/form-data` です。タイプとパラメーター名では、大文字と小文字が区別されません。また、境界文字列を囲む引用符は取り除かれます。 |
+| 境界行 | `--` と境界文字列で構成される行。ボディの行は、CR LF で終わります。 |
+| パート | パートは、境界行の次から、次の境界行の前までです。最初の境界行より前の部分と、`--` で終わる境界行より後の部分は、読み飛ばされます。 |
+| パートのヘッダー | 最初の空行までの行。最初の `Content-Disposition` ヘッダーには、`form-data` と、`name="..."` の形式のパートの名前が必要です。`filename` などのほかのパラメーターと、ほかのヘッダーは、読み飛ばされます。 |
+| 内容 | 空行の次から、次の境界行の直前の行末までのバイト列 |
+
+この規則で読み取れないボディは次のとおりで、ハンドラーは、JSON として読み込めないボディと同じ応答を返します。
+
+- `Content-Type` ヘッダーがないリクエスト、タイプが異なるリクエスト、境界文字列のないリクエスト
+- `--` で終わる境界行のないボディ
+- 境界文字列の後にほかの文字がある境界行
+- `Content-Disposition` ヘッダーのないパート、`form-data` 以外のパート、引用符で囲んだ名前のないパート
+- データ型が配列以外の項目の、2つ目のパート
+- 文字列のパートの内容または名前が、UTF-8 として読み取れないバイト列の場合
+
+**バイト列。** `application/octet-stream` を記述すると、ボディはバイト列になります。この仕様には、スキーマが `{ type: string, format: binary }` の項目 [`$root`](#input) を記述します。入力では、バイト列を Base64 の文字列にして、`body` の値として保持します。一方、ボディがないリクエストと、ボディが空のリクエストでは、`body` のキーが省略されます。
+
+```yaml
+requestContentType: application/octet-stream
+input:
+  body:
+    $root:
+      required: true
+      schema: { type: string, format: binary }
+```
 
 ### `combination`
 
@@ -1026,6 +1085,9 @@ apitool generate-stubs --endpoint users.create --lang python --platform azure-fu
 - ボディがない場合と、ボディが `null` または空の文字列の場合、`body` は `{}` です。それ以外のボディは JSON として読み込み、その値をそのまま使用します。読み込めない場合は `body` キーが省略されるので、バリデーションコードが `type:body` で拒否します。
 - 項目 `$root` のある仕様では、ボディの文字列を JSON として読み取った値が、`body` の値になります。一方、ボディがないリクエスト、ボディが `null` または空の文字列のリクエスト、JSON として読み取れないボディでは、`body` のキーが省略されます。この場合、バリデーションコードは、理由 `required:$root` で入力を拒否します。
 - [`requestContentType`](#requestcontenttype) が `application/x-www-form-urlencoded` の仕様では、それ以外のボディを読み取り規則で読み取ります。この規則で読み取れないボディは、JSON として読み込めない場合と同じ扱いになります。
+- `requestContentType` が `multipart/form-data` の仕様では、それ以外のボディのバイト列を、パートの規則で読み取ります。この規則で読み取れないボディも、JSON として読み込めない場合と同じ扱いになります。
+- `requestContentType` が `application/octet-stream` の仕様では、ボディのバイト列を Base64 にした文字列が、`body` の値になります。
+- パートまたはバイト列のボディでは、AWS Lambda のハンドラーは、`isBase64Encoded` が `true` の場合に、Base64 からデコードしたバイト列を使用します。それ以外の場合は、ボディの文字列を UTF-8 にしたバイト列を使用します。一方、Azure Functions のハンドラーは、3つの言語とも、このボディをバイト列として読み込みます。
 - AWS Lambda では、`isBase64Encoded` が `true` の場合、ボディを Base64 からバイト列にデコードします。次に、そのバイト列を UTF-8 の文字列にデコードしてから読み込みます。デコードの対象は、標準の Base64 の文字とパディングで記述し、長さが4の倍数の文字列です。それ以外の文字列と、UTF-8 としてデコードできないバイト列は、JSON として読み込めない場合と同じ扱いになります。
 - Azure Functions では、TypeScript と Python のハンドラーがボディをバイト列として読み込み、UTF-8 の文字列にデコードします。UTF-8 としてデコードできないバイト列は、JSON として読み込めない場合と同じ扱いになります。Java のハンドラーは、Azure Functions のホストがデコードした `String` をボディとして受け取り、UTF-8 の確認は行いません。
 
@@ -1363,6 +1425,7 @@ protected Reply accepted(JobsStartValidator.Input input, JsonNode event, Context
 - `headers` は、レスポンスのヘッダーがある仕様に記録され、レスポンスの各ヘッダーの値の見本を、`responses` と同じキーで保持します。
 - 各ケースの `request` には、パス、クエリ、ヘッダーの項目の文字列が名前ごとに記録されます。リクエストの Cookie は、`Cookie` ヘッダーの文字列として記録されます。スタイルのあるクエリ項目を持つ仕様では、リクエストに複数回現れるクエリの名前に、文字列の配列が記録されます。`body` は、ボディの文字列か、ボディがないことを表す `null` です。
 - `base64: true` は、ボディを Base64 の文字列で送信するケースを表します。
+- `request` に `bytes: true` があるケースでは、`body` は、UTF-8 の文字列にならないボディのバイト列を Base64 にした文字列です。
 - `status` はハンドラーが返す必要のあるステータスで、`response` は応答する必要のあるコールバックを表します。受理するケースの `input` は、リクエストから作成される必要のある入力です。
 - `select` は、コールバックがリプライを返す仕様に記録され、そのケースで `accepted` が返す `output` のレスポンスの名前を表します。
 - ケースは、HTTP リクエストとして送信できるテストパターンから始まり、その後に、ハンドラー用に作成した次のケースがこの順に続きます。
@@ -1381,6 +1444,8 @@ protected Reply accepted(JobsStartValidator.Input input, JsonNode event, Context
     - 名前の大文字と小文字を変えたケースと、ヘッダーが空のケース
     - データ型が `string` 以外の Cookie に、JSON として読み込めない文字列を指定したケース
   - ボディが `null`、空の文字列、`{`、`[]` のケースと、ボディを Base64 で送信するケース
+  - バイト列のボディでは、文字列のボディのケース
+  - パートのボディでは、規則の各行のケースと、規則で読み取れないボディの種類ごとのケース。ほかに、項目にない名前のパート、各項目の2つ目のパート、ファイルの内容が文字列のボディのケースがあります。
   - スタイルが `csv` のクエリ項目ごとに、空の文字列を指定したケース。また、スタイルが `deepObject` のクエリ項目ごとに、同じ位置を2回記述したケース
   - スタイルが `deepObject` で、スキーマに `nullable: true` があるクエリ項目ごとに、項目名に文字列 `null` を指定したケース
   - スタイルが `deepObject` のクエリ項目ごとと、フォーム形式のボディについて、読み取り規則の行ごとに 1 つのケース。これらのケースは、宣言したプロパティをすべて持ち、各配列に 2 つの要素を持つ値から作成します。その値でリクエストが受理されない場合は、最初の受理するケースの値を使用します。
@@ -1476,7 +1541,7 @@ Python のテストは、次のリクエストも送信します。
 | レスポンスの `contentType` | `content` の下のメディアタイプ |
 | `status: default` | `default` のレスポンス |
 | クエリ項目の `style` | パラメーターの `style` と `explode`。`form` は `style: form` と `explode: true`、`csv` は `style: form` と `explode: false`、`deepObject` は `style: deepObject` と `explode: true` になります。 |
-| `requestContentType` | リクエストボディのメディアタイプ。データ型がオブジェクトまたは配列のフィールドには、そのメディアタイプの `encoding` に `style: deepObject` と `explode: true` が出力されます。 |
+| `requestContentType` | リクエストボディのメディアタイプ。フォーム形式では、データ型がオブジェクトまたは配列のフィールドに対して、そのメディアタイプの `encoding` に `style: deepObject` と `explode: true` が出力されます。また、バイト列を含むボディは、例のない形で出力されます。 |
 | エンドポイントの `summary`、`tags`、`deprecated` | オペレーションの同じキー |
 | エンドポイントの `description` | オペレーションの `description` の先頭。パターン表の前に出力されます。 |
 | レスポンスの `description` | レスポンスの `description` |

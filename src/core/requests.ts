@@ -1,9 +1,26 @@
 import type { ErrorItem } from "./errors.js";
-import { fieldText, formPairs, formSteps, formText, INDEX, type Pair, readFields, readText, writePairs } from "./forms.js";
+import { fieldText, formPairs, formSteps, formText, INDEX, type Pair, type Read, readFields, readText, writePairs } from "./forms.js";
 import { findViolation, isWellFormed, judgeInput } from "./judge.js";
 import { outputRows, validBase } from "./matrix.js";
 import type { Pattern } from "./patterns.js";
-import { BINARY_SAMPLE, bodyForm, hasReplies, type Item, type Json, type Platform, responsesOf, rootItem, type Schema, type Spec, styleElement } from "./schema.js";
+import {
+  BINARY_SAMPLE,
+  BINARY_TYPE,
+  bodyForm,
+  FORM_TYPE,
+  hasReplies,
+  isBinary,
+  type Item,
+  type Json,
+  MULTIPART_TYPE,
+  partSchema,
+  type Platform,
+  responsesOf,
+  rootItem,
+  type Schema,
+  type Spec,
+  styleElement,
+} from "./schema.js";
 import { baseValue, undeclaredName } from "./values.js";
 import { enter, holds, NO_WAY, type Way } from "./depth.js";
 
@@ -16,6 +33,8 @@ export interface WireRequest {
   query: { [name: string]: string | string[] };
   header: { [name: string]: string };
   body: string | null;
+  /** Present (true) when `body` is the Base64 text of the bytes of the body, which are no UTF-8 text. */
+  bytes?: true;
 }
 
 export interface RequestCase {
@@ -88,6 +107,146 @@ function parseJson(text: string): { ok: true; value: Json } | { ok: false } {
   } catch {
     return { ok: false };
   }
+}
+
+const trimmed = (text: string): string => text.replace(/^[ \t]+|[ \t]+$/g, "");
+
+/** The bytes of `text` in UTF-8, as a text with one character for each byte. */
+const toBytes = (text: string): string => Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join("");
+
+/** The text that `bytes` hold in UTF-8, or `undefined` for bytes that are no UTF-8 text. */
+function fromBytes(bytes: string): string | undefined {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(bytes, (byte) => byte.charCodeAt(0)));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The bytes of the body of `request`, as a text with one character for each byte. */
+const bodyBytes = (request: WireRequest): string => (request.bytes ? atob(request.body as string) : toBytes(request.body as string));
+
+/** Puts `bytes` into `request` as its body: as text where they are UTF-8 text, else as Base64 text. */
+function putBytes(request: WireRequest, bytes: string): void {
+  const text = fromBytes(bytes);
+  delete request.bytes;
+  request.body = text ?? btoa(bytes);
+  if (text === undefined) request.bytes = true;
+}
+
+/** The bytes that the Base64 text `text` holds, or `undefined` unless `text` is the Base64 text a handler writes for them. */
+function fromBase64(text: string): string | undefined {
+  try {
+    const bytes = atob(text);
+    return btoa(bytes) === text ? bytes : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The header of the content type of a request. */
+const CONTENT_TYPE = "Content-Type";
+/** The boundary that the built requests use. */
+const BOUNDARY = "apitool";
+
+/** The boundary of a multipart body, from the text of the header `Content-Type`; `undefined` where the text names another type or no boundary. */
+export function boundaryOf(type: string): string | undefined {
+  const [media, ...parameters] = type.split(";").map(trimmed);
+  if (asciiLower(media as string) !== MULTIPART_TYPE) return undefined;
+  const found = parameters.find((parameter) => asciiLower(parameter).startsWith("boundary="));
+  if (found === undefined) return undefined;
+  const text = found.slice("boundary=".length);
+  const boundary = text.length >= 2 && text.startsWith('"') && text.endsWith('"') ? text.slice(1, -1) : text;
+  return boundary === "" ? undefined : boundary;
+}
+
+/** The name of a part, from the lines of its headers: the parameter `name` of the first header `Content-Disposition`, which names `form-data`. */
+function partName(head: string): string | undefined {
+  for (const line of head.split("\r\n")) {
+    const colon = line.indexOf(":");
+    if (colon < 0 || asciiLower(line.slice(0, colon)) !== "content-disposition") continue;
+    const [kind, ...parameters] = line
+      .slice(colon + 1)
+      .split(";")
+      .map(trimmed);
+    if (asciiLower(kind as string) !== "form-data") return undefined;
+    const named = parameters.find((parameter) => parameter.length > 'name="'.length && parameter.startsWith('name="') && parameter.endsWith('"'));
+    return named === undefined ? undefined : fromBytes(named.slice('name="'.length, -1));
+  }
+  return undefined;
+}
+
+/**
+ * The parts of the multipart body `body`, whose bytes are one character each: a part starts after a line that holds
+ * "--" and the boundary, its headers end at the first empty line, and its content ends before the next such line.
+ * The text before the first of these lines is left out, and so is the text after the line that ends with "--".
+ * `undefined` for a body without that last line, and for a part without a name.
+ */
+export function multipartParts(body: string, boundary: string): Array<{ name: string; content: string }> | undefined {
+  const parts: Array<{ name: string; content: string }> = [];
+  for (const piece of `\r\n${body}`.split(`\r\n--${toBytes(boundary)}`).slice(1)) {
+    if (piece.startsWith("--")) return parts;
+    const end = piece.indexOf("\r\n\r\n");
+    const name = piece.startsWith("\r\n") && end >= 0 ? partName(piece.slice(2, end)) : undefined;
+    if (name === undefined) return undefined;
+    parts.push({ name, content: piece.slice(end + 4) });
+  }
+  return undefined;
+}
+
+/**
+ * The fields that the parts of a multipart body hold. A part belongs to the body item of its name, and a part of
+ * another name is left out. The bytes of a part become Base64 text for an item of bytes, and are read as UTF-8 text
+ * by the schema of the item otherwise. An array item takes one element from each of its parts. The rule cannot read
+ * a second part of another item, and a part whose bytes are no UTF-8 text.
+ */
+function multipartFields(spec: Spec, parts: Array<{ name: string; content: string }>): Read {
+  const fields = new Map<string, Json>();
+  for (const { name, content } of parts) {
+    const item = spec.items.find((candidate) => candidate.location === "body" && candidate.name === name);
+    if (!item) continue;
+    const schema = partSchema(item);
+    const text = isBinary(schema) ? btoa(content) : fromBytes(content);
+    if (text === undefined) return { ok: false };
+    const value = isBinary(schema) ? text : readText(text, schema);
+    if (item.schema.type === "array") fields.set(name, [...((fields.get(name) as Json[] | undefined) ?? []), value]);
+    else if (fields.has(name)) return { ok: false };
+    else fields.set(name, value);
+  }
+  return { ok: true, value: Object.fromEntries(fields) };
+}
+
+/** One part of a multipart body: the lines of its headers and its content, with one character for each byte. */
+interface Part {
+  head: string;
+  content: string;
+}
+
+/** The bytes of a multipart body with `parts`, one character each. */
+const multipartBody = (parts: Part[], boundary = BOUNDARY): string => `${parts.map((part) => `--${boundary}\r\n${part.head}\r\n\r\n${part.content}\r\n`).join("")}--${boundary}--\r\n`;
+
+/** The lines of the headers of a part named `name`; a part of bytes is written as a file. */
+const partHead = (name: string, file = false): string =>
+  `Content-Disposition: form-data; name="${toBytes(name)}"${file ? `; filename="${toBytes(name)}"\r\nContent-Type: ${BINARY_TYPE}` : ""}`;
+
+/** The parts that carry the fields `body` of a multipart body, or `undefined` where no part can carry a name or a value. */
+function fieldParts(spec: Spec, body: Json): Part[] | undefined {
+  if (!isObject(body)) return undefined;
+  const parts: Part[] = [];
+  for (const [name, value] of Object.entries(body)) {
+    const item = spec.items.find((candidate) => candidate.location === "body" && candidate.name === name);
+    const schema = item && partSchema(item);
+    if (!isWellFormed(name) || /["\r\n;]/.test(name)) return undefined;
+    for (const element of item?.schema.type === "array" && Array.isArray(value) ? value : [value]) {
+      const bytes = schema && isBinary(schema) && typeof element === "string" ? fromBase64(element) : undefined;
+      const text = schema?.type === "string" && typeof element === "string" ? element : JSON.stringify(element);
+      if (bytes === undefined && !isWellFormed(text)) return undefined;
+      const content = bytes ?? toBytes(text);
+      if (`\r\n${content}`.includes(`\r\n--${BOUNDARY}`)) return undefined;
+      parts.push({ head: partHead(name, schema !== undefined && isBinary(schema)), content });
+    }
+  }
+  return parts;
 }
 
 /** The pairs of the query of `request`, in order. */
@@ -166,6 +325,14 @@ export function decodeRequest(spec: Spec, request: WireRequest): Json {
       if (request.body === null || request.body === "") {
         // A request without a body holds no value for the item `$root`.
         if (rootItem(spec) === undefined) input.body = {};
+      } else if (spec.requestContentType === BINARY_TYPE) {
+        input.body = btoa(bodyBytes(request));
+      } else if (spec.requestContentType === MULTIPART_TYPE) {
+        const header = Object.keys(request.header).find((name) => asciiLower(name) === asciiLower(CONTENT_TYPE));
+        const boundary = header === undefined ? undefined : boundaryOf(request.header[header] as string);
+        const parts = boundary === undefined ? undefined : multipartParts(bodyBytes(request), boundary);
+        const read = parts && multipartFields(spec, parts);
+        if (read?.ok) input.body = read.value;
       } else if (spec.requestContentType === undefined) {
         const parsed = parseJson(request.body);
         if (parsed.ok) input.body = parsed.value;
@@ -239,7 +406,16 @@ function buildRequest(spec: Spec, input: Json): WireRequest | undefined {
     if (pairs.length > 0) request.header[COOKIE] = pairs.map((pair) => pair.join("=")).join("; ");
   }
   if (spec.locations.includes("body") && Object.hasOwn(input, "body")) {
-    if (spec.requestContentType === undefined) {
+    if (spec.requestContentType === BINARY_TYPE) {
+      const text = typeof input.body === "string" ? input.body : JSON.stringify(input.body);
+      if (!isWellFormed(text)) return undefined;
+      putBytes(request, (typeof input.body === "string" ? fromBase64(input.body) : undefined) ?? toBytes(text));
+    } else if (spec.requestContentType === MULTIPART_TYPE) {
+      const parts = fieldParts(spec, input.body as Json);
+      if (parts === undefined) return undefined;
+      putBytes(request, multipartBody(parts));
+      request.header[CONTENT_TYPE] = `${MULTIPART_TYPE}; boundary=${BOUNDARY}`;
+    } else if (spec.requestContentType === undefined) {
       request.body = JSON.stringify(input.body);
     } else {
       const text = formBody(input.body as Json);
@@ -508,8 +684,15 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
       if (typedCookie) add(withText(cookied, typedCookie, "abc"));
     }
     if (spec.locations.includes("body")) {
-      for (const body of [null, "", "{", "[]"]) add(derive(base, (request) => void (request.body = body)));
-      if (base.body !== null) add(base, true);
+      for (const body of [null, "", "{", "[]"]) {
+        add(
+          derive(base, (request) => {
+            delete request.bytes;
+            request.body = body;
+          }),
+        );
+      }
+      if (base.body !== null && !base.bytes) add(base, true);
     }
     for (const item of spec.items) {
       // An empty text, which the style csv reads as an empty array.
@@ -543,7 +726,7 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
       for (const pairs of ruleVariants(writePairs(item.name, value) as Pair[], writePairs(item.name, value, true) as Pair[], false, { [item.name]: value })) add(put(pairs));
     }
     const fields = (decodeRequest(spec, base) as { body?: Json }).body;
-    if (spec.requestContentType !== undefined && typeof base.body === "string" && isObject(fields)) {
+    if (spec.requestContentType === FORM_TYPE && typeof base.body === "string" && isObject(fields)) {
       const full = Object.fromEntries(spec.items.filter((item) => item.location === "body").map((item): [string, Json] => [item.name, fullValue(item.schema)]));
       const written = (body: Json, indexed: boolean): Pair[] | undefined => {
         const text = formBody(body, indexed);
@@ -576,6 +759,21 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
         add(derive(base, (request) => void (request.body = `${base.body}&${broken}`)));
       }
     }
+  }
+
+  if (base && spec.requestContentType === BINARY_TYPE) {
+    // A body sent as text, whose bytes are those of the text in UTF-8.
+    const text = derive(base, (request) => putBytes(request, toBytes("aé")));
+    add(text);
+    add(text, true);
+  }
+  if (base && spec.requestContentType === MULTIPART_TYPE) {
+    const sent = multipartCases(spec, base);
+    for (const request of sent) add(request);
+    // Bodies of text, which a platform may deliver as they are or as Base64 text: the last of the requests where it is text, and a body without a part.
+    const text = sent.at(-1);
+    if (text && !text.bytes) add(text, true);
+    add(derive(base, (request) => putBytes(request, multipartBody([]))), true);
   }
 
   for (const rule of spec.rules) {
@@ -616,7 +814,7 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
     }
   }
   const baseBody = base?.body;
-  if (base && typeof baseBody === "string") {
+  if (base && typeof baseBody === "string" && !base.bytes) {
     // U+FEFF before the body lies outside the white space of JSON, so the text fails to parse.
     last.push(derive(base, (request) => void (request.body = `﻿${baseBody}`)));
   }
@@ -636,6 +834,128 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
     }
   }
   return cases;
+}
+
+/** The requests that show each row of the reading of a multipart body, on the accepted request `base`. */
+function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
+  const send = (parts: Part[], from = base): WireRequest => {
+    const request = structuredClone(from);
+    putBytes(request, multipartBody(parts));
+    return request;
+  };
+  const accepts = (request: WireRequest): boolean => responseOf(spec, decodeRequest(spec, request)).response === "accepted";
+  const fields = (decodeRequest(spec, base) as { body?: Json }).body as Json;
+  const full = Object.fromEntries(spec.items.filter((item) => item.location === "body").map((item): [string, Json] => [item.name, fullValue(item.schema)]));
+  // A body that holds a part of each item, where the request stays accepted with it.
+  const parts = [full, fields].map((body) => fieldParts(spec, body)).find((candidate) => candidate !== undefined && candidate.length > 0 && accepts(send(candidate)));
+  if (parts === undefined) return [];
+  const isFile = (part: Part): boolean => part.head.includes("filename=");
+  const whole = send(parts);
+  const out: WireRequest[] = [whole];
+
+  // The header of the content type: its name and its type without regard to case, the parameters around the boundary, and texts without a boundary of the body.
+  const typed = (text: string | undefined, name = CONTENT_TYPE): WireRequest => {
+    const request = structuredClone(whole);
+    delete request.header[CONTENT_TYPE];
+    if (text !== undefined) request.header[name] = text;
+    return request;
+  };
+  out.push(typed(`${MULTIPART_TYPE}; boundary=${BOUNDARY}`, asciiLower(CONTENT_TYPE)), typed(undefined));
+  for (const text of [
+    `Multipart/Form-Data; Boundary=${BOUNDARY}`,
+    `${MULTIPART_TYPE}; boundary="${BOUNDARY}"`,
+    `${MULTIPART_TYPE};charset=utf-8;boundary=${BOUNDARY} ; apitool=x`,
+    `${MULTIPART_TYPE} ;\tboundary=${BOUNDARY}`,
+    MULTIPART_TYPE,
+    `${MULTIPART_TYPE}; boundary=`,
+    `${MULTIPART_TYPE}; boundary=""`,
+    `${MULTIPART_TYPE}; boundary="`,
+    `${MULTIPART_TYPE}; xboundary=${BOUNDARY}`,
+    `${MULTIPART_TYPE}x; boundary=${BOUNDARY}`,
+    `application/json; boundary=${BOUNDARY}`,
+    `${MULTIPART_TYPE}; boundary=${BOUNDARY.slice(0, -1)}`,
+    `${MULTIPART_TYPE}; boundary=${BOUNDARY}x`,
+  ]) {
+    out.push(typed(text));
+  }
+
+  // The lines of the boundary: text before the first and after the last, a body that ends without the last, and line ends of another kind.
+  const raw = multipartBody(parts);
+  const last = `--${BOUNDARY}--\r\n`;
+  const body = (bytes: string): WireRequest => {
+    const request = structuredClone(whole);
+    putBytes(request, bytes);
+    return request;
+  };
+  for (const bytes of [
+    `apitool\r\n${raw}`,
+    `apitool${raw}`,
+    `${raw}apitool`,
+    raw.slice(0, -2),
+    raw.slice(0, -last.length),
+    `${raw.slice(0, -last.length)}--${BOUNDARY}\r\n`,
+    raw.replaceAll("\r\n", "\n"),
+    raw.replace(`--${BOUNDARY}\r\n`, `--${BOUNDARY} \r\n`),
+  ]) {
+    out.push(body(bytes));
+  }
+
+  // The headers and the content of one part: the first part of text, else the first part.
+  const at = Math.max(0, parts.findIndex((part) => !isFile(part)));
+  const chosen = parts[at] as Part;
+  const swapped = (part: Part): WireRequest => send(parts.map((other, index) => (index === at ? part : other)));
+  const lines = chosen.head.split("\r\n");
+  const line = lines[0] as string;
+  const value = line.slice(line.indexOf(":") + 2);
+  const quoted = value.split("; ")[1] as string;
+  const name = quoted.slice('name="'.length, -1);
+  for (const head of [
+    [`content-disposition: ${value}`, ...lines.slice(1)],
+    [`CONTENT-DISPOSITION:${value.replaceAll("; ", ";")}`, ...lines.slice(1)],
+    [`Content-Disposition:\t${value.replaceAll("; ", " ;\t")} `, ...lines.slice(1)],
+    ["Content-Type: text/plain", line],
+    [line, "X-Apitool: x"],
+    ["apitool", line],
+    [`Content-Disposition: Form-Data; ${quoted}`],
+    [`Content-Disposition: form-data; filename="apitool"; ${quoted}`],
+    [`Content-Disposition: form-data; ${quoted}; filename="apitool"`],
+    [`X-Content-Disposition: form-data; name="apitool_x"`, line],
+    [`Content-Disposition: form-data; name="apitool_x"`, line],
+    [`Content-Disposition: attachment; ${quoted}`],
+    ["Content-Disposition: form-data"],
+    [`Content-Disposition: form-data; name=${name}`],
+    [`Content-Disposition: form-data; name="${name}`],
+    ['Content-Disposition: form-data; name="'],
+    [`Content-Disposition: form-data; NAME="${name}"`],
+    [`Content-Disposition: form-data; x${quoted}`],
+    ['Content-Disposition: form-data; name="ÿ"'],
+    ["Content-Type: text/plain"],
+    [""],
+  ]) {
+    out.push(swapped({ head: head.join("\r\n"), content: chosen.content }));
+  }
+  for (const content of ["", `${chosen.content}\r\n`, `${chosen.content}\r\n--`, `a--${BOUNDARY}`, "ÿ", toBytes("aé"), "abc", '"1"', "1"]) {
+    out.push(swapped({ head: chosen.head, content }));
+  }
+
+  // A text that is no JSON in the part of an item of another type than string.
+  const typedPart = parts.find((part) => {
+    const item = spec.items.find((candidate) => candidate.location === "body" && candidate.name === partName(part.head));
+    return item !== undefined && partSchema(item).type !== "string";
+  });
+  if (typedPart) out.push(send(parts.map((other) => (other === typedPart ? { head: other.head, content: "abc" } : other))));
+
+  // Parts of other names, which the reading leaves out, and a second part of each item.
+  out.push(send([...parts, { head: partHead("apitool_x"), content: "ÿ" }]), send([{ head: partHead(""), content: "a" }, ...parts]));
+  const recased = [asciiUpper(name), asciiLower(name)].find((other) => other !== name);
+  if (recased !== undefined) out.push(swapped({ head: chosen.head.replace(quoted, `name="${recased}"`), content: chosen.content }));
+  for (const part of parts) {
+    if (parts.find((other) => other.head === part.head) === part) out.push(send([...parts, part]));
+  }
+  // Each file with a content of text, so that the body is text.
+  const texts = send(parts.map((part) => (isFile(part) ? { head: part.head, content: "a" } : part)));
+  out.push(texts);
+  return out;
 }
 
 /** The status a case gives for the response with the status `default`: the first from 500 on that no response of `output` has. */

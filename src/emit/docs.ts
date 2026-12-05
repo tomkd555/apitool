@@ -2,7 +2,7 @@ import { stringify } from "yaml";
 import { fail } from "../core/errors.js";
 import { type ItemNode, itemNode, type Row } from "../core/matrix.js";
 import { translatePattern } from "../core/regex.js";
-import { contentTypeOf, type Definition, definitionSchema, type Item, JSON_TYPE, type Json, type ResponseDef, responsesOf, rootItem, type Schema, type SecurityScheme, type Spec, targetParts } from "../core/schema.js";
+import { contentTypeOf, type Definition, definitionSchema, hasFormBody, isBinary, type Item, JSON_TYPE, partSchema, type Json, type ResponseDef, responsesOf, rootItem, type Schema, type SecurityScheme, type Spec, targetParts } from "../core/schema.js";
 import type { GeneratedFile } from "./code.js";
 
 export interface Endpoint {
@@ -246,7 +246,7 @@ function operation({ spec, rows }: Endpoint): JsonObject {
   if (spec.locations.includes("body")) {
     const items = spec.items.filter((item) => item.location === "body");
     // The fields of a form body that hold an object or an array are written with brackets.
-    const bracketed = spec.requestContentType === undefined ? [] : items.filter((item) => item.schema.type === "object" || item.schema.type === "array");
+    const bracketed = hasFormBody(spec) ? items.filter((item) => item.schema.type === "object" || item.schema.type === "array") : [];
     const described = (item: Item): Schema => {
       const schema = { ...item.schema };
       if (item.description !== undefined) schema.description = item.description;
@@ -257,12 +257,14 @@ function operation({ spec, rows }: Endpoint): JsonObject {
     const whole: Schema = root ? described(root) : { type: "object", properties: items.map((item) => ({ name: item.name, schema: described(item) })), required: items.filter((item) => item.required).map((item) => item.name) };
     // A row without the item `$root` is a request without a body, which has no example.
     const shown = root ? rows.filter((row) => Object.hasOwn(row.input, "body")) : rows;
+    // Bytes have no JSON value that an example could show.
+    const binary = items.some((item) => isBinary(partSchema(item)));
     out.requestBody = {
       required: items.some((item) => item.required),
       content: {
         [spec.requestContentType ?? JSON_TYPE]: {
           schema: jsonSchema(whole, spec.definitions),
-          examples: Object.fromEntries(shown.map((row) => [`P${row.no}`, { summary: row.row, value: row.input.body ?? {} }])),
+          ...(binary ? {} : { examples: Object.fromEntries(shown.map((row) => [`P${row.no}`, { summary: row.row, value: row.input.body ?? {} }])) }),
           ...(bracketed.length === 0 ? {} : { encoding: Object.fromEntries(bracketed.map((item) => [item.name, { style: "deepObject", explode: true }])) }),
         },
       },

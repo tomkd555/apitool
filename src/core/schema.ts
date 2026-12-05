@@ -225,7 +225,7 @@ export interface Spec {
   /** The URLs of the servers that offer the endpoint, in file order. Present only when the spec file has the key. */
   servers?: string[];
   /** Present for a spec whose body is form text in place of JSON. */
-  requestContentType?: typeof FORM_TYPE;
+  requestContentType?: typeof FORM_TYPE | typeof MULTIPART_TYPE | typeof BINARY_TYPE;
   /** The definitions of the spec file, in file order, each with its schema on the sides that refer to it. */
   definitions?: Definition[];
 }
@@ -247,7 +247,13 @@ export const hasStyles = (spec: Spec): boolean => spec.items.some((item) => item
 export const styleElement = (item: Item): Schema => (item.schema.type === "array" ? item.schema.items : item.schema);
 
 /** Whether the body of a request is form text. */
-export const hasFormBody = (spec: Spec): boolean => spec.locations.includes("body") && spec.requestContentType !== undefined;
+export const hasFormBody = (spec: Spec): boolean => spec.locations.includes("body") && spec.requestContentType === FORM_TYPE;
+
+/** Whether a value of `schema` is the Base64 text of bytes, where the schema stands for a part of a multipart body or for a body of bytes. */
+export const isBinary = (schema: Schema): boolean => schema.type === "string" && schema.formatHint === "binary";
+
+/** The schema of one part of the item of a multipart body: the elements of an array, else the schema of the item. */
+export const partSchema = (item: Item): Schema => (item.schema.type === "array" ? item.schema.items : item.schema);
 
 /** The items whose value the decoding rule builds from pairs of a name and a text: the items of the style deepObject and the fields of a form body. */
 export function decodedItems(spec: Spec): Item[] {
@@ -311,6 +317,7 @@ export function targetParts(target: string): { kind: "accepted" | "rejected" | "
 /** The content type that a response with a body is written with. */
 export const contentTypeOf = (def: ResponseDef): string => def.contentType ?? JSON_TYPE;
 
+export const MULTIPART_TYPE = "multipart/form-data";
 export const TEXT_TYPE = "text/plain";
 export const BINARY_TYPE = "application/octet-stream";
 
@@ -322,7 +329,7 @@ export function bodyForm(def: ResponseDef): "json" | "text" | "binary" {
 /** The value of the header `content-type` of a response with a body. A text is written as UTF-8, and the header says so. */
 export const headerTypeOf = (def: ResponseDef): string => (bodyForm(def) === "text" ? `${TEXT_TYPE}; charset=utf-8` : contentTypeOf(def));
 
-/** The sample body of a binary response in the request case file: the Base64 text of the bytes 00 FF 61, which are no UTF-8 text. */
+/** The sample of bytes in the test values and in the request case file: the Base64 text of the bytes 00 FF 61, which are no UTF-8 text. */
 export const BINARY_SAMPLE = "AP9h";
 
 /** The response of the status `default`, where the spec has one. */

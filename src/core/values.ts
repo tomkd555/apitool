@@ -12,7 +12,7 @@ import {
 } from "./decimal.js";
 import { findViolation } from "./judge.js";
 import { compilePattern } from "./regex.js";
-import type { ArraySchema, Discriminator, Json, NumericSchema, ObjectSchema, Schema, StringSchema, UnionSchema } from "./schema.js";
+import { type ArraySchema, BINARY_SAMPLE, type Discriminator, type Json, type NumericSchema, type ObjectSchema, type Schema, type StringSchema, type UnionSchema } from "./schema.js";
 import { enter, fits, holds, levelsOf, NO_WAY, type Way } from "./depth.js";
 
 /** One value a pattern-table row tries for an item. */
@@ -238,6 +238,8 @@ export function baseValue(schema: Schema, way: Way = NO_WAY): Json {
         return dateTimeOf(length ?? 20) as string;
       }
       if (schema.format === "uuid") return "00000000-0000-4000-8000-000000000000";
+      // A request carries bytes, which a handler gives as Base64 text.
+      if (schema.formatHint === "binary" && schema.minLength === undefined && schema.maxLength === undefined) return BINARY_SAMPLE;
       return "a".repeat(schema.minLength ?? 1);
     case "boolean":
       return schema.const ?? true;

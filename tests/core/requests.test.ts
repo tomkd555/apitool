@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseSpec } from "../../src/core/load.js";
-import type { Pattern } from "../../src/core/patterns.js";
+import { buildMatrix } from "../../src/core/matrix.js";
+import { buildPatterns, type Pattern } from "../../src/core/patterns.js";
 import * as requests from "../../src/core/requests.js";
 import type { Json, Platform } from "../../src/core/schema.js";
 import { fixtureSpec } from "../helpers.js";
@@ -819,5 +820,130 @@ describe("requestsJson for responses with text and bytes", () => {
     { name: "a sample of each kind in the order of the responses", fixture: "response.mixed", expected: { accepted: { id: 0 }, rejected: "a", "rule:no-note-for-raw": "a", table: "a", archive: "AP9h" } },
   ])("returns $name", ({ fixture, expected }) => {
     expect(JSON.parse(requests.requestsJson(fixtureSpec(fixture), [])).responses).toEqual(expected);
+  });
+});
+
+describe("boundaryOf", () => {
+  it.each([
+    { name: "the boundary of a multipart type", type: "multipart/form-data; boundary=abc", expected: "abc" },
+    { name: "the boundary without its quotes", type: 'multipart/form-data; boundary="a b"', expected: "a b" },
+    { name: "the boundary among other parameters, without the spaces and tabs around it", type: "multipart/form-data;charset=utf-8 ;\tboundary=abc ; x=y", expected: "abc" },
+    { name: "the boundary for a type and a parameter name in another case", type: "Multipart/Form-Data; BOUNDARY=aBc", expected: "aBc" },
+    { name: "one quote as a boundary", type: 'multipart/form-data; boundary="', expected: '"' },
+    { name: "undefined for a type without a boundary", type: "multipart/form-data", expected: undefined },
+    { name: "undefined for an empty boundary", type: "multipart/form-data; boundary=", expected: undefined },
+    { name: "undefined for an empty boundary in quotes", type: 'multipart/form-data; boundary=""', expected: undefined },
+    { name: "undefined for a parameter whose name ends in boundary", type: "multipart/form-data; xboundary=abc", expected: undefined },
+    { name: "undefined for another type", type: "multipart/mixed; boundary=abc", expected: undefined },
+    { name: "undefined for a longer type name", type: "multipart/form-datax; boundary=abc", expected: undefined },
+  ])("returns $name", ({ type, expected }) => {
+    expect(requests.boundaryOf(type)).toBe(expected);
+  });
+});
+
+describe("decodeRequest for a multipart body", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+requestContentType: multipart/form-data
+input:
+  body:
+    file: { required: false, schema: { type: string, format: binary } }
+    title: { required: false, schema: { type: string } }
+    size: { required: false, schema: { type: integer } }
+    tags: { required: false, schema: { type: array, items: { type: integer } } }
+    files: { required: false, schema: { type: array, items: { type: string, format: binary } } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const part = (name: string, content: string, head = `Content-Disposition: form-data; name="${name}"`): string => `--b\r\n${head}\r\n\r\n${content}\r\n`;
+  const END = "--b--\r\n";
+  const sent = (body: string | null, more: Partial<requests.WireRequest> = {}): requests.WireRequest => ({ path: {}, query: {}, header: { "Content-Type": "multipart/form-data; boundary=b" }, body, ...more });
+
+  it.each<{ name: string; request: requests.WireRequest; expected: Json }>([
+    { name: "the text of a string part", request: sent(part("title", "1") + END), expected: { title: "1" } },
+    { name: "the JSON value of a part of another type", request: sent(part("size", "5") + END), expected: { size: 5 } },
+    { name: "the text of a part of another type that is no JSON", request: sent(part("size", "abc") + END), expected: { size: "abc" } },
+    { name: "the Base64 text of the bytes of a part of bytes", request: sent(part("file", "aaa") + END), expected: { file: "YWFh" } },
+    { name: "one element for each part of an array item", request: sent(part("tags", "1") + part("tags", "2") + END), expected: { tags: [1, 2] } },
+    { name: "an array of one element for one part of an array item", request: sent(part("tags", "1") + END), expected: { tags: [1] } },
+    { name: "the Base64 text of each part of an array of bytes", request: sent(part("files", "a") + part("files", "b") + END), expected: { files: ["YQ==", "Yg=="] } },
+    { name: "no field for a part of another name", request: sent(part("other", "a") + part("title", "a") + END), expected: { title: "a" } },
+    { name: "no field for a body without a part", request: sent(END), expected: {} },
+    { name: "no field for a request without a body", request: sent(null, { header: {} }), expected: {} },
+    { name: "the content with the line end before a line that starts with two hyphens", request: sent(part("title", "a\r\n--x") + END), expected: { title: "a\r\n--x" } },
+    { name: "the parts after the text before the first boundary line", request: sent(`aaa\r\n${part("title", "a")}${END}aaa`), expected: { title: "a" } },
+    { name: "the part under the first header Content-Disposition, in any case", request: sent(part("", "a", 'X: y\r\ncontent-disposition: Form-Data; filename="x"; name="title"\r\nContent-Disposition: form-data; name="size"') + END), expected: { title: "a" } },
+    { name: "the bytes of a body given as Base64 text", request: sent(btoa(part("file", "\u00ff") + END), { bytes: true }), expected: { file: "/w==" } },
+    { name: "the header of the content type found without regard to case", request: sent(part("title", "a") + END, { header: { "CONTENT-TYPE": "multipart/form-data; boundary=b" } }), expected: { title: "a" } },
+  ])("returns $name", ({ request, expected }) => {
+    expect(requests.decodeRequest(spec, request)).toEqual({ body: expected });
+  });
+
+  it.each<{ name: string; request: requests.WireRequest }>([
+    { name: "a second part of an item that is no array", request: sent(part("title", "a") + part("title", "b") + END) },
+    { name: "a part of text whose bytes are no UTF-8 text", request: sent(btoa(part("title", "\u00ff") + END), { bytes: true }) },
+    { name: "a request without the header of the content type", request: sent(part("title", "a") + END, { header: {} }) },
+    { name: "a body with another boundary", request: sent((part("title", "a") + END).replaceAll("--b", "--c")) },
+    { name: "a body without the last boundary line", request: sent(part("title", "a")) },
+    { name: "a boundary line with a space after the boundary", request: sent(part("title", "a").replace("--b\r\n", "--b \r\n") + END) },
+    { name: "line ends of one character", request: sent((part("title", "a") + END).replaceAll("\r\n", "\n")) },
+    { name: "a part without headers", request: sent(part("", "a", "") + END) },
+    { name: "a part without the header Content-Disposition", request: sent(part("", "a", "Content-Type: text/plain") + END) },
+    { name: "a part of another disposition than form-data", request: sent(part("", "a", 'Content-Disposition: attachment; name="title"') + END) },
+    { name: "a part without a name", request: sent(part("", "a", "Content-Disposition: form-data") + END) },
+    { name: "a part with a name outside quotes", request: sent(part("", "a", "Content-Disposition: form-data; name=title") + END) },
+    { name: "a part with a name of one quote", request: sent(part("", "a", 'Content-Disposition: form-data; name="') + END) },
+    { name: "a part whose name is no UTF-8 text", request: sent(btoa(part("\u00ff", "a") + END), { bytes: true }) },
+  ])("returns no body for $name", ({ request }) => {
+    expect(requests.decodeRequest(spec, request)).toEqual({});
+  });
+});
+
+describe("decodeRequest for a body of bytes", () => {
+  const spec = fixtureSpec("request.binary");
+  const sent = (body: string | null, bytes = false): requests.WireRequest => ({ path: { name: "a" }, query: {}, header: {}, body, ...(bytes ? { bytes: true as const } : {}) });
+
+  it.each<{ name: string; request: requests.WireRequest; expected: Json }>([
+    { name: "the Base64 text of the bytes of a text body in UTF-8", request: sent("a\u00e9"), expected: { body: "YcOp" } },
+    { name: "the Base64 text of a body given as bytes", request: sent("AP9h", true), expected: { body: "AP9h" } },
+    { name: "no body for a request without a body", request: sent(null), expected: {} },
+    { name: "no body for an empty body", request: sent(""), expected: {} },
+  ])("returns $name", ({ request, expected }) => {
+    expect(requests.decodeRequest(spec, request)).toEqual({ path: { name: "a" }, header: {}, ...(expected as object) });
+  });
+});
+
+describe("requestCases for bodies of parts and of bytes", () => {
+  const casesOf = async (name: string): Promise<requests.RequestCase[]> => {
+    const spec = fixtureSpec(name);
+    return requests.requestCases(spec, await buildPatterns(spec, buildMatrix(spec)));
+  };
+
+  it.each([
+    { name: "the first request as bytes for a body of bytes", fixture: "request.binary", read: (cases: requests.RequestCase[]) => [cases[0]?.request.body, cases[0]?.request.bytes], expected: ["AP9h", true] },
+    {
+      name: "an accepted text body with the mark base64 for a body of bytes",
+      fixture: "request.binary",
+      read: (cases: requests.RequestCase[]) => cases.filter((entry) => entry.base64).map((entry) => [entry.request.body, entry.response, (entry.input as { body: Json }).body]),
+      expected: [["a\u00e9", "accepted", "YcOp"]],
+    },
+    { name: "the first request as bytes for a part of bytes", fixture: "request.multipart", read: (cases: requests.RequestCase[]) => cases[0]?.request.bytes, expected: true },
+    {
+      name: "an accepted and a rejected text body with the mark base64 for a multipart body",
+      fixture: "request.multipart",
+      read: (cases: requests.RequestCase[]) => cases.filter((entry) => entry.base64).map((entry) => entry.response),
+      expected: ["accepted", "rejected"],
+    },
+    { name: "no request of bytes with the mark base64", fixture: "request.multipart", read: (cases: requests.RequestCase[]) => cases.filter((entry) => entry.base64 && entry.request.bytes), expected: [] },
+    {
+      name: "the content type with the boundary on a built multipart request",
+      fixture: "request.multipart",
+      read: (cases: requests.RequestCase[]) => cases[0]?.request.header,
+      expected: { "Content-Type": "multipart/form-data; boundary=apitool" },
+    },
+  ])("returns $name", async ({ fixture, read, expected }) => {
+    expect(read(await casesOf(fixture))).toEqual(expected);
   });
 });

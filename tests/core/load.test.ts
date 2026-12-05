@@ -943,7 +943,7 @@ describe("parseSpec requestContentType", () => {
   });
 
   it.each([
-    { name: "a type outside the list", text: typed("multipart/form-data"), error: formatError("requestContentType") },
+    { name: "a type outside the list", text: typed("text/xml"), error: formatError("requestContentType") },
     {
       name: "the form type for a spec without a body",
       text: `endpoint: sample.check\nmethod: GET\npath: /sample\nrequestContentType: application/x-www-form-urlencoded\n${OUTPUT}`,
@@ -1552,5 +1552,45 @@ describe("bodyForm and headerTypeOf", () => {
     { name: "binary and the type as written for application/octet-stream", def: { schema, contentType: "application/octet-stream" }, expected: ["binary", "application/octet-stream"] },
   ])("return $name", ({ def, expected }) => {
     expect([bodyForm(def), headerTypeOf(def)]).toEqual(expected);
+  });
+});
+
+describe("parseSpec with a body of parts or of bytes", () => {
+  const spec = (type: string, body: string, header = ""): string => `endpoint: sample.check\nmethod: POST\npath: /sample\nrequestContentType: ${type}\ninput:\n${header}  body:\n${body}\n${OUTPUT}`;
+  const FILE = "    a: { required: true, schema: { type: string, format: binary } }";
+  const ROOT = "    $root: { required: true, schema: { type: string, format: binary } }";
+  const root = (schema: string): string => spec("application/octet-stream", `    $root: { required: true, schema: ${schema} }`);
+  const part = (schema: string): string => spec("multipart/form-data", `    a: { required: false, schema: ${schema} }`);
+
+  it.each([
+    { name: "multipart/form-data for a spec with body items", text: spec("multipart/form-data", FILE), expected: "multipart/form-data" },
+    { name: "multipart/form-data for an array of bytes", text: part("{ type: array, items: { type: string, format: binary } }"), expected: "multipart/form-data" },
+    { name: "multipart/form-data for a part with an object", text: part("{ type: object, properties: { b: { type: string, format: binary, minLength: 1 } } }"), expected: "multipart/form-data" },
+    { name: "application/octet-stream for the item $root of bytes", text: spec("application/octet-stream", ROOT), expected: "application/octet-stream" },
+  ])("returns $name", ({ text, expected }) => {
+    expect(load.parseSpec(text).requestContentType).toBe(expected);
+  });
+
+  it.each([
+    { name: "the item $root in a multipart body", text: spec("multipart/form-data", ROOT), error: formatError("input.body.$root") },
+    { name: "a multipart body beside the header item Content-Type", text: spec("multipart/form-data", FILE, "  header:\n    content-type: { required: false, schema: { type: string } }\n"), error: formatError("input.header.content-type") },
+    { name: "a part of bytes with a length", text: part("{ type: string, format: binary, maxLength: 4 }"), error: formatError("input.body.a.schema") },
+    { name: "a nullable part of bytes", text: part("{ type: string, format: binary, nullable: true }"), error: formatError("input.body.a.schema") },
+    { name: "an array of bytes with an enum", text: part("{ type: array, items: { type: string, format: binary, enum: [a] } }"), error: formatError("input.body.a.schema") },
+    { name: "application/octet-stream for a body of items", text: spec("application/octet-stream", FILE), error: formatError("requestContentType") },
+    { name: "application/octet-stream for a root string without the format binary", text: root("{ type: string }"), error: formatError("input.body.$root.schema") },
+    { name: "application/octet-stream for a root object", text: root("{ type: object }"), error: formatError("input.body.$root.schema") },
+    {
+      name: "application/octet-stream for root bytes with a pattern",
+      text: spec("application/octet-stream", '    $root: { required: true, examples: { valid: a, invalid: b }, schema: { type: string, format: binary, pattern: "^a" } }'),
+      error: formatError("input.body.$root.schema"),
+    },
+    {
+      name: "multipart/form-data for a spec without a body",
+      text: `endpoint: sample.check\nmethod: GET\npath: /sample\nrequestContentType: multipart/form-data\n${OUTPUT}`,
+      error: formatError("requestContentType"),
+    },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
   });
 });

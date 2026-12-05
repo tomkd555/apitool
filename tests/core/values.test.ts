@@ -746,3 +746,13 @@ describe("baseValue of a schema written as not", () => {
     expect(values.baseValue(schema)).toBe(expected);
   });
 });
+
+describe("baseValue of a string with the format binary", () => {
+  it.each<{ name: string; schema: Schema; expected: string }>([
+    { name: "the Base64 text of the sample bytes", schema: { type: "string", formatHint: "binary" }, expected: "AP9h" },
+    { name: "a text of the least length for a schema with a length", schema: { type: "string", formatHint: "binary", minLength: 2 }, expected: "aa" },
+    { name: "the letter a for another format", schema: { type: "string", formatHint: "byte" }, expected: "a" },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toBe(expected);
+  });
+});

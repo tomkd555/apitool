@@ -88,7 +88,7 @@ output:
 | `deprecated` | no | `true` or `false`: whether the endpoint is deprecated |
 | `security` | no | The security schemes that grant access to the endpoint |
 | `servers` | no | The URLs of the servers that offer the endpoint |
-| `requestContentType` | no | `application/json`, which is the default, or `application/x-www-form-urlencoded`: the form of the request body |
+| `requestContentType` | no | The form of the request body: `application/json`, which is the default, `application/x-www-form-urlencoded`, `multipart/form-data` or `application/octet-stream` |
 | `combination` | no | `2` or `3`; the default is `2` |
 | `language` | no | `typescript`, `python` or `java`: the language of the generated code |
 | `platform` | no | `aws-lambda` or `azure-functions`: the platform of the generated handler |
@@ -207,13 +207,19 @@ servers:
 
 ### `requestContentType`
 
-The form of the request body. The default is `application/json`. With `application/x-www-form-urlencoded`, a handler reads the body as form text, and the validation code is the same for both values. A spec with this key has `body` under `input`.
+The form of the request body. The default is `application/json`. The other values are these 3:
+
+- `application/x-www-form-urlencoded`
+- `multipart/form-data`
+- `application/octet-stream`
+
+A handler reads the body in the form of the value, and the validation code judges the same input under each value. A spec with this key has `body` under `input`.
 
 ```yaml
 requestContentType: application/x-www-form-urlencoded
 ```
 
-A handler reads form text by this decoding rule:
+**Form text.** With `application/x-www-form-urlencoded`, a handler reads the body by this decoding rule:
 
 | Part | Rule |
 | --- | --- |
@@ -234,6 +240,59 @@ The rule cannot read these bodies, and the handler then answers as for a JSON bo
 - array indices with a gap, such as `a[1]=1` without `a[0]`
 
 A name outside the bracket form, such as `a[b`, is a field with that whole name. A form body has no text for `null`, an empty array, an empty object, and a property name that is empty, that is a number or that holds `[` or `]`.
+
+**Parts.** With `multipart/form-data`, each item under `body` is a part of the body, under the name of the item.
+
+```yaml
+requestContentType: multipart/form-data
+input:
+  body:
+    file:
+      required: true
+      schema: { type: string, format: binary }
+    title:
+      required: true
+      schema: { type: string }
+    tags:
+      required: false
+      schema: { type: array, items: { type: string } }
+```
+
+- An item of bytes has the schema `{ type: string, format: binary }`, written without other keywords and without `nullable`. The validator input holds the bytes of its part as Base64 text.
+- The content of another part is read as UTF-8 text by the schema of its item. Under the type `string` the text stays as received, and under another type it is read as JSON.
+- An array item takes one element from each part of its name, in the order of the parts. Its `items` schema reads each part.
+- A part whose name matches no item is left out.
+- The item `$root` is an error in such a spec, and so is a header item named `Content-Type`.
+
+A handler reads the body by this rule:
+
+| Part | Rule |
+| --- | --- |
+| Boundary | The parameter `boundary` of the request header `Content-Type`, whose type is `multipart/form-data`. The type and the parameter name match without regard to case, and quotes around the boundary are removed. |
+| Boundary line | A line that holds `--` and the boundary. The lines of the body end with CR LF. |
+| Parts | A part starts after a boundary line and ends before the next one. The text before the first boundary line is left out, and so is the text after the boundary line that ends with `--`. |
+| Headers of a part | The lines up to the first empty line. The first header `Content-Disposition` names `form-data` and holds the name of the part as `name="..."`. Its other parameters, such as `filename`, and the other headers are left out. |
+| Content | The bytes after the empty line, up to the line end before the next boundary line |
+
+The rule cannot read these bodies, and the handler then answers as for a JSON body that fails to parse:
+
+- a request without the header `Content-Type`, with another type or without a boundary
+- a body without the boundary line that ends with `--`
+- a boundary line with other text after the boundary
+- a part without the header `Content-Disposition`, with another disposition than `form-data` or without a name in quotes
+- a second part for an item of another type than array
+- a part of text, or a name, whose bytes are no UTF-8 text
+
+**Bytes.** With `application/octet-stream`, the body is bytes. The spec has the item [`$root`](#input) with the schema `{ type: string, format: binary }`, and the validator input holds the bytes as Base64 text under `body`. A request without a body, or with an empty one, has no `body`.
+
+```yaml
+requestContentType: application/octet-stream
+input:
+  body:
+    $root:
+      required: true
+      schema: { type: string, format: binary }
+```
 
 ### `combination`
 
@@ -1026,6 +1085,9 @@ The handler builds the input object of [Input validation](#input-validation), wi
 - `body`: a request whose body is absent, `null` or empty text gives `{}`. Other body text is read as JSON, and the value is used as it is. When the text fails to parse as JSON, the handler omits the `body` key. The validator then rejects the input with `type:body`.
 - `body` with the item `$root`: the JSON value of the body text becomes the value of `body`. The handler leaves the `body` key out for a request whose body is absent, `null` or empty text, and for text that fails to parse as JSON. The validator then rejects the input with `required:$root`.
 - `body` with the [`requestContentType`](#requestcontenttype) `application/x-www-form-urlencoded`: other body text is read by the decoding rule. A body that the rule cannot read counts as text that fails to parse as JSON.
+- `body` with the `requestContentType` `multipart/form-data`: the bytes of another body are read by the rule for parts. A body that the rule cannot read counts as text that fails to parse as JSON.
+- `body` with the `requestContentType` `application/octet-stream`: the Base64 text of the bytes of the body becomes the value of `body`.
+- For a body of parts or of bytes, the AWS Lambda handler takes the bytes that the Base64 text holds when `isBase64Encoded` is `true`, and the bytes of the body text in UTF-8 otherwise. The Azure Functions handlers of the three languages read such a body as bytes.
 - AWS Lambda: when `isBase64Encoded` is `true`, the handler first decodes the body from Base64 and then decodes the bytes as UTF-8 text. The handler decodes text in the standard Base64 alphabet with padding, whose length is a multiple of 4. Any other text, and bytes that fail to decode as UTF-8, count as text that fails to parse as JSON.
 - Azure Functions: the TypeScript and Python handlers read the body as bytes and decode them as UTF-8 text. Bytes that fail to decode as UTF-8 count as text that fails to parse as JSON. The Java handler takes the body as the `String` that the Azure Functions host has decoded, and doesn't run a UTF-8 check of its own.
 
@@ -1327,7 +1389,7 @@ A project that uses a handler needs the library of its platform, besides the lib
 
 - `responses` holds one sample body for each response of the spec that has a body: `accepted`, `rejected`, `rule:<id>` for each rule with a `response`, and each response under a name of your own by that name. The sample of a response of `application/octet-stream` is the Base64 text of its bytes.
 - `headers`, present for a spec with response headers, holds one sample value for each header of each response, under the same names as `responses`.
-- In each case, `request` holds the text of the path, query and header items by name, and `body` holds the body text or `null` for no body. The cookies of a request are the text of its header `Cookie`. In a spec with a styled query item, a query name that the request repeats has a list of texts. `base64: true` marks a case whose body is sent as Base64 text. `status` is the status that the handler must give, and `response` names the callback that must answer. `input`, present on accepted cases, is the validator input the request must produce.
+- In each case, `request` holds the text of the path, query and header items by name, and `body` holds the body text or `null` for no body. The cookies of a request are the text of its header `Cookie`. In a spec with a styled query item, a query name that the request repeats has a list of texts. `base64: true` marks a case whose body is sent as Base64 text. With `bytes: true` in `request`, `body` holds the Base64 text of the bytes of a body that is no UTF-8 text. `status` is the status that the handler must give, and `response` names the callback that must answer. `input`, present on accepted cases, is the validator input the request must produce.
 - `select`, present where the callbacks return a reply, names the response of `output` that `accepted` returns in the case.
 - The cases start with the test patterns that can be sent as an HTTP request. The cases built for the handler follow in this order:
   - the first case rejected for header items alone, with the header name in upper case and in lower case
@@ -1345,6 +1407,8 @@ A project that uses a handler needs the library of its platform, besides the lib
     - a name in another case, and the empty header
     - a text that is no JSON for a cookie of another type than `string`
   - the bodies `null`, empty text, `{` and `[]`, and a body in Base64
+  - for a body of bytes, a body of text
+  - for a multipart body, one case for each row of its rule and for each kind of body that the rule cannot read, parts of other names, a second part of each item, and a body whose files hold text
   - the empty text for each query item of the style `csv`, and a place written twice for each query item of the style `deepObject`
   - the text `null` under the item name for each query item of the style `deepObject` whose schema has `nullable: true`
   - for each query item of the style `deepObject` and for a form body, one case for each row of the decoding rule. The cases start from a value that holds every declared property and 2 elements in each array. When the handler rejects a request with that value, they start from the value of the first accepted case.
@@ -1439,7 +1503,7 @@ The document is OpenAPI 3.1.0, or 3.2.0 when an endpoint has the method `QUERY`.
 | `contentType` of a response | The media type under `content` |
 | `status: default` | The response `default` |
 | `style` of a query item | `style` and `explode` of the parameter: `style: form` with `explode: true` for `form`, `style: form` with `explode: false` for `csv`, and `style: deepObject` with `explode: true` for `deepObject` |
-| `requestContentType` | The media type of the request body. Each field of the type object or array has `style: deepObject` and `explode: true` in the `encoding` of that media type. |
+| `requestContentType` | The media type of the request body. For a form body, each field of the type object or array has `style: deepObject` and `explode: true` in the `encoding` of that media type. A body that holds bytes is written without examples. |
 | `summary`, `tags` and `deprecated` of the endpoint | The same keys of the operation |
 | `description` of the endpoint | The start of the `description` of the operation, before the pattern table |
 | `description` of a response | The `description` of the response |

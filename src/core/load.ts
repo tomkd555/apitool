@@ -28,6 +28,9 @@ import {
   type OAuthFlow,
   type ObjectSchema,
   JSON_TYPE,
+  MULTIPART_TYPE,
+  isBinary,
+  partSchema,
   TEXT_TYPE,
   BINARY_TYPE,
   type NamedOutput,
@@ -1371,7 +1374,7 @@ class Loader {
     servers?.forEach((url, index) => {
       if (/[\s{}]/.test(url)) this.error(["servers", index], 'Write a URL without white space, "{" and "}" in "servers".');
     });
-    const requestContentType = lookup(root, "requestContentType") === undefined ? JSON_TYPE : this.member(root, "requestContentType", [], [JSON_TYPE, FORM_TYPE]);
+    const requestContentType = lookup(root, "requestContentType") === undefined ? JSON_TYPE : this.member(root, "requestContentType", [], [JSON_TYPE, FORM_TYPE, MULTIPART_TYPE, BINARY_TYPE]);
 
     const rawDefinitions = lookup(root, "definitions");
     const written = rawDefinitions === undefined ? undefined : this.map(rawDefinitions, ["definitions"]);
@@ -1466,6 +1469,27 @@ class Loader {
       if (rootItem(spec)) this.error(["input", "body", ROOT], 'Write the item "$root" for a body of JSON. A form body has its fields as items.');
       else if (locations.includes("body")) spec.requestContentType = FORM_TYPE;
       else this.error(["requestContentType"], 'Write "requestContentType" for a spec with "body" under "input".');
+    }
+    const bodyItems = items.filter((item) => item.location === "body");
+    // A handler gives the bytes of a part or of a body as Base64 text, which the keywords of a string cannot judge.
+    const bytes = (schema: Schema): boolean =>
+      isBinary(schema) && schema.type === "string" && !schema.nullable && (schema.minLength ?? schema.maxLength ?? schema.enum ?? schema.pattern ?? schema.format ?? schema.const) === undefined;
+    const BYTES_MESSAGE = 'Write "{ type: string, format: binary }" without other keywords for bytes.';
+    if (requestContentType === MULTIPART_TYPE) {
+      const typed = items.find((item) => item.location === "header" && asciiLower(item.name) === "content-type");
+      if (rootItem(spec)) this.error(["input", "body", ROOT], 'Write the parts of a multipart body as items. The item "$root" stands for a body of JSON or of bytes.');
+      else if (!locations.includes("body")) this.error(["requestContentType"], 'Write "requestContentType" for a spec with "body" under "input".');
+      else if (typed) this.error(["input", "header", typed.name], 'Leave the header "Content-Type" out of the items of a spec with a multipart body. The handler reads the boundary from it.');
+      else spec.requestContentType = MULTIPART_TYPE;
+      for (const item of bodyItems) {
+        if (isBinary(partSchema(item)) && !bytes(partSchema(item))) this.error(["input", "body", item.name, "schema"], BYTES_MESSAGE);
+      }
+    }
+    if (requestContentType === BINARY_TYPE) {
+      const whole = rootItem(spec);
+      if (!whole) this.error(["requestContentType"], `Write the item "$root" under "body" for the "requestContentType" ${BINARY_TYPE}.`);
+      else if (!bytes(whole.schema)) this.error(["input", "body", ROOT, "schema"], BYTES_MESSAGE);
+      else spec.requestContentType = BINARY_TYPE;
     }
     // The decoding rule reads the text of a place by the one type of its schema.
     for (const item of decodedItems(spec)) {

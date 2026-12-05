@@ -1,0 +1,31 @@
+endpoint: request.binary
+method: PUT
+path: /blobs/{name}
+requestContentType: application/octet-stream
+input:
+  path:
+    name:
+      required: true
+      schema: { type: string, minLength: 1 }
+  header:
+    X-Checksum:
+      required: false
+      schema: { type: string, minLength: 1 }
+  body:
+    $root:
+      required: true
+      schema: { type: string, format: binary }
+output:
+  accepted:
+    status: 200
+    schema:
+      type: object
+      required: [size]
+      properties:
+        size: { type: integer }
+  rejected:
+    status: 400
+    schema:
+      type: object
+      properties:
+        message: { type: string }
