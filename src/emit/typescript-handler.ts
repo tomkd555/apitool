@@ -234,18 +234,21 @@ function shapeParts(schema: Schema): string[] {
     if (items !== undefined) parts.push(`items: ${items}`);
   }
   if (schema.type === "object") {
-    const properties = propertyShapes(schema.properties);
-    if (properties !== undefined) parts.push(properties);
     const other = typeof schema.additionalProperties === "object" ? shapeOf(schema.additionalProperties) : undefined;
+    const properties = propertyShapes(schema.properties, other !== undefined);
+    if (properties !== undefined) parts.push(properties);
     if (other !== undefined) parts.push(`other: ${other}`);
   }
   return parts;
 }
 
-/** The entry `properties` of a shape for the named schemas whose texts are read as JSON, or `undefined` when there is none. */
-function propertyShapes(properties: Array<{ name: string; schema: Schema }>): string | undefined {
+/**
+ * The entry `properties` of a shape for the named schemas whose texts are read as JSON, or `undefined` when there is
+ * none. With `all`, a string has an entry too: the other properties of its object are read as JSON.
+ */
+function propertyShapes(properties: Array<{ name: string; schema: Schema }>, all = false): string | undefined {
   const shapes = properties.flatMap((property) => {
-    const shape = shapeOf(property.schema);
+    const shape = shapeOf(property.schema) ?? (all ? "AS_TEXT" : undefined);
     return shape === undefined ? [] : [`[${quote(property.name)}, ${shape}]`];
   });
   return shapes.length === 0 ? undefined : `properties: new Map([${shapes.join(", ")}])`;

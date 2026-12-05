@@ -31,6 +31,8 @@ input:
       required: false
       schema:
         type: object
+        properties:
+          name: { type: string, minLength: 1 }
         additionalProperties: { type: integer, minimum: 0 }
     items:
       required: false

@@ -310,16 +310,19 @@ function stylesOf(spec: Spec): Styles {
 function shapeOf(schema: Schema): string | undefined {
   if (schema.type === "string") return undefined;
   const items = schema.type === "array" ? shapeOf(schema.items) : undefined;
-  const properties = schema.type === "object" ? propertyShapes(schema.properties) : undefined;
   const other = schema.type === "object" && typeof schema.additionalProperties === "object" ? shapeOf(schema.additionalProperties) : undefined;
+  const properties = schema.type === "object" ? propertyShapes(schema.properties, other !== undefined) : undefined;
   if (items === undefined && properties === undefined && other === undefined) return "AS_JSON";
   return `shape(true, ${items ?? "null"}, ${properties ?? "Map.of()"}, ${other ?? "null"})`;
 }
 
-/** The Java expression of the map of the shapes of the named schemas whose texts are read as JSON, or `undefined` when there is none. */
-function propertyShapes(properties: Array<{ name: string; schema: Schema }>): string | undefined {
+/**
+ * The Java expression of the map of the shapes of the named schemas whose texts are read as JSON, or `undefined` when
+ * there is none. With `all`, a string has an entry too: the other properties of its object are read as JSON.
+ */
+function propertyShapes(properties: Array<{ name: string; schema: Schema }>, all = false): string | undefined {
   const shapes = properties.flatMap((property) => {
-    const shape = shapeOf(property.schema);
+    const shape = shapeOf(property.schema) ?? (all ? "AS_TEXT" : undefined);
     return shape === undefined ? [] : [`Map.entry(${quote(property.name)}, ${shape})`];
   });
   return shapes.length === 0 ? undefined : `Map.ofEntries(${shapes.join(", ")})`;
