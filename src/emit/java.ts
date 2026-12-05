@@ -1,8 +1,8 @@
-import { refersToItself, schemasOf } from "../core/depth.js";
+import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { findViolation } from "../core/judge.js";
 import { outputRows } from "../core/matrix.js";
 import { translatePattern } from "../core/regex.js";
-import { camelName, className, type Definition, type Json, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
+import { camelName, className, type Definition, definitionSchema, type Json, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 import { handlerFiles, handlerTestFiles } from "./java-handler.js";
@@ -153,7 +153,7 @@ class Types {
   /** Takes the name of each definition before the names that items and responses derive. */
   nameDefinitions(definitions: Definition[]): void {
     for (const definition of definitions) {
-      const root = rootOf(definition);
+      const root = definitionSchema(definition);
       const mode: Mode = definition.input === undefined ? "write" : definition.output === undefined ? "read" : "both";
       this.defined.set(definition.name, { name: this.names.take(definition.name), wrapped: !named(root) && refersToItself(root), mode, root });
     }
@@ -165,13 +165,12 @@ class Types {
    * type of its own: its method reads the Java type of the value.
    */
   define(definition: Definition): void {
-    const root = rootOf(definition);
+    const root = definitionSchema(definition);
     const { name, wrapped, mode } = this.defined.get(definition.name) as Defined;
     const path = ["#", definition.name];
     const doc = `The definition {@code ${definition.name}} of the spec.`;
     if (root.type === "object") {
-      const judged = root.additionalProperties;
-      this.record(path, root.properties, root.required, mode, { name, doc, closed: judged === false, ...(judged ? { additional: judged } : {}) });
+      this.record(path, root.properties, root.required, mode, { name, doc, ...objectOptions(root.additionalProperties) });
     } else if (root.type === "anyOf" || root.type === "oneOf") {
       this.union(root, path, mode, name, doc);
     } else if (wrapped) {
@@ -336,26 +335,30 @@ class Types {
     return { type: typed.type, reader: (depth) => `nullable(${typed.reader(depth)})`, call: (node) => `${node}.isNull() ? null : ${typed.call(node)}` };
   }
 
+  /** The method reference and the call expression of the static method `name` of the validator. */
+  private method(name: string): { reader: () => string; call: (node: string) => string } {
+    return { reader: () => `${this.owner}::${name}`, call: (node) => `${this.owner}.${name}(${node})` };
+  }
+
   /** `own` reads the schema of a definition as a schema without the mark of the definition. */
   private typedValue(schema: Schema, path: string[], mode: Mode, own = false): { type: string; reader: (depth: number) => string; call: (node: string) => string } {
     const reads = mode !== "write";
     if (schema.definition !== undefined && !own) {
       const { name, wrapped, root } = this.defined.get(schema.definition) as Defined;
-      const method = { reader: () => `${this.owner}::read${name}`, call: (node: string) => `${this.owner}.read${name}(${node})` };
-      return { type: named(root) || wrapped ? name : this.valueOf(schema.definition).type, ...method };
+      return { type: named(root) || wrapped ? name : this.valueOf(schema.definition).type, ...this.method(`read${name}`) };
     }
     switch (schema.type) {
       case "any":
         if (reads) this.uses.any = true;
-        return { type: "JsonNode", reader: () => `${this.owner}::any`, call: (node) => `${this.owner}.any(${node})` };
+        return { type: "JsonNode", ...this.method("any") };
       case "string":
-        return { type: "String", reader: () => `${this.owner}::string`, call: (node) => `${this.owner}.string(${node})` };
+        return { type: "String", ...this.method("string") };
       case "integer":
-        return { type: "Long", reader: () => `${this.owner}::integer`, call: (node) => `${this.owner}.integer(${node})` };
+        return { type: "Long", ...this.method("integer") };
       case "number":
-        return { type: "Double", reader: () => `${this.owner}::number`, call: (node) => `${this.owner}.number(${node})` };
+        return { type: "Double", ...this.method("number") };
       case "boolean":
-        return { type: "Boolean", reader: () => `${this.owner}::bool`, call: (node) => `${this.owner}.bool(${node})` };
+        return { type: "Boolean", ...this.method("bool") };
       case "array": {
         this.uses.list = true;
         const element = this.annotations(schema.items, mode).map((line) => `${line} `);
@@ -367,14 +370,13 @@ class Types {
         };
       }
       case "object": {
-        const judged = schema.additionalProperties;
-        const name = this.record(path, schema.properties, schema.required, mode, { closed: judged === false, ...(judged ? { additional: judged } : {}) });
-        return { type: name, reader: () => `${this.owner}::read${name}`, call: (node) => `${this.owner}.read${name}(${node})` };
+        const name = this.record(path, schema.properties, schema.required, mode, objectOptions(schema.additionalProperties));
+        return { type: name, ...this.method(`read${name}`) };
       }
       case "anyOf":
       case "oneOf": {
         const name = this.union(schema, path, mode);
-        return { type: name, reader: () => `${this.owner}::read${name}`, call: (node) => `${this.owner}.read${name}(${node})` };
+        return { type: name, ...this.method(`read${name}`) };
       }
     }
   }
@@ -402,8 +404,7 @@ class Types {
       const options = { name: `Member${index + 1}`, qualified: `${name}.Member${index + 1}`, into: nested, implements: [name] };
       permits.push(options.qualified);
       if (member.type === "object") {
-        const judged = member.additionalProperties;
-        this.record(memberPath, member.properties, member.required, mode, { ...options, closed: judged === false, ...(judged ? { additional: judged } : {}) });
+        this.record(memberPath, member.properties, member.required, mode, { ...options, ...objectOptions(member.additionalProperties) });
       } else {
         this.record(memberPath, [{ name: "value", schema: member }], ["value"], mode, { ...options, wrapped: true });
       }
@@ -883,7 +884,7 @@ const READ_LEVELS = [
   "    /** Reads a value of 100 levels of arrays and objects at most with {@code reader}. */",
   "    private static <T> Reader<T> shallow(Reader<T> reader) {",
   "        return node -> {",
-  "            if (levels(node) > 100) {",
+  `            if (levels(node) > ${LEVEL_LIMIT}) {`,
   "                throw new Mismatch();",
   "            }",
   "            return reader.read(node);",
@@ -1085,12 +1086,11 @@ const READ_ARRAY = [
   "    }",
 ];
 
-function usesType(schema: Schema, type: Schema["type"]): boolean {
-  return schemasOf(schema).some((part) => part.type === type);
-}
+/** The record options of an object whose `additionalProperties` is `judged`: closed for `false`, else the schema of the other properties. */
+const objectOptions = (judged: false | Schema | undefined): { closed: boolean; additional?: Schema } => ({ closed: judged === false, ...(judged ? { additional: judged } : {}) });
 
-/** The schema that the code of a definition is written from. The schemas of its 2 sides hold the same constraints. */
-const rootOf = (definition: Definition): Schema => (definition.input ?? definition.output) as Schema;
+/** The types of the schemas at or under the input items of `spec`. */
+const inputTypes = (spec: Spec): Set<Schema["type"]> => new Set(spec.items.flatMap((item) => schemasOf(item.schema)).map((schema) => schema.type));
 
 function header(spec: Spec): string {
   return `// Generated by apitool from the spec of ${spec.endpoint}. Do not edit.`;
@@ -1213,9 +1213,8 @@ function declareTypes(spec: Spec, owner: string) {
 }
 
 /** Whether the validator of `spec` has the `bool` reader and the `integer` reader. */
-function readersOf(spec: Spec): { bool: boolean; integer: boolean } {
-  const schemas = spec.items.map((item) => item.schema);
-  return { bool: schemas.some((schema) => usesType(schema, "boolean")), integer: schemas.some((schema) => usesType(schema, "integer")) };
+function readersOf(reached: Set<Schema["type"]>): { bool: boolean; integer: boolean } {
+  return { bool: reached.has("boolean"), integer: reached.has("integer") };
 }
 
 function validatorFile(spec: Spec): GeneratedFile {
@@ -1225,11 +1224,11 @@ function validatorFile(spec: Spec): GeneratedFile {
   const { types, inputRecords, definitionRecords, inputUses, outputRecords } = declareTypes(spec, owner);
 
   const uses = types.uses;
-  const inputSchemas = spec.items.map((item) => item.schema);
-  const needsString = inputSchemas.some((schema) => usesType(schema, "string"));
-  const { bool: needsBoolean, integer: needsInteger } = readersOf(spec);
-  const needsNumber = inputSchemas.some((schema) => usesType(schema, "number"));
-  const needsArray = inputSchemas.some((schema) => usesType(schema, "array"));
+  const reached = inputTypes(spec);
+  const needsString = reached.has("string");
+  const { bool: needsBoolean, integer: needsInteger } = readersOf(reached);
+  const needsNumber = reached.has("number");
+  const needsArray = reached.has("array");
   const customConstraint = uses.unique || uses.oneOfIntegers || uses.oneOfNumbers || uses.oneOf || uses.matches || uses.date || uses.uuid || uses.multiple || uses.decimalMultiple || uses.wellFormed || uses.finite || hasRules;
 
   const imports = new Set<string>(types.imports);
@@ -1751,7 +1750,7 @@ function testFile(spec: Spec): GeneratedFile {
   const finite = declared.types.uses.finite;
   const unique = declared.types.uses.unique;
   const w = new CodeWriter();
-  const readers = readersOf(spec);
+  const readers = readersOf(inputTypes(spec));
   const outputParts = Array.from({ length: Math.ceil(outputs.length / CASES_PER_METHOD) }, (_, index) => `outputs${index + 1}`);
   const methodNames = new Names(["patterns", "decidesPattern", "check", "outputs", ...outputParts, "decidesOutput", "returnsTemplateUnchanged", "readsBoolean", "readsSafeIntegers", "refusesUnsafeIntegers", "refusesNonFiniteNumbers", "comparesElements"]);
   const locationOf = (name: string): string => spec.items.find((item) => item.name === name)?.location as string;
@@ -2056,8 +2055,14 @@ export const javaEmitter: Emitter = {
 /** What the handlers of `java-handler.ts` share with the validator file. */
 export { header, lowerCamel, Names, PACKAGE, PACKAGE_PATH, quote, upperCamel };
 
-/** The record name of each rule with a response and of each other response, in that order. `body` tells whether the validator declares the record. */
-export function responseRecords(spec: Spec): Array<{ target: string; record: string; body: boolean }> {
-  const { outputs, responses } = declareTypes(spec, `${className(spec.endpoint)}Validator`);
-  return responses.map(({ target, record }) => ({ target, record, body: outputs.has(target) }));
+const recordsOf = new WeakMap<Spec, Array<{ target: string; record: string }>>();
+
+/** The record name of each rule with a response and of each other response, in that order. The files of one spec share the result. */
+export function responseRecords(spec: Spec): Array<{ target: string; record: string }> {
+  let found = recordsOf.get(spec);
+  if (found === undefined) {
+    found = declareTypes(spec, `${className(spec.endpoint)}Validator`).responses.map(({ target, record }) => ({ target, record }));
+    recordsOf.set(spec, found);
+  }
+  return found;
 }

@@ -1,7 +1,7 @@
 import { decOf } from "../core/decimal.js";
-import { refersToItself, schemasOf } from "../core/depth.js";
+import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { type Definition, responsesOf, type Rule, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
+import { definitionSchema, responsesOf, type Rule, type Schema, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
 import { outputRows } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
@@ -24,24 +24,15 @@ function regexLiteral(source: string): string {
   return `/${body === "" ? "(?:)" : body}/u`;
 }
 
-function usesFormat(schema: Schema, format: string): boolean {
-  return schemasOf(schema).some((part) => part.type === "string" && part.format === format);
-}
+const hasFormat = (format: string) => (part: Schema): boolean => part.type === "string" && part.format === format;
 
-function usesDecimalMultiple(schema: Schema): boolean {
-  return schemasOf(schema).some((part) => part.type === "number" && part.multipleOf !== undefined);
-}
+const hasDecimalMultiple = (part: Schema): boolean => part.type === "number" && part.multipleOf !== undefined;
 
-/** Whether a number schema inside `schema` has a `multipleOf` other than a power of ten. */
-function usesMantissa(schema: Schema): boolean {
-  return schemasOf(schema).some((part) => part.type === "number" && part.multipleOf !== undefined && decOf(part.multipleOf).m !== 1n);
-}
-
-/** The schema that the code of a definition is written from. The schemas of its 2 sides hold the same constraints. */
-const rootOf = (definition: Definition): Schema => (definition.input ?? definition.output) as Schema;
+/** Whether a number schema has a `multipleOf` other than a power of ten. */
+const hasMantissa = (part: Schema): boolean => part.type === "number" && part.multipleOf !== undefined && decOf(part.multipleOf).m !== 1n;
 
 function allSchemas(spec: Spec): Schema[] {
-  return [...spec.items.map((item) => item.schema), ...responsesOf(spec).flatMap(({ def }) => (def.schema ? [def.schema] : [])), ...(spec.definitions ?? []).map(rootOf)];
+  return [...spec.items.map((item) => item.schema), ...responsesOf(spec).flatMap(({ def }) => (def.schema ? [def.schema] : [])), ...(spec.definitions ?? []).map(definitionSchema)];
 }
 
 /** The names that a validator module uses for itself, among the names a definition may have. */
@@ -63,7 +54,7 @@ function placeOf(spec: Spec): Place {
   const definitions = spec.definitions ?? [];
   return {
     names: new Map(definitions.map(({ name }) => [name, MODULE_NAMES.includes(name) ? `${name}_` : name])),
-    roots: new Map(definitions.map((definition) => [definition.name, rootOf(definition)])),
+    roots: new Map(definitions.map((definition) => [definition.name, definitionSchema(definition)])),
     above: new Set(definitions.map(({ name }) => name)),
   };
 }
@@ -199,21 +190,20 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
     case "object": {
       const lines: string[] = [schema.additionalProperties === false ? "z.strictObject({" : "z.object({"];
       for (const property of schema.properties) {
-        const within = indent;
-        const judgedLines = zodLines(property.schema, `${within}  `, inside);
+        const judgedLines = zodLines(property.schema, `${indent}  `, inside);
         // The check of the levels runs first, so that no schema walks a value of more levels.
         const inner = place.levelled?.has(property.name)
           ? [
               "z",
-              `${within}    .unknown()`,
-              `${within}    .refine(isShallow)`,
+              `${indent}    .unknown()`,
+              `${indent}    .refine(isShallow)`,
               ...(judgedLines.length === 1
-                ? [`${within}    .pipe(${judgedLines[0] as string})`]
-                : [`${within}    .pipe(`, `${within}      ${judgedLines[0] as string}`, ...judgedLines.slice(1).map((line) => `    ${line}`), `${within}    )`]),
+                ? [`${indent}    .pipe(${judgedLines[0] as string})`]
+                : [`${indent}    .pipe(`, `${indent}      ${judgedLines[0] as string}`, ...judgedLines.slice(1).map((line) => `    ${line}`), `${indent}    )`]),
             ]
           : judgedLines;
         if (!schema.required.includes(property.name)) {
-          inner.push(`${within}    .optional()`);
+          inner.push(`${indent}    .optional()`);
         }
         inner.push(`${inner.pop() as string},`);
         lines.push(`${indent}  ${key(property.name)}: ${inner[0] as string}`, ...inner.slice(1));
@@ -229,7 +219,7 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
     case "anyOf":
     case "oneOf": {
       if (schema.discriminator !== undefined) {
-        const { propertyName, mapping } = schema.discriminator;
+        const { propertyName } = schema.discriminator;
         // Each member stands behind its keys: one member at most takes a value, the one that the property selects.
         const guarded = schema.members.map((part, at) => {
           const keys = keysOf(schema, at);
@@ -317,9 +307,7 @@ const STRING_HELPER = [
   "}",
 ];
 
-function usesPlainString(schema: Schema): boolean {
-  return schemasOf(schema).some((part) => part.type === "string" && part.enum === undefined);
-}
+const hasPlainString = (part: Schema): boolean => part.type === "string" && part.enum === undefined;
 
 const LEVELS_HELPER = [
   "/** The arrays and objects among `values`. */",
@@ -330,7 +318,7 @@ const LEVELS_HELPER = [
   "/** Whether `value` holds 100 levels of arrays and objects at most. */",
   "function isShallow(value: unknown): boolean {",
   "  const under = (row: object[]): object[] => holders(row.flatMap((holder) => Object.values(holder)));",
-  "  return Array.from({ length: 100 }).reduce<object[]>(under, holders([value])).length === 0;",
+  `  return Array.from({ length: ${LEVEL_LIMIT} }).reduce<object[]>(under, holders([value])).length === 0;`,
   "}",
 ];
 
@@ -361,32 +349,32 @@ export function header(spec: Spec): string {
 
 function validatorFile(spec: Spec): GeneratedFile {
   const w = new CodeWriter();
-  const schemas = allSchemas(spec);
+  const reachable = [...new Set(allSchemas(spec).flatMap(schemasOf))];
 
   w.line(header(spec));
   w.line('import { z } from "zod";');
   w.line();
-  const helper = (lines: string[], uses: (schema: Schema) => boolean): void => {
-    if (schemas.some(uses)) w.block(lines).line();
+  const helper = (lines: string[], uses: (part: Schema) => boolean): void => {
+    if (reachable.some(uses)) w.block(lines).line();
   };
-  helper(STRING_HELPER, usesPlainString);
-  helper(FORMAT_HELPERS.calendar as string[], (schema) => usesFormat(schema, "date") || usesFormat(schema, "date-time"));
-  helper(FORMAT_HELPERS["date-time"] as string[], (schema) => usesFormat(schema, "date-time"));
-  helper(FORMAT_HELPERS.uuid as string[], (schema) => usesFormat(schema, "uuid"));
-  helper(PLACES_HELPER, usesDecimalMultiple);
-  helper(MULTIPLE_HELPER, usesMantissa);
+  helper(STRING_HELPER, hasPlainString);
+  helper(FORMAT_HELPERS.calendar as string[], (part) => hasFormat("date")(part) || hasFormat("date-time")(part));
+  helper(FORMAT_HELPERS["date-time"] as string[], hasFormat("date-time"));
+  helper(FORMAT_HELPERS.uuid as string[], hasFormat("uuid"));
+  helper(PLACES_HELPER, hasDecimalMultiple);
+  helper(MULTIPLE_HELPER, hasMantissa);
   if (spec.items.some((item) => refersToItself(item.schema))) w.block(LEVELS_HELPER).line();
 
   const place = placeOf(spec);
   const above = new Set<string>();
   for (const definition of spec.definitions ?? []) {
     const name = place.names.get(definition.name) as string;
-    const lines = ownLines(rootOf(definition), "", { ...place, above });
+    const lines = ownLines(definitionSchema(definition), "", { ...place, above });
     lines.push(`${lines.pop() as string};`);
     // TypeScript infers no type for a constant that refers below through `z.lazy`, so its type is written out.
     const written = lines.some((line) => line.includes("z.lazy("));
     w.line(`/** The definition \`${definition.name}\` of the spec. */`);
-    if (written) w.line(`export type ${name} = ${ownType(rootOf(definition), place)};`);
+    if (written) w.line(`export type ${name} = ${ownType(definitionSchema(definition), place)};`);
     w.line(`export const ${name}${written ? `: z.ZodType<${name}>` : ""} = ${lines[0] as string}`);
     for (const line of lines.slice(1)) w.line(line);
     if (!written) w.line().line(`export type ${name} = z.infer<typeof ${name}>;`);
@@ -585,16 +573,16 @@ function testFile(spec: Spec): GeneratedFile {
   const outputSchemas = new Map<string, string>();
   const others = spec.output.others.map((other) => other.name);
   for (const { target } of outputs) {
-    const id = target.startsWith("rule:") ? target.slice("rule:".length) : undefined;
+    const { kind, name } = targetParts(target);
     if (others.includes(target)) outputSchemas.set(target, `otherResponseSchemas[${quote(target)}]`);
-    else outputSchemas.set(target, id === undefined ? `${target}Schema` : `ruleResponseSchemas[${quote(id)}]`);
+    else outputSchemas.set(target, kind === "rule" ? `ruleResponseSchemas[${quote(name)}]` : `${target}Schema`);
   }
   const imported = [
     ...(outputSchemas.has("accepted") ? ["acceptedSchema"] : []),
     ...(hasRules ? ["inputSchema"] : []),
     ...([...outputSchemas.keys()].some((target) => others.includes(target)) ? ["otherResponseSchemas"] : []),
     ...(outputSchemas.has("rejected") ? ["rejectedSchema"] : []),
-    ...([...outputSchemas.keys()].some((target) => target.startsWith("rule:")) ? ["ruleResponseSchemas"] : []),
+    ...([...outputSchemas.keys()].some((target) => targetParts(target).kind === "rule") ? ["ruleResponseSchemas"] : []),
     "validate",
   ];
   w.line(`import { ${imported.join(", ")} } from ${quote(`./${spec.endpoint}.validator.js`)};`);

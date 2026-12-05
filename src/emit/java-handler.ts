@@ -1,6 +1,6 @@
-import { className, hasReplies, hasStyles, JSON_TYPE, type Item, type Location, type Platform, type ResponseDef, responsesOf, type Schema, type Spec } from "../core/schema.js";
-import { schemasOf } from "../core/depth.js";
-import { CodeWriter, type GeneratedFile } from "./code.js";
+import { className, contentTypeOf, defaultResponse, hasFormBody, hasReplies, hasStyles, type Item, type Location, type Platform, type ResponseDef, responsesOf, type Schema, type Spec, styleElement, targetParts } from "../core/schema.js";
+import { shapedDefinitions } from "../core/depth.js";
+import { CodeWriter, featuresOf, type Features, type GeneratedFile, replyHolds, stylesOf } from "./code.js";
 import { header, lowerCamel, Names, PACKAGE, PACKAGE_PATH, quote, responseRecords } from "./java.js";
 
 /** A response of the spec as a reply type of the handler. */
@@ -20,22 +20,17 @@ interface Model {
   validator: string;
   /** The class of the handler. */
   owner: string;
-  /** The rules with a response. `reply` is the record of the reply where the callbacks return a reply. */
-  rules: Array<{ id: string; record: string; method: string; status: number; reply: string }>;
-  /** The record of the reply of `rejected`. */
-  rejected: string;
-  /** Where the callbacks return a reply: the responses a `Reply` holds, and the replies of the rules. */
+  /** The rules with a response. `reply` is the reply of the rule where the callbacks return a reply. */
+  rules: Array<{ id: string; record: string; method: string; status: number; def: ResponseDef; reply: Reply }>;
+  /** The reply of `rejected`. */
+  rejected: Reply;
+  /** Where the callbacks return a reply: the responses a `Reply` holds. */
   replies: Reply[];
-  ruleReplies: Reply[];
 }
 
 function names(spec: Spec, suffix: string): Model {
   const validator = `${className(spec.endpoint)}Validator`;
   const records = new Map(responseRecords(spec).map((entry) => [entry.target, entry]));
-  const rules = spec.rules.flatMap((rule) => {
-    const record = records.get(`rule:${rule.id}`)?.record ?? "";
-    return rule.response ? [{ id: rule.id, record, method: lowerCamel(record), status: rule.response.status, reply: "" }] : [];
-  });
   const taken = new Names(["Reply", "Plan", "Responses"]);
   const reply = (target: string, def: ResponseDef, status: number | "default", wanted: string): Reply => {
     const type = target === "accepted" ? "Accepted" : target === "rejected" ? "Rejected" : (records.get(target) as { record: string }).record;
@@ -48,40 +43,13 @@ function names(spec: Spec, suffix: string): Model {
     reply("rejected", rejected, rejected.status, "RejectedReply"),
     ...others.map((other) => reply(other.name, other, other.status, `${(records.get(other.name) as { record: string }).record.replace(/Response\d*$/, "")}Reply`)),
   ];
-  const ruleReplies = rules.map((rule) => reply(`rule:${rule.id}`, spec.rules.find((entry) => entry.id === rule.id)?.response as ResponseDef, rule.status, `${rule.record.replace(/Response\d*$/, "")}Reply`));
-  ruleReplies.forEach((entry, index) => {
-    (rules[index] as Model["rules"][number]).reply = entry.record;
+  const rules = spec.rules.flatMap((rule) => {
+    if (!rule.response) return [];
+    const record = records.get(`rule:${rule.id}`)?.record ?? "";
+    return [{ id: rule.id, record, method: lowerCamel(record), status: rule.response.status, def: rule.response, reply: reply(`rule:${rule.id}`, rule.response, rule.response.status, `${record.replace(/Response\d*$/, "")}Reply`) }];
   });
-  return { validator, owner: `${className(spec.endpoint)}${suffix}`, rules, rejected: (replies[1] as Reply).record, replies, ruleReplies };
+  return { validator, owner: `${className(spec.endpoint)}${suffix}`, rules, rejected: replies[1] as Reply, replies };
 }
-
-/** What the responses of a spec ask of the code that sends a response. */
-interface Features {
-  /** A response has no body. */
-  bodiless: boolean;
-  /** A response declares headers. */
-  headers: boolean;
-  /** A header has a type other than string. */
-  nonText: boolean;
-  /** A response has the status `default`, so its reply gives the status. */
-  given: boolean;
-  /** A response names a content type of its own. */
-  typed: boolean;
-}
-
-function featuresOf(spec: Spec): Features {
-  const all = responsesOf(spec);
-  return {
-    bodiless: all.some(({ def }) => def.schema === undefined),
-    headers: all.some(({ def }) => def.headers !== undefined),
-    nonText: all.some(({ def }) => def.headers?.some((entry) => entry.schema.type !== "string")),
-    given: all.some(({ status }) => status === "default"),
-    typed: all.some(({ def }) => def.contentType !== undefined && def.contentType !== JSON_TYPE),
-  };
-}
-
-/** The content type that a response with a body is written with. */
-const typeOf = (def: ResponseDef): string => def.contentType ?? JSON_TYPE;
 
 /** The components of the record of a reply, in order: the status the reply gives, the body and the header values. */
 function replyComponents(reply: Reply): string[] {
@@ -95,15 +63,11 @@ function replyTypes(w: CodeWriter, model: Model): void {
     w.line(`    public record ${reply.record}(${replyComponents(reply).join(", ")})${implement ? " implements Reply" : ""} {}`);
     w.line();
   };
-  const holds = (reply: Reply): string => {
-    const parts = [...(reply.status === "default" ? ["its status"] : []), ...(reply.body ? ["its body"] : []), ...(reply.def.headers ? ["its header values"] : [])];
-    return parts.length === 0 ? ", which holds no value" : `: ${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`}`;
-  };
   w.line("    /** What the callback {@code accepted} returns: the reply of one response of the spec. */");
   w.line("    public sealed interface Reply {}");
   w.line();
-  for (const reply of model.replies) record(reply, `The reply of the response {@code ${reply.target}}${holds(reply)}.`, true);
-  for (const reply of model.ruleReplies) record(reply, `The reply of the response of the rule {@code ${reply.target.slice("rule:".length)}}${holds(reply)}.`, false);
+  for (const reply of model.replies) record(reply, `The reply of the response {@code ${reply.target}}${replyHolds(reply.status, Boolean(reply.body), reply.def.headers !== undefined)}.`, true);
+  for (const { reply } of model.rules) record(reply, `The reply of the response of the rule {@code ${targetParts(reply.target).name}}${replyHolds(reply.status, Boolean(reply.body), reply.def.headers !== undefined)}.`, false);
 }
 
 /** The expression of the header names of a response, each with whether the reply must give it. */
@@ -114,7 +78,7 @@ function headerNames(def: ResponseDef): string {
 
 /** The expression that builds the plan of the reply held by the variable `value`. */
 function planOf(reply: Reply, features: Features, value: string): string {
-  const args = [reply.status === "default" ? `${value}.status()` : String(reply.status), reply.def.schema ? quote(typeOf(reply.def)) : "null", reply.body ? `${value}.body()` : "null"];
+  const args = [reply.status === "default" ? `${value}.status()` : String(reply.status), reply.def.schema ? quote(contentTypeOf(reply.def)) : "null", reply.body ? `${value}.body()` : "null"];
   if (features.headers) args.push(reply.def.headers ? `${value}.headers()` : "null", headerNames(reply.def));
   return `new Plan(${args.join(", ")})`;
 }
@@ -130,7 +94,7 @@ function planMethods(w: CodeWriter, model: Model, features: Features): void {
   for (const reply of model.replies) w.line(`            case ${reply.record} value -> ${planOf(reply, features, "value")};`);
   w.line("        };");
   w.line("    }");
-  for (const reply of model.ruleReplies) {
+  for (const { reply } of model.rules) {
     w.line();
     w.line(`    private static Plan plan(${reply.record} value) {`);
     w.line(`        return ${planOf(reply, features, "value")};`);
@@ -272,41 +236,6 @@ function itemStatements(spec: Spec, expression: (item: Item) => string, pairs: s
   return lines;
 }
 
-/** What the query items with a style and the form body ask of the handler code. */
-interface Styles {
-  /** The query items with a style. */
-  items: Item[];
-  /** An item reads the pairs of the query: the style form or deepObject. */
-  paired: boolean;
-  /** An item has the style deepObject. */
-  deep: boolean;
-  /** The body is form text. */
-  form: boolean;
-  /** Code builds a value from fields: a deepObject item or a form body. */
-  fields: boolean;
-  /** Code reads a text as JSON text. */
-  read: boolean;
-  /** Code builds an array. */
-  arrays: boolean;
-}
-
-function stylesOf(spec: Spec): Styles {
-  const items = itemsOf(spec, "query").filter((item) => item.style !== undefined);
-  const elementOf = (item: Item): Schema => (item.schema.type === "array" ? item.schema.items : item.schema);
-  const listed = items.filter((item) => item.style !== "deepObject");
-  const deep = items.some((item) => item.style === "deepObject");
-  const form = spec.locations.includes("body") && spec.requestContentType !== undefined;
-  return {
-    items,
-    paired: items.some((item) => item.style !== "csv"),
-    deep,
-    form,
-    fields: deep || form,
-    read: deep || form || listed.some((item) => elementOf(item).type !== "string"),
-    arrays: deep || form || listed.length > 0,
-  };
-}
-
 /** The arguments of `shape` after `json` for a value of `schema`, or `undefined` when no place under it is read as JSON or holds such a place. */
 function shapeParts(schema: Schema): string[] | undefined {
   const items = schema.type === "array" ? shapeOf(schema.items) : undefined;
@@ -325,13 +254,6 @@ function shapeOf(schema: Schema): string | undefined {
   if (schema.definition !== undefined) return shapeName(schema.definition);
   const parts = shapeParts(schema);
   return parts === undefined ? "AS_JSON" : `shape(true, ${parts.join(", ")})`;
-}
-
-/** The schema of each definition, other than a string, that a place read by a shape refers to, in the order of the definitions. */
-function shapedDefinitions(spec: Spec): Schema[] {
-  const form = spec.locations.includes("body") && spec.requestContentType !== undefined;
-  const read = spec.items.filter((item) => item.style === "deepObject" || (form && item.location === "body")).flatMap((item) => schemasOf(item.schema));
-  return (spec.definitions ?? []).flatMap(({ name }) => read.find((schema) => schema.definition === name && schema.type !== "string") ?? []);
 }
 
 /**
@@ -354,7 +276,7 @@ function bodyShape(spec: Spec): string {
 /** The statements that put the value of a query item with a style into `queryItems`; `find` is the expression of the one text of the item. */
 function styledStatements(item: Item, find: string): string[] {
   const name = quote(item.name);
-  const elements = item.schema.type === "array" ? item.schema.items : item.schema;
+  const elements = styleElement(item);
   const element = (text: string): string => (elements.type === "string" ? text : `read(${text})`);
   if (item.style === "deepObject") {
     return [
@@ -634,13 +556,14 @@ const FORM_PAIRS = [
 function styleHelpers(spec: Spec, queryPairs: string[]): string[][] {
   const styles = stylesOf(spec);
   const blocks: string[][] = [];
+  const body = styles.form ? bodyShape(spec) : "";
   if (styles.read) blocks.push(READ);
   if (styles.paired || styles.form) blocks.push(PAIR);
   if (styles.paired) blocks.push(queryPairs, RAW_PAIRS);
   if (styles.fields) {
     const shaped = shapedDefinitions(spec);
     const parts = shaped.map((schema) => shapeParts(schema));
-    const shapes = [...styles.items.filter((item) => item.style === "deepObject").map((item) => shapeOf(item.schema)), ...(styles.form ? [bodyShape(spec)] : []), ...parts.map((part) => part?.join(" "))].join(" ");
+    const shapes = [...styles.items.filter((item) => item.style === "deepObject").map((item) => shapeOf(item.schema)), ...(styles.form ? [body] : []), ...parts.map((part) => part?.join(" "))].join(" ");
     const json = /\bAS_JSON\b/.test(shapes);
     blocks.push([FIELDS[0] as string, ...(shaped.length > 0 ? CYCLIC_SHAPE : [FIELDS[1] as string]), ...FIELDS.slice(2, 5), ...(json ? ["", "    /** The shape of a place whose text is read as JSON. */", "    private static final Shape AS_JSON = shape(true, null, Map.of(), null);"] : []), ...FIELDS.slice(5)]);
     if (shaped.length > 0) {
@@ -655,7 +578,7 @@ function styleHelpers(spec: Spec, queryPairs: string[]): string[][] {
       blocks.push([...shaped.map((schema) => `    private static final Shape ${shapeName(schema.definition as string)} = shape(true, null, Map.of(), null);`), "", "    static {", ...filled, "    }"]);
     }
   }
-  if (styles.form) blocks.push([`    private static final Shape BODY = ${bodyShape(spec)};`], FORM_PAIRS);
+  if (styles.form) blocks.push([`    private static final Shape BODY = ${body};`], FORM_PAIRS);
   return blocks;
 }
 
@@ -674,12 +597,12 @@ function styleImports(spec: Spec): string[] {
 /** The statements that pick the status and the body of the response; `call` is the expression of a callback. */
 function answerStatements(spec: Spec, model: Model, call: (method: string, args: "typed" | "plain") => string): string[] {
   const typed = featuresOf(spec).typed;
-  const type = (def: ResponseDef): string[] => (typed ? [`            type = ${quote(typeOf(def))};`] : []);
+  const type = (def: ResponseDef): string[] => (typed ? [`            type = ${quote(contentTypeOf(def))};`] : []);
   const lines = ["        int status;", ...(typed ? ["        String type;"] : []), "        Object value;", "        if (checked.input() != null) {"];
   lines.push(`            status = ${spec.output.accepted.status};`, ...type(spec.output.accepted), `            value = ${call("accepted", "typed")};`);
   for (const rule of model.rules) {
     lines.push(`        } else if (${quote(rule.id)}.equals(checked.brokenRule())) {`);
-    lines.push(`            status = ${rule.status};`, ...type(spec.rules.find((entry) => entry.id === rule.id)?.response as ResponseDef), `            value = ${call(rule.method, "plain")};`);
+    lines.push(`            status = ${rule.status};`, ...type(rule.def),`            value = ${call(rule.method, "plain")};`);
   }
   lines.push("        } else {");
   lines.push(`            status = ${spec.output.rejected.status};`, ...type(spec.output.rejected), `            value = ${call("rejected", "plain")};`, "        }");
@@ -699,6 +622,7 @@ function lambdaFile(spec: Spec): GeneratedFile {
   const { validator, owner } = model;
   const replies = hasReplies(spec);
   const features = featuresOf(spec);
+  const styles = stylesOf(spec);
   const hasBody = spec.locations.includes("body");
   const hasHeader = itemsOf(spec, "header").length > 0;
   // The item readers and the body reader call `text`; a spec with a styled item or a form body may have none.
@@ -738,29 +662,17 @@ function lambdaFile(spec: Spec): GeneratedFile {
   w.line(`public abstract class ${owner} implements RequestStreamHandler {`);
   w.block(MAPPER);
   w.line();
-  if (replies) {
-    replyTypes(w, model);
-    w.line("    /** Returns the reply of one response of the spec, for an input that the validator accepts. */");
-    w.line(`    protected abstract Reply accepted(${validator}.Input input, JsonNode event, Context context);`);
+  if (replies) replyTypes(w, model);
+  const noun = replies ? "reply" : "body";
+  w.line(replies ? "    /** Returns the reply of one response of the spec, for an input that the validator accepts. */" : `    /** Returns the body of status ${spec.output.accepted.status}, for an input that the validator accepts. */`);
+  w.line(`    protected abstract ${replies ? "Reply" : `${validator}.Accepted`} accepted(${validator}.Input input, JsonNode event, Context context);`);
+  w.line();
+  w.line(`    /** Returns the ${noun} of status ${spec.output.rejected.status}, for an input that the validator rejects. */`);
+  w.line(`    protected abstract ${replies ? model.rejected.record : `${validator}.Rejected`} rejected(JsonNode event, Context context);`);
+  for (const rule of model.rules) {
     w.line();
-    w.line(`    /** Returns the reply of status ${spec.output.rejected.status}, for an input that the validator rejects. */`);
-    w.line(`    protected abstract ${model.rejected} rejected(JsonNode event, Context context);`);
-    for (const rule of model.rules) {
-      w.line();
-      w.line(`    /** Returns the reply of status ${rule.status}, for an input that breaks the rule of this response. */`);
-      w.line(`    protected abstract ${rule.reply} ${rule.method}(JsonNode event, Context context);`);
-    }
-  } else {
-    w.line(`    /** Returns the body of status ${spec.output.accepted.status}, for an input that the validator accepts. */`);
-    w.line(`    protected abstract ${validator}.Accepted accepted(${validator}.Input input, JsonNode event, Context context);`);
-    w.line();
-    w.line(`    /** Returns the body of status ${spec.output.rejected.status}, for an input that the validator rejects. */`);
-    w.line(`    protected abstract ${validator}.Rejected rejected(JsonNode event, Context context);`);
-    for (const rule of model.rules) {
-      w.line();
-      w.line(`    /** Returns the body of status ${rule.status}, for an input that breaks the rule of this response. */`);
-      w.line(`    protected abstract ${validator}.${rule.record} ${rule.method}(JsonNode event, Context context);`);
-    }
+    w.line(`    /** Returns the ${noun} of status ${rule.status}, for an input that breaks the rule of this response. */`);
+    w.line(`    protected abstract ${replies ? rule.reply.record : `${validator}.${rule.record}`} ${rule.method}(JsonNode event, Context context);`);
   }
   w.line();
   w.line("    @Override");
@@ -840,7 +752,7 @@ function lambdaFile(spec: Spec): GeneratedFile {
     w.line();
     w.block(PUT_JSON);
   }
-  if ((hasBody && !stylesOf(spec).form) || plain.some((item) => !isLiteral(item)) || stylesOf(spec).read) {
+  if ((hasBody && !styles.form) || plain.some((item) => !isLiteral(item)) || styles.read) {
     w.line();
     w.block(PARSE);
   }
@@ -849,7 +761,7 @@ function lambdaFile(spec: Spec): GeneratedFile {
     w.block(block);
   }
   if (hasBody) {
-    const form = stylesOf(spec).form;
+    const form = styles.form;
     w.line();
     w.line('    private static final Pattern BASE64 = Pattern.compile("[A-Za-z0-9+/]*={0,2}");');
     w.line();
@@ -911,6 +823,7 @@ function azureFile(spec: Spec): GeneratedFile {
   const { validator, owner } = model;
   const replies = hasReplies(spec);
   const features = featuresOf(spec);
+  const styles = stylesOf(spec);
   const hasBody = spec.locations.includes("body");
   const hasHeader = itemsOf(spec, "header").length > 0;
   const hasPath = itemsOf(spec, "path").length > 0;
@@ -967,36 +880,21 @@ function azureFile(spec: Spec): GeneratedFile {
   w.line();
   w.block(MAPPER);
   w.line();
-  if (replies) {
-    replyTypes(w, model);
-    w.line("    /** The callbacks that give the reply of each response. */");
-    w.line("    public interface Responses {");
-    w.line("        /** Returns the reply of one response of the spec, for an input that the validator accepts. */");
-    w.line(`        Reply accepted(${validator}.Input input, ${request}, ExecutionContext context);`);
+  if (replies) replyTypes(w, model);
+  const noun = replies ? "reply" : "body";
+  w.line(`    /** The callbacks that give the ${noun} of each response. */`);
+  w.line("    public interface Responses {");
+  w.line(replies ? "        /** Returns the reply of one response of the spec, for an input that the validator accepts. */" : `        /** Returns the body of status ${spec.output.accepted.status}, for an input that the validator accepts. */`);
+  w.line(`        ${replies ? "Reply" : `${validator}.Accepted`} accepted(${validator}.Input input, ${request}, ExecutionContext context);`);
+  w.line();
+  w.line(`        /** Returns the ${noun} of status ${spec.output.rejected.status}, for an input that the validator rejects. */`);
+  w.line(`        ${replies ? model.rejected.record : `${validator}.Rejected`} rejected(${request}, ExecutionContext context);`);
+  for (const rule of model.rules) {
     w.line();
-    w.line(`        /** Returns the reply of status ${spec.output.rejected.status}, for an input that the validator rejects. */`);
-    w.line(`        ${model.rejected} rejected(${request}, ExecutionContext context);`);
-    for (const rule of model.rules) {
-      w.line();
-      w.line(`        /** Returns the reply of status ${rule.status}, for an input that breaks the rule of this response. */`);
-      w.line(`        ${rule.reply} ${rule.method}(${request}, ExecutionContext context);`);
-    }
-    w.line("    }");
-  } else {
-    w.line("    /** The callbacks that give the body of each response. */");
-    w.line("    public interface Responses {");
-    w.line(`        /** Returns the body of status ${spec.output.accepted.status}, for an input that the validator accepts. */`);
-    w.line(`        ${validator}.Accepted accepted(${validator}.Input input, ${request}, ExecutionContext context);`);
-    w.line();
-    w.line(`        /** Returns the body of status ${spec.output.rejected.status}, for an input that the validator rejects. */`);
-    w.line(`        ${validator}.Rejected rejected(${request}, ExecutionContext context);`);
-    for (const rule of model.rules) {
-      w.line();
-      w.line(`        /** Returns the body of status ${rule.status}, for an input that breaks the rule of this response. */`);
-      w.line(`        ${validator}.${rule.record} ${rule.method}(${request}, ExecutionContext context);`);
-    }
-    w.line("    }");
+    w.line(`        /** Returns the ${noun} of status ${rule.status}, for an input that breaks the rule of this response. */`);
+    w.line(`        ${replies ? rule.reply.record : `${validator}.${rule.record}`} ${rule.method}(${request}, ExecutionContext context);`);
   }
+  w.line("    }");
   w.line();
   w.line(`    private ${owner}() {}`);
   w.line();
@@ -1078,7 +976,7 @@ function azureFile(spec: Spec): GeneratedFile {
     w.line();
     w.block(PUT_JSON);
   }
-  if ((hasBody && !stylesOf(spec).form) || plain.some((item) => !isLiteral(item)) || stylesOf(spec).read) {
+  if ((hasBody && !styles.form) || plain.some((item) => !isLiteral(item)) || styles.read) {
     w.line();
     w.block(PARSE);
   }
@@ -1089,11 +987,11 @@ function azureFile(spec: Spec): GeneratedFile {
   if (hasBody) {
     w.line();
     w.block([
-      stylesOf(spec).form ? FORM_BODY_DOC : BODY_DOC,
+      styles.form ? FORM_BODY_DOC : BODY_DOC,
       "    private static JsonNode bodyOf(HttpRequestMessage<Optional<String>> request) {",
       "        Optional<String> body = request.getBody();",
       '        String text = body == null ? "" : body.orElse("");',
-      ...(stylesOf(spec).form
+      ...(styles.form
         ? [
             "        List<Pair> pairs;",
             "        try {",
@@ -1177,7 +1075,7 @@ function recorderMethods(model: Model, platform: "lambda" | "azure"): string[] {
 
 /** The map from the target of each response with a body to its content type. */
 function contentTypeMap(spec: Spec): string[] {
-  const entries = responsesOf(spec).flatMap(({ target, def }) => (def.schema ? [`Map.entry(${quote(target)}, ${quote(typeOf(def))})`] : []));
+  const entries = responsesOf(spec).flatMap(({ target, def }) => (def.schema ? [`Map.entry(${quote(target)}, ${quote(contentTypeOf(def))})`] : []));
   return ["    private static final Map<String, String> CONTENT_TYPES = Map.ofEntries(", ...entries.map((entry, index) => `        ${entry}${index < entries.length - 1 ? "," : ""}`), "    );"];
 }
 
@@ -1210,7 +1108,7 @@ function replyRecorder(spec: Spec, model: Model, platform: "lambda" | "azure"): 
   model.replies.forEach((reply, index) => lines.push(`                ${index === last ? "default" : `case ${quote(reply.target)}`} -> ${construct(reply)};`));
   lines.push("            };", "        }");
   lines.push("", "        @Override", `        ${modifier} ${q}Reply accepted(${validator}.Input input, ${tail}) {`, '            noteCall("accepted", ' + `${target}, context);`, "            this.input = input;", "            return replyOf(select);", "        }");
-  const callbacks: Array<[Reply, string]> = [[model.replies[1] as Reply, "rejected"], ...model.ruleReplies.map((reply, index): [Reply, string] => [reply, (model.rules[index] as Model["rules"][number]).method])];
+  const callbacks: Array<[Reply, string]> = [[model.rejected, "rejected"], ...model.rules.map((rule): [Reply, string] => [rule.reply, rule.method])];
   for (const [reply, method] of callbacks) {
     lines.push("", "        @Override", `        ${modifier} ${q}${reply.record} ${method}(${tail}) {`, `            noteCall(${quote(reply.target)}, ${target}, context);`, `            return ${construct(reply)};`, "        }");
   }
@@ -1220,7 +1118,7 @@ function replyRecorder(spec: Spec, model: Model, platform: "lambda" | "azure"): 
 /** The helpers and the tests of the replies, which both platforms share. `respond` runs the handler on a case, and `status` and `headers` read a response of it. */
 function replyTests(spec: Spec, model: Model, answered: Set<string>, read: { status: string; headers: string }): string[] {
   const features = featuresOf(spec);
-  const given = spec.output.others.find((other) => other.status === "default");
+  const given = defaultResponse(spec);
   const lines = [
     "    /** The response that the case selects; the callback {@code accepted} returns its reply. */",
     "    private static String sentOf(JsonNode entry) {",
@@ -1322,7 +1220,8 @@ const TEXTS_OF = [
 /** The imports that the tests of replies add to a test class. */
 function replyImports(spec: Spec, answered: Set<string>): { statics: string[]; classes: string[] } {
   const features = featuresOf(spec);
-  const given = spec.output.others.some((other) => other.status === "default" && answered.has(other.name));
+  const fallback = defaultResponse(spec);
+  const given = fallback !== undefined && answered.has(fallback.name);
   const headers = responsesOf(spec).some(({ target, def }) => answered.has(target) && def.headers !== undefined);
   return {
     statics: [...(given || headers ? ["assertThrows"] : [])],
@@ -1508,7 +1407,7 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
       `        assertAnswer(name, handler, send(handler, event), ${rejected}, "rejected", ${replies ? '"rejected", ' : ""}event);`,
       "        assertNull(handler.input, name);",
       "    }",
-      ...(stylesOf(spec).form
+      ...(hasFormBody(spec)
         ? [
             "",
             '    @ParameterizedTest(name = "payload {0}")',

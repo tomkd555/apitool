@@ -1,6 +1,22 @@
-import { hasReplies, hasStyles, type Item, JSON_TYPE, type Location, type Platform, type ResponseDef, type ResponseHeader, responsesOf, type Schema, type Spec } from "../core/schema.js";
-import { schemasOf } from "../core/depth.js";
-import { CodeWriter, type GeneratedFile } from "./code.js";
+import {
+  contentTypeOf,
+  decodedItems,
+  defaultResponse,
+  hasReplies,
+  hasStyles,
+  type Item,
+  JSON_TYPE,
+  type Location,
+  type Platform,
+  type ResponseDef,
+  type ResponseHeader,
+  responsesOf,
+  type Schema,
+  type Spec,
+  styleElement,
+} from "../core/schema.js";
+import { shapedDefinitions } from "../core/depth.js";
+import { CodeWriter, type Features, featuresOf, type GeneratedFile, stylesOf } from "./code.js";
 import { header, key, member, quote } from "./typescript.js";
 
 const ASCII_LOWER = "const asciiLower = (text: string): string => text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());";
@@ -263,7 +279,7 @@ function shapeOf(schema: Schema): string | undefined {
 /** The lines that put the value of a query item with a style into `query`; `find` is the expression of its one text. */
 function styledLines(item: Item, find: string, missing: string): string[] {
   const target = `query${member(item.name)}`;
-  const elements = item.schema.type === "array" ? item.schema.items : item.schema;
+  const elements = styleElement(item);
   if (item.style === "deepObject") {
     return [
       "    {",
@@ -304,42 +320,6 @@ const itemsOf = (spec: Spec, location: Location): Spec["items"] => spec.items.fi
 
 const tableName = (location: Location): string => `${location}Items`;
 
-/** What the responses of a spec ask of the code that sends a reply. */
-interface Features {
-  /** A response has no body. */
-  bodiless: boolean;
-  /** A response declares headers. */
-  headers: boolean;
-  /** A header has a type other than string. */
-  nonText: boolean;
-  /** Some headers are required and some are optional, so each header name goes with whether it is required. */
-  mixed: boolean;
-  /** Every header is required. */
-  required: boolean;
-  /** Every header is optional and a response has none, so a plan holds header names only where its response has headers. */
-  sparse: boolean;
-  /** A response has the status `default`, so its reply gives the status. */
-  given: boolean;
-  /** A response names a content type of its own; the code that sends a response body takes the type then. */
-  typed: boolean;
-}
-
-function featuresOf(spec: Spec): Features {
-  const all = responsesOf(spec);
-  const headers = all.flatMap(({ def }) => def.headers ?? []);
-  const required = headers.filter((header) => header.required).length;
-  return {
-    bodiless: all.some(({ def }) => def.schema === undefined),
-    headers: headers.length > 0,
-    nonText: headers.some((header) => header.schema.type !== "string"),
-    mixed: required > 0 && required < headers.length,
-    required: required === headers.length,
-    sparse: headers.length > 0 && required === 0 && all.some(({ def }) => def.headers === undefined),
-    given: all.some(({ status }) => status === "default"),
-    typed: all.some(({ def }) => def.contentType !== undefined && def.contentType !== JSON_TYPE),
-  };
-}
-
 const HEADER_TYPES = { string: "string", integer: "number", number: "number", boolean: "boolean" } as const;
 
 /** The type of the header values of a reply, such as `{ "X-Count": number; "X-Trace"?: string }`. */
@@ -361,7 +341,7 @@ function replyType(def: ResponseDef, status: number | "default", bodyType: strin
 function plan(def: ResponseDef, status: number | "default", features: Features): string {
   const fields: string[] = [];
   if (status !== "default") fields.push(`status: ${status}`);
-  if (def.schema) fields.push(`type: ${quote(def.contentType ?? JSON_TYPE)}`);
+  if (def.schema) fields.push(`type: ${quote(contentTypeOf(def))}`);
   if (features.headers && (def.headers !== undefined || !features.sparse)) fields.push(`headers: [${(def.headers ?? []).map((header) => (features.mixed ? `[${quote(header.name)}, ${header.required}]` : quote(header.name))).join(", ")}]`);
   return `{ ${fields.join(", ")} }`;
 }
@@ -507,13 +487,9 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   const hasBody = spec.locations.includes("body");
   const plain = (location: Location): Spec["items"] => itemsOf(spec, location).filter((item) => item.style === undefined);
   const filled = (["path", "query", "header"] as const).filter((location) => spec.locations.includes(location) && plain(location).length > 0);
-  const styled = itemsOf(spec, "query").filter((item) => item.style !== undefined);
   // The pairs of the query serve the styles form and deepObject; the style csv reads the one text of its item.
-  const paired = styled.some((item) => item.style !== "csv");
-  const deep = styled.some((item) => item.style === "deepObject");
-  const form = hasBody && spec.requestContentType !== undefined;
-  const reads = filled.length > 0 || deep || form || styled.some((item) => item.schema.type === "array" && item.schema.items.type !== "string");
-  const withRules = spec.rules.some((rule) => rule.response);
+  const { items: styled, paired, deep, form, read: readsText } = stylesOf(spec);
+  const reads = filled.length > 0 || readsText;
   const requestType = lambda ? "LambdaEvent" : "HttpRequest";
   const contextType = lambda ? "Context" : "InvocationContext";
 
@@ -566,17 +542,14 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   if (paired || form) w.line(PAIR_TYPE).line();
   if (lambda && paired) w.block(QUERY_PAIRS).line();
   if (deep || form) w.block(FIELDS).line();
-  const decoded = spec.items.filter((item) => item.style === "deepObject" || (form && item.location === "body"));
   // A definition has one shape, which the places that refer to it hold. It takes its places once every shape has its name.
-  const read = decoded.flatMap((item) => schemasOf(item.schema));
-  const shaped = (spec.definitions ?? []).flatMap(({ name }) => read.find((schema) => schema.definition === name && schema.type !== "string") ?? []);
-  if ([propertyShapes(decoded), ...shaped.flatMap(shapeParts)].some((text) => text?.includes("AS_JSON"))) {
+  const shaped = shapedDefinitions(spec).map((schema) => ({ schema, parts: shapeParts(schema) }));
+  if ([propertyShapes(decodedItems(spec)), ...shaped.flatMap(({ parts }) => parts)].some((text) => text?.includes("AS_JSON"))) {
     w.line("/** The shape of a place whose text is read as JSON. */");
     w.line("const AS_JSON: Shape = { json: true };").line();
   }
-  for (const schema of shaped) w.line(`const ${schema.definition}Shape: Shape = { json: true };`);
-  for (const schema of shaped) {
-    const parts = shapeParts(schema);
+  for (const { schema } of shaped) w.line(`const ${schema.definition}Shape: Shape = { json: true };`);
+  for (const { schema, parts } of shaped) {
     if (parts.length > 0) w.line(`Object.assign(${schema.definition}Shape, { ${parts.join(", ")} });`);
   }
   if (shaped.length > 0) w.line();
@@ -595,19 +568,13 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   if (replies) {
     sendFunction(w, lambda, features);
   } else {
-    if (lambda && features.typed) {
-      w.line(`function reply(statusCode: number, value: unknown, type = ${quote(JSON_TYPE)}): APIGatewayProxyResult {`);
-      w.line('  return { statusCode, headers: { "content-type": type }, body: JSON.stringify(value) };');
-    } else if (lambda) {
-      w.line("function reply(statusCode: number, value: unknown): APIGatewayProxyResult {");
-      w.line('  return { statusCode, headers: { "content-type": "application/json" }, body: JSON.stringify(value) };');
-    } else if (features.typed) {
-      w.line(`function reply(status: number, value: unknown, type = ${quote(JSON_TYPE)}): HttpResponseInit {`);
-      w.line('  return { status, headers: { "content-type": type }, jsonBody: value };');
-    } else {
-      w.line("function reply(status: number, value: unknown): HttpResponseInit {");
-      w.line("  return { status, jsonBody: value };");
-    }
+    const { typed } = features;
+    const status = lambda ? "statusCode" : "status";
+    const type = typed ? `, type = ${quote(JSON_TYPE)}` : "";
+    w.line(`function reply(${status}: number, value: unknown${type}): ${lambda ? "APIGatewayProxyResult" : "HttpResponseInit"} {`);
+    const contentType = typed ? "type" : '"application/json"';
+    const value = lambda ? "body: JSON.stringify(value)" : "jsonBody: value";
+    w.line(lambda || typed ? `  return { ${status}, headers: { "content-type": ${contentType} }, ${value} };` : `  return { ${status}, ${value} };`);
     w.line("}");
     w.line();
   }
@@ -754,13 +721,13 @@ function testPrelude(w: CodeWriter, spec: Spec, platform: Platform): void {
   w.line("};");
   w.line();
   if (replies || features.typed) {
-    const types = responsesOf(spec).flatMap(({ target, def }) => (def.schema ? [`${key(target)}: ${quote(def.contentType ?? JSON_TYPE)}`] : []));
+    const types = responsesOf(spec).flatMap(({ target, def }) => (def.schema ? [`${key(target)}: ${quote(contentTypeOf(def))}`] : []));
     w.line("/** The content type of each response with a body. */");
     w.line(`const contentTypes: { [target: string]: string } = { ${types.join(", ")} };`);
     w.line();
   }
   if (replies) {
-    const given = spec.output.others.find((other) => other.status === "default");
+    const given = defaultResponse(spec);
     w.line("const sampleHeaders = file.headers ?? {};");
     w.line();
     w.line(`/** The reply that the callback of the response \`target\` returns: its sample body and its sample header values${given ? ", with `status` where the reply gives the status" : ""}. */`);
@@ -840,7 +807,7 @@ function testPrelude(w: CodeWriter, spec: Spec, platform: Platform): void {
     w.line("/** The replies of `replyOf` for the status `status`, with the header `name` left out of the reply of `target`. */");
     w.line("function without(target: string, name: string, status: number): (other: string) => unknown {");
     w.line("  return (other) => {");
-    w.line(`    const reply = replyOf(other${spec.output.others.some((other) => other.status === "default") ? ", status" : ""});`);
+    w.line(`    const reply = replyOf(other${defaultResponse(spec) !== undefined ? ", status" : ""});`);
     w.line("    if (other !== target) {");
     w.line("      return reply;");
     w.line("    }");
@@ -855,7 +822,7 @@ function testPrelude(w: CodeWriter, spec: Spec, platform: Platform): void {
 /** The tests of the header values and of the status that a reply gives. `call` runs the handler for `testCase` and `status` reads the status of its response. */
 function replyTests(w: CodeWriter, spec: Spec, hasAccepted: boolean, pad: string, run: { build: string[]; call: string; status: string; headers: string }): void {
   const headers = responsesOf(spec).flatMap(({ def }) => def.headers ?? []);
-  const given = spec.output.others.find((other) => other.status === "default");
+  const given = defaultResponse(spec);
   const arrange = (recording: string): void => {
     w.line(`${pad}  const { responses } = ${recording};`);
     w.block(run.build.map((line) => `${pad}  ${line}`));

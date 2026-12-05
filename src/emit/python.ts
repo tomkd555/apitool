@@ -1,7 +1,7 @@
 import { decOf } from "../core/decimal.js";
-import { refersToItself } from "../core/depth.js";
+import { LEVEL_LIMIT, refersToItself } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { camelName, type Definition, type Json, type Rule, type Schema, snakeName, type Spec, type UnionSchema } from "../core/schema.js";
+import { camelName, type Definition, definitionSchema, type Json, type Rule, type Schema, snakeName, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
 import { outputRows } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
@@ -33,7 +33,7 @@ function camel(text: string): string {
     .join("");
 }
 
-class Names {
+export class Names {
   private readonly used = new Set<string>();
 
   take(wanted: string): string {
@@ -44,8 +44,13 @@ class Names {
   }
 }
 
-/** The schema that the code of a definition is written from. The schemas of its 2 sides hold the same constraints. */
-const rootOf = (definition: Definition): Schema => (definition.input ?? definition.output) as Schema;
+/** The Python expression of the model of the response `target`: `Accepted`, `Rejected`, or the entry of `RULE_RESPONSES` or `OTHER_RESPONSES`. */
+export function modelExpression(target: string): string {
+  const { kind, name } = targetParts(target);
+  if (kind === "accepted") return "Accepted";
+  if (kind === "rejected") return "Rejected";
+  return `${kind === "rule" ? "RULE_RESPONSES" : "OTHER_RESPONSES"}[${quote(name)}]`;
+}
 
 /** The names that a validator module takes from `typing`, `pydantic` and the standard library, and the keywords that start with a capital: a definition cannot take them. */
 const MODULE_NAMES = ["Annotated", "Any", "BaseModel", "ClassVar", "ConfigDict", "Field", "Fraction", "Literal", "Optional", "PlainValidator", "SerializerFunctionWrapHandler", "TypeAdapter", "TypeAliasType", "Union", "WrapValidator", "ValidationError", "AfterValidator", "BeforeValidator", "None", "True", "False"];
@@ -77,7 +82,7 @@ class Models {
   private readonly adapted = new Set<string>();
 
   constructor(definitions: Definition[] = []) {
-    for (const definition of definitions) this.roots.set(definition.name, rootOf(definition));
+    for (const definition of definitions) this.roots.set(definition.name, definitionSchema(definition));
     for (const name of ["Input", "Accepted", "Rejected", ...MODULE_NAMES]) this.classNames.take(name);
     for (const { name } of definitions) this.defined.set(name, this.classNames.take(name));
   }
@@ -86,11 +91,11 @@ class Models {
   definitionBlocks(definitions: Definition[]): string[][] {
     const blocks: string[][] = [];
     for (const definition of definitions) {
-      const root = rootOf(definition);
+      const root = definitionSchema(definition);
       const name = this.defined.get(definition.name) as string;
       const doc = `The definition \`\`${definition.name}\`\` of the spec.`;
       if (root.type === "object") {
-        this.model([name], root.properties, root.required, closedConfig(root), doc, name, root.additionalProperties || undefined);
+        this.model([name], root.properties, root.required, { extra: closedConfig(root), doc, fixedName: name, additional: root.additionalProperties || undefined });
       } else {
         // The alias leaves null to the places that use it, as a model class does.
         const lines = this.typedLines(root, "", [name]);
@@ -244,7 +249,7 @@ class Models {
         return annotated(base, extras);
       }
       case "object":
-        return [this.model(path, schema.properties, schema.required, closedConfig(schema), undefined, undefined, schema.additionalProperties || undefined)];
+        return [this.model(path, schema.properties, schema.required, { extra: closedConfig(schema), additional: schema.additionalProperties || undefined })];
       case "anyOf":
       case "oneOf":
         return this.union(schema, indent, path);
@@ -284,12 +289,10 @@ class Models {
     path: string[],
     properties: Array<{ name: string; schema: Schema }>,
     required: string[],
-    extra: string[] = [],
-    doc?: string,
-    fixedName?: string,
-    additional?: Schema,
-    levelled: string[] = [],
+    options: { extra?: string[]; doc?: string; fixedName?: string; additional?: Schema; levelled?: string[] } = {},
   ): string {
+    const { doc, fixedName, additional, levelled = [] } = options;
+    let extra = options.extra ?? [];
     if (additional !== undefined) {
       // The keys outside `properties` form one mapping, which a validator collects and the serializer writes back in place.
       this.uses.additional = true;
@@ -569,7 +572,7 @@ const HELPERS = {
     "def _levels(value: Any) -> Any:",
     '    """Refuse a value that holds more than 100 levels of arrays and objects."""',
     "    row = [value]",
-    "    for _ in range(101):",
+    `    for _ in range(${LEVEL_LIMIT + 1}):`,
     "        holders = [entry for entry in row if isinstance(entry, (list, dict))]",
     "        if not holders:",
     "            return value",
@@ -627,10 +630,17 @@ export function header(spec: Spec): string {
   return `# Generated by apitool from the spec of ${spec.endpoint}. Do not edit.`;
 }
 
+/** The result of `responseModelNames` of each spec, so that the handler module and the test module of a spec share one run of `validatorFile`. */
+const modelNames = new WeakMap<Spec, Map<string, string>>();
+
 /** The model class name of each rule response (`rule:<id>`) and each other response (its name), reserved in the validator module, also where the response has no body and so no class. */
 export function responseModelNames(spec: Spec): Map<string, string> {
-  const names = new Map<string, string>();
-  validatorFile(spec, names);
+  let names = modelNames.get(spec);
+  if (names === undefined) {
+    names = new Map<string, string>();
+    validatorFile(spec, names);
+    modelNames.set(spec, names);
+  }
   return names;
 }
 
@@ -645,11 +655,7 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
       ["Input", location],
       items.map((item) => ({ name: item.name, schema: item.schema })),
       items.filter((item) => item.required).map((item) => item.name),
-      [],
-      undefined,
-      undefined,
-      undefined,
-      items.filter((item) => refersToItself(item.schema)).map((item) => item.name),
+      { levelled: items.filter((item) => refersToItself(item.schema)).map((item) => item.name) },
     );
     locationFields.push(`    ${location}: ${name}`);
   }
@@ -664,7 +670,7 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   const output = (name: string, doc: string, schema: Schema | undefined): void => {
     if (schema === undefined) return;
     if (schema.type === "object" && schema.definition === undefined) {
-      models.model([name], schema.properties, schema.required, closedConfig(schema), doc, name, schema.additionalProperties || undefined);
+      models.model([name], schema.properties, schema.required, { extra: closedConfig(schema), doc, fixedName: name, additional: schema.additionalProperties || undefined });
       return;
     }
     const lines = models.typeLines(schema, "", [name]);
@@ -944,21 +950,17 @@ def ${helper}(`)).map((entry) =>
   w.line();
   const outputs = outputRows(spec);
   const outputTypes = new Map<string, string>();
-  for (const { target } of outputs) {
-    const id = target.startsWith("rule:") ? target.slice("rule:".length) : undefined;
-    if (id !== undefined) outputTypes.set(target, `RULE_RESPONSES[${quote(id)}]`);
-    else if (target === "accepted" || target === "rejected") outputTypes.set(target, target === "accepted" ? "Accepted" : "Rejected");
-    else outputTypes.set(target, `OTHER_RESPONSES[${quote(target)}]`);
-  }
+  for (const { target } of outputs) outputTypes.set(target, modelExpression(target));
   if (outputs.length > 0) w.line("from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError");
   else if (hasRules || adapted) w.line(`from pydantic import ${[...(adapted ? ["TypeAdapter"] : []), ...(hasRules ? ["ValidationError"] : [])].join(", ")}`);
   if (outputs.length > 0 || hasRules || adapted) w.line();
+  const kinds = new Set([...outputTypes.keys()].map((target) => targetParts(target).kind));
   const imported = [
     ...(outputTypes.has("accepted") ? ["Accepted"] : []),
     ...(hasRules ? ["Input"] : []),
     ...(outputTypes.has("rejected") ? ["Rejected"] : []),
-    ...([...outputTypes.keys()].some((target) => target.startsWith("rule:")) ? ["RULE_RESPONSES"] : []),
-    ...([...outputTypes.keys()].some((target) => target !== "accepted" && target !== "rejected" && !target.startsWith("rule:")) ? ["OTHER_RESPONSES"] : []),
+    ...(kinds.has("rule") ? ["RULE_RESPONSES"] : []),
+    ...(kinds.has("other") ? ["OTHER_RESPONSES"] : []),
     ...(checked.includes("_accepted") ? ["_adapter"] : []),
     ...checked,
     "validate",
