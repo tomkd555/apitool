@@ -11,6 +11,7 @@ import {
   type ResponseDef,
   type ResponseHeader,
   responsesOf,
+  rootItem,
   type Schema,
   type Spec,
   styleElement,
@@ -42,6 +43,19 @@ const LOOKUP_HEADER = [
   "function lookupHeader(headers: Source, name: string): string | undefined {",
   "  const wanted = asciiLower(name);",
   "  return Object.entries(headers ?? {}).find(([candidate]) => asciiLower(candidate) === wanted)?.[1];",
+  "}",
+];
+
+const COOKIES = [
+  "/** The text of each cookie that the text of a `Cookie` header holds, by name. A name written twice has its last text. */",
+  "function cookiesOf(text: string | null | undefined): Map<string, string> {",
+  "  return new Map(",
+  "    text?.split(\";\").flatMap((part): Array<[string, string]> => {",
+  '      const pair = part.replace(/^[ \\t]+|[ \\t]+$/g, "");',
+  '      const at = pair.indexOf("=");',
+  "      return at < 0 ? [] : [[pair.slice(0, at), pair.slice(at + 1)]];",
+  "    }),",
+  "  );",
   "}",
 ];
 
@@ -485,8 +499,9 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   const w = new CodeWriter();
   const lambda = platform === "aws-lambda";
   const hasBody = spec.locations.includes("body");
+  const root = rootItem(spec);
   const plain = (location: Location): Spec["items"] => itemsOf(spec, location).filter((item) => item.style === undefined);
-  const filled: Location[] = (["path", "query", "header"] as const).filter((location) => spec.locations.includes(location) && plain(location).length > 0);
+  const filled: Location[] = (["path", "query", "header", "cookie"] as const).filter((location) => spec.locations.includes(location) && plain(location).length > 0);
   // The pairs of the query serve the styles form and deepObject; the style csv reads the one text of its item.
   const { items: styled, paired, deep, form, read: readsText } = stylesOf(spec);
   const reads = filled.length > 0 || readsText;
@@ -529,16 +544,20 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
     }
     w.line();
   }
-  if (lambda && (filled.length > 0 || styled.some((item) => item.style === "csv"))) {
-    if (filled.includes("header")) w.line(ASCII_LOWER).line();
+  const csv = styled.some((item) => item.style === "csv");
+  // The items of the location cookie are found in the text of the Cookie header, which the header lookup reads.
+  const headed = filled.includes("header") || filled.includes("cookie");
+  if (lambda && (filled.length > 0 || csv)) {
+    if (headed) w.line(ASCII_LOWER).line();
     w.line(SOURCE_TYPE).line();
-    w.block(LOOKUP).line();
-    if (filled.includes("header")) w.block(LOOKUP_HEADER).line();
+    if (filled.includes("path") || filled.includes("query") || csv) w.block(LOOKUP).line();
+    if (headed) w.block(LOOKUP_HEADER).line();
   } else if (filled.includes("path")) {
     w.block(LOOKUP_PARAMS).line();
   }
   if (reads) w.block(READ).line();
   if (filled.length > 0) w.block(COLLECT).line();
+  if (filled.includes("cookie")) w.block(COOKIES).line();
   if (paired || form) w.line(PAIR_TYPE).line();
   if (lambda && paired) w.block(QUERY_PAIRS).line();
   if (deep || form) w.block(FIELDS).line();
@@ -584,12 +603,16 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
         path: "(name) => lookup(request.pathParameters, name)",
         query: "(name) => lookup(request.queryStringParameters, name)",
         header: "(name) => lookupHeader(request.headers, name)",
+        cookie: "(name) => cookies.get(name)",
       }
     : {
         path: "(name) => lookup(request.params, name)",
         query: "(name) => request.query.get(name) ?? undefined",
         header: "(name) => request.headers.get(name) ?? undefined",
+        cookie: "(name) => cookies.get(name)",
       };
+  // Payload version 2.0 delivers the cookies in `cookies` and leaves them out of the headers.
+  const cookieText = lambda ? 'lookupHeader(request.headers, "cookie") ?? (request as APIGatewayProxyEventV2).cookies?.join(";")' : 'request.headers.get("cookie")';
   const args = "request, context";
   w.line(`/** Returns the handler of the endpoint. It builds the validator input from the request, validates it and answers with a callback of \`responses\`. */`);
   if (lambda) {
@@ -601,6 +624,7 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
   w.line("    const input: { [location: string]: unknown } = {};");
   for (const location of spec.locations) {
     if (location === "body") continue;
+    if (location === "cookie" && filled.includes(location)) w.line(`    const cookies = cookiesOf(${cookieText});`);
     const collected = filled.includes(location) ? `collect(${tableName(location)}, ${find[location]})` : "{}";
     if (location !== "query" || styled.length === 0) {
       w.line(`    input.${location} = ${collected};`);
@@ -614,8 +638,8 @@ function handlerFile(spec: Spec, platform: Platform): GeneratedFile {
     }
     w.line("    input.query = query;");
   }
-  if (form) {
-    // Form text without a pair holds no field, so a request without a body takes the way of the others.
+  if (form || root) {
+    // Text without a pair holds no field and text without JSON holds no value, so a request without a body has no `body`.
     w.line(lambda ? '    const parsed = parseBody(request.body ?? "", request.isBase64Encoded === true);' : "    const parsed = parseBody(await request.arrayBuffer());");
     w.line("    if (parsed !== undefined) {");
     w.line("      input.body = parsed.value;");
@@ -914,6 +938,11 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   w.line("/** The event of an HTTP API or a function URL (payload version 2.0): empty items are absent and header names are lower case. */");
   w.line("function eventV2(request: Wire, base64: boolean): APIGatewayProxyEventV2 {");
   w.line("  const body = bodyOf(request, base64);");
+  const cookied = spec.locations.includes("cookie");
+  if (cookied) {
+    w.line("  // An HTTP API gives the parts of the Cookie header as `cookies` and leaves the header out.");
+    w.line("  const { cookie, ...headers } = Object.fromEntries(Object.entries(request.header).map(([name, text]) => [name.toLowerCase(), text]));");
+  }
   w.line("  return {");
   w.line("    ...(isEmpty(request.path) ? {} : { pathParameters: request.path }),");
   if (styles) {
@@ -923,7 +952,12 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   } else {
     w.line("    ...(isEmpty(request.query) ? {} : { queryStringParameters: request.query }),");
   }
-  w.line("    headers: Object.fromEntries(Object.entries(request.header).map(([name, text]) => [name.toLowerCase(), text])),");
+  if (cookied) {
+    w.line("    headers,");
+    w.line('    ...(cookie === undefined ? {} : { cookies: cookie.split(";") }),');
+  } else {
+    w.line("    headers: Object.fromEntries(Object.entries(request.header).map(([name, text]) => [name.toLowerCase(), text])),");
+  }
   w.line("    ...(body === null ? {} : { body }),");
   w.line("    isBase64Encoded: base64,");
   w.line("  } as unknown as APIGatewayProxyEventV2;");

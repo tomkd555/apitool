@@ -1,7 +1,7 @@
 import { decOf } from "../core/decimal.js";
 import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { definitionSchema, type ObjectSchema, responsesOf, type Rule, type Schema, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
+import { definitionSchema, type ObjectSchema, responsesOf, rootItem, type Rule, type Schema, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
 import { outputRows, whenValue } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
@@ -138,23 +138,26 @@ function ownType(schema: Schema, place: Place): string {
   return schema.nullable ? `${text()} | null` : text();
 }
 
+/** The Zod expression `judged` of a property of an object at `indent`, behind the check of the levels. */
+function shallowLines(judged: string[], indent: string): string[] {
+  // The check of the levels runs first, so that no schema walks a value of more levels.
+  return [
+    "z",
+    `${indent}    .unknown()`,
+    `${indent}    .refine(isShallow)`,
+    ...(judged.length === 1
+      ? [`${indent}    .pipe(${judged[0] as string})`]
+      : [`${indent}    .pipe(`, `${indent}      ${judged[0] as string}`, ...judged.slice(1).map((line) => `    ${line}`), `${indent}    )`]),
+  ];
+}
+
 /** The Zod object of `schema`, without the checks of the properties as received. */
 function objectLines(schema: ObjectSchema, indent: string, place: Place): string[] {
   const inside: Place = { names: place.names, roots: place.roots, above: place.above };
   const lines: string[] = [schema.patternProperties !== undefined ? "z.looseObject({" : schema.additionalProperties === false ? "z.strictObject({" : "z.object({"];
   for (const property of schema.properties) {
     const judgedLines = zodLines(property.schema, `${indent}  `, inside);
-    // The check of the levels runs first, so that no schema walks a value of more levels.
-    const inner = place.levelled?.has(property.name)
-      ? [
-          "z",
-          `${indent}    .unknown()`,
-          `${indent}    .refine(isShallow)`,
-          ...(judgedLines.length === 1
-            ? [`${indent}    .pipe(${judgedLines[0] as string})`]
-            : [`${indent}    .pipe(`, `${indent}      ${judgedLines[0] as string}`, ...judgedLines.slice(1).map((line) => `    ${line}`), `${indent}    )`]),
-        ]
-      : judgedLines;
+    const inner = place.levelled?.has(property.name) ? shallowLines(judgedLines, indent) : judgedLines;
     if (!schema.required.includes(property.name)) {
       inner.push(`${indent}    .optional()`);
     }
@@ -274,7 +277,7 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
 
 function accessor(spec: Spec, name: string): string {
   const item = spec.items.find((candidate) => candidate.name === name);
-  return `input.${item?.location}${member(name)}`;
+  return rootItem(spec)?.name === name ? `input.${item?.location}` : `input.${item?.location}${member(name)}`;
 }
 
 /** A boolean expression that is true for an input that meets `rule`. */
@@ -430,13 +433,21 @@ function validatorFile(spec: Spec): GeneratedFile {
   w.line("/** The input of the endpoint: each location with its items. */");
   w.line("export const inputSchema = z");
   w.line("  .object({");
+  const root = rootItem(spec);
   for (const location of spec.locations) {
     const items = spec.items.filter((item) => item.location === location);
-    const lines = zodLines(
-      { type: "object", properties: items.map((item) => ({ name: item.name, schema: item.schema })), required: items.filter((item) => item.required).map((item) => item.name) },
-      "    ",
-      { ...place, levelled: new Set(items.filter((item) => refersToItself(item.schema)).map((item) => item.name)) },
-    );
+    // The schema of the item `$root` judges the value of its location itself.
+    let lines: string[];
+    if (root?.location === location) {
+      lines = zodLines(root.schema, "    ", place);
+      if (refersToItself(root.schema)) lines = shallowLines(lines, "  ");
+    } else {
+      lines = zodLines(
+        { type: "object", properties: items.map((item) => ({ name: item.name, schema: item.schema })), required: items.filter((item) => item.required).map((item) => item.name) },
+        "    ",
+        { ...place, levelled: new Set(items.filter((item) => refersToItself(item.schema)).map((item) => item.name)) },
+      );
+    }
     lines.push(`${lines.pop() as string},`);
     w.line(`    ${location}: ${lines[0] as string}`);
     for (const line of lines.slice(1)) w.line(line);
@@ -605,6 +616,7 @@ function testFile(spec: Spec): GeneratedFile {
   const plan = testPlan(spec);
   const w = new CodeWriter();
   const hasRules = spec.rules.length > 0;
+  const root = rootItem(spec);
   const locationOf = (name: string): string => spec.items.find((item) => item.name === name)?.location as string;
   const pre = (): void => {
     if (hasRules) w.line("        fc.pre(satisfiesRules(input));");
@@ -639,7 +651,8 @@ function testFile(spec: Spec): GeneratedFile {
   if (hasRules) w.line("  reason?: string;");
   w.line("}");
   w.line();
-  w.line("type Input = Record<string, Record<string, unknown>>;");
+  // The value of the item `$root` is no object, so the location that holds it takes any value.
+  w.line(root === undefined ? "type Input = Record<string, Record<string, unknown>>;" : "type Input = Record<string, any>;");
   w.line();
   w.line(`const patterns = JSON.parse(readFileSync(new URL(${quote(`./${spec.endpoint}.patterns.json`)}, import.meta.url), "utf8")) as Pattern[];`);
   w.line("const settings = { seed: 0, numRuns: 100 };");
@@ -667,6 +680,10 @@ function testFile(spec: Spec): GeneratedFile {
       w.line(`  ${location}: fc.constant({}),`);
       continue;
     }
+    if (root?.location === location) {
+      w.line(`  ${location}: items${member(root.name)},`);
+      continue;
+    }
     w.line(`  ${location}: fc.record(`);
     w.line("    {");
     for (const item of own) w.line(`      ${key(item.name)}: items${member(item.name)},`);
@@ -681,7 +698,7 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("function satisfiesRules(input: Input): boolean {");
     w.line("  return (");
     spec.rules.forEach((rule, index) => {
-      const at = (name: string): string => `input.${locationOf(name)}?.[${quote(name)}]`;
+      const at = (name: string): string => (name === root?.name ? `input.${locationOf(name)}` : `input.${locationOf(name)}?.[${quote(name)}]`);
       const when = rule.when.map(({ item, value, present }) => (present === undefined ? `${at(item)} === ${quote(value)}` : `${at(item)} ${present ? "!==" : "==="} undefined`));
       const then = [...rule.require.map((name) => `${at(name)} !== undefined`), ...rule.forbid.map((name) => `${at(name)} === undefined`)];
       w.line(`    (!(${when.join(" && ")}) || (${then.join(" && ")}))${index === spec.rules.length - 1 ? "" : " &&"}`);
@@ -690,13 +707,27 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("}");
     w.line();
   }
+  const beside = spec.items.some((item) => item !== root);
+  const placed = "{ ...input[location], [name]: value }";
   w.line("function withItem(input: Input, location: string, name: string, value: unknown): Input {");
-  w.line("  return { ...input, [location]: { ...input[location], [name]: value } };");
+  w.line(`  return { ...input, [location]: ${root === undefined ? placed : beside ? `name === ${quote(root.name)} ? value : ${placed}` : "value"} };`);
   w.line("}");
   w.line();
   w.line("function withoutItem(input: Input, location: string, name: string): Input {");
-  w.line("  const { [name]: _removed, ...rest } = input[location] ?? {};");
-  w.line("  return { ...input, [location]: rest };");
+  if (root === undefined) {
+    w.line("  const { [name]: _removed, ...rest } = input[location] ?? {};");
+    w.line("  return { ...input, [location]: rest };");
+  } else {
+    // The item `$root` is the value of its location, so removing it removes the location.
+    if (beside) {
+      w.line(`  if (name !== ${quote(root.name)}) {`);
+      w.line("    const { [name]: _removed, ...rest } = input[location] ?? {};");
+      w.line("    return { ...input, [location]: rest };");
+      w.line("  }");
+    }
+    w.line("  const { [location]: _body, ...rest } = input;");
+    w.line("  return rest;");
+  }
   w.line("}");
   w.line();
 
