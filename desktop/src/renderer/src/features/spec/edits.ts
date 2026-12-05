@@ -1,7 +1,10 @@
 import {
   emptyScheme,
   emptySchema,
+  FORMS,
+  type DiscriminatorDraft,
   type ExamplesDraft,
+  type FormName,
   type FlowDraft,
   type HeaderDraft,
   type ItemDraft,
@@ -17,6 +20,61 @@ import {
 import { NUMBER_TEXT } from '../../../../shared/spec/toYaml'
 
 const WHEN_TYPES: readonly string[] = ['string', 'integer', 'number', 'boolean']
+
+/** The draft with `definitions`, and without the key for an empty list. */
+export function withDefinitions(draft: SpecDraft, definitions: NonNullable<SpecDraft['definitions']>): SpecDraft {
+  const { definitions: _earlier, ...rest } = draft
+  return definitions.length === 0 ? rest : { ...rest, definitions }
+}
+
+/** A new definition: no name, with an empty schema. */
+export function newDefinition(): NonNullable<SpecDraft['definitions']>[number] {
+  return { name: '', schema: emptySchema() }
+}
+
+/** The names a `$ref` can choose: the names of the definitions, then `current` where no definition has it. */
+export function definitionNames(draft: SpecDraft, current = ''): string[] {
+  const names = (draft.definitions ?? []).map((definition) => definition.name).filter((name, i, all) => name !== '' && all.indexOf(name) === i)
+  return current !== '' && !names.includes(current) ? [...names, current] : names
+}
+
+/** A new, blank member of an `allOf`, an `anyOf` or a `oneOf`. */
+export function addMember(schema: SchemaDraft): SchemaDraft {
+  return { ...schema, members: [...schema.members, emptySchema()] }
+}
+
+/** Removes the member at `index`. */
+export function removeMember(schema: SchemaDraft, index: number): SchemaDraft {
+  return { ...schema, members: schema.members.filter((_, i) => i !== index) }
+}
+
+/** The `discriminator` is null while it holds no property name and no mapping row, which the file then leaves out. */
+function withDiscriminator(schema: SchemaDraft, discriminator: DiscriminatorDraft): SchemaDraft {
+  return { ...schema, discriminator: discriminator.propertyName === '' && discriminator.mapping.length === 0 ? null : discriminator }
+}
+
+/** The schema with `name` as the `propertyName` of its `discriminator`. */
+export function setPropertyName(schema: SchemaDraft, name: string): SchemaDraft {
+  return withDiscriminator(schema, { propertyName: name, mapping: schema.discriminator?.mapping ?? [] })
+}
+
+/** The schema with one more, empty row in the `mapping` of its `discriminator`. */
+export function addMapping(schema: SchemaDraft): SchemaDraft {
+  const held = schema.discriminator ?? { propertyName: '', mapping: [] }
+  return withDiscriminator(schema, { ...held, mapping: [...held.mapping, { key: '', ref: '' }] })
+}
+
+/** The schema with the `mapping` row at `index` replaced. */
+export function setMapping(schema: SchemaDraft, index: number, row: { key: string; ref: string }): SchemaDraft {
+  const held = schema.discriminator ?? { propertyName: '', mapping: [] }
+  return withDiscriminator(schema, { ...held, mapping: held.mapping.map((entry, i) => (i === index ? row : entry)) })
+}
+
+/** The schema without the `mapping` row at `index`. */
+export function removeMapping(schema: SchemaDraft, index: number): SchemaDraft {
+  const held = schema.discriminator ?? { propertyName: '', mapping: [] }
+  return withDiscriminator(schema, { ...held, mapping: held.mapping.filter((_, i) => i !== index) })
+}
 
 /** A new item: required, with an empty schema. */
 export function newItem(): ItemDraft {
@@ -107,10 +165,10 @@ export function newRule(): RuleDraft {
 }
 
 /** The choices of the data type pull-down: a `type`, or a `format` of a string. `decimal` stands for the type `number`. */
-export const KINDS = ['integer', 'decimal', 'string', 'date', 'datetime', 'boolean', 'uuid', 'array', 'object', 'any'] as const
+export const KINDS = ['integer', 'decimal', 'string', 'date', 'datetime', 'boolean', 'uuid', 'array', 'object', 'any', ...FORMS] as const
 export type Kind = (typeof KINDS)[number]
 
-const KIND_TYPE: Record<Kind, TypeName> = {
+const KIND_TYPE: Record<Kind, TypeName | FormName> = {
   integer: 'integer',
   decimal: 'number',
   string: 'string',
@@ -120,7 +178,11 @@ const KIND_TYPE: Record<Kind, TypeName> = {
   uuid: 'string',
   array: 'array',
   object: 'object',
-  any: 'any'
+  any: 'any',
+  $ref: '$ref',
+  allOf: 'allOf',
+  anyOf: 'anyOf',
+  oneOf: 'oneOf'
 }
 const KIND_FORMAT: Record<Kind, SchemaDraft['format']> = {
   integer: '',
@@ -132,7 +194,11 @@ const KIND_FORMAT: Record<Kind, SchemaDraft['format']> = {
   uuid: 'uuid',
   array: '',
   object: '',
-  any: ''
+  any: '',
+  $ref: '',
+  allOf: '',
+  anyOf: '',
+  oneOf: ''
 }
 
 /** The choice of the data type pull-down that shows a schema, and '' for a schema without a type. */
@@ -154,7 +220,8 @@ export function changeKind(schema: SchemaDraft, kind: Kind | ''): SchemaDraft {
   const kept = { ...emptySchema(), title, description, deprecated, readOnly, writeOnly }
   if (kind === '') return kept
   const type = KIND_TYPE[kind]
-  return { ...kept, type, format: KIND_FORMAT[kind], items: type === 'array' ? emptySchema() : null }
+  const members = type === 'allOf' || type === 'anyOf' || type === 'oneOf' ? [emptySchema(), emptySchema()] : []
+  return { ...kept, type, format: KIND_FORMAT[kind], items: type === 'array' ? emptySchema() : null, members }
 }
 
 /** The most digits a number holds in all, which is the limit of the significant digits of a bound. */
@@ -265,7 +332,7 @@ export function setPropertyRequired(schema: SchemaDraft, index: number, required
 }
 
 /** The kind a `when` row writes its value in, from the type of its item. */
-export function whenKind(type: TypeName | '', value: string): 'string' | 'number' | 'boolean' {
+export function whenKind(type: TypeName | FormName | '', value: string): 'string' | 'number' | 'boolean' {
   if (type === 'boolean' && (value === 'true' || value === 'false')) return 'boolean'
   if ((type === 'integer' || type === 'number') && NUMBER_TEXT.test(value)) return 'number'
   return 'string'
@@ -274,7 +341,7 @@ export function whenKind(type: TypeName | '', value: string): 'string' | 'number
 /** The draft with `input`, and with each `when` row of an item whose type changed written in the kind of its new type. */
 export function withInput(draft: SpecDraft, input: LocationDraft[]): SpecDraft {
   // An item is the same item when it keeps its place and its name: a rename or a row added above changes no type.
-  const changed = new Map<string, TypeName | ''>()
+  const changed = new Map<string, TypeName | FormName | ''>()
   for (const group of input) {
     const before = draft.input.find((earlier) => earlier.location === group.location)?.items ?? []
     group.items.forEach((item, index) => {
@@ -285,7 +352,7 @@ export function withInput(draft: SpecDraft, input: LocationDraft[]): SpecDraft {
   if (changed.size === 0) return { ...draft, input }
   const rules = draft.rules.map((rule) => ({
     ...rule,
-    when: rule.when.map((row) => (changed.has(row.item) ? { ...row, kind: whenKind(changed.get(row.item) as TypeName | '', row.value) } : row))
+    when: rule.when.map((row) => (changed.has(row.item) ? { ...row, kind: whenKind(changed.get(row.item) as TypeName | FormName | '', row.value) } : row))
   }))
   return { ...draft, input, rules }
 }

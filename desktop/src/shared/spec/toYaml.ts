@@ -1,7 +1,9 @@
 import { parseDocument, stringify } from 'yaml'
 import {
   emptySchema,
+  FORMS,
   type ExamplesDraft,
+  type FormName,
   type ItemDraft,
   type ResponseDraft,
   type RuleDraft,
@@ -78,8 +80,38 @@ function examplesNode(examples: ExamplesDraft): MapNode {
   return { map: [['valid', text(examples.valid)], ['invalid', text(examples.invalid)]] }
 }
 
+/** `"#/definitions/<Name>"`, and the empty text for a name the reader has not chosen. */
+function reference(name: string): string {
+  return text(name === '' ? '' : `#/definitions/${name}`)
+}
+
+/** A schema written as `$ref`, `allOf`, `anyOf` or `oneOf`: that key first, then the keys beside it. */
+function formNode(schema: SchemaDraft, form: FormName): MapNode {
+  const map: Entry[] = []
+  if (form === '$ref') {
+    map.push(['$ref', reference(schema.ref)])
+  } else {
+    map.push([form, { seq: schema.members.map((member) => schemaNode(member, true)) }])
+    if (schema.discriminator !== null) {
+      const { propertyName, mapping } = schema.discriminator
+      map.push(['discriminator', { map: [['propertyName', text(propertyName)], ['mapping', { map: mapping.map((row): Entry => [row.key, reference(row.ref)]) }]] }])
+    }
+  }
+  if (schema.nullable !== null) map.push(['nullable', flag(schema.nullable)])
+  if (schema.title !== '') map.push(['title', text(schema.title)])
+  if (schema.description !== '') map.push(['description', text(schema.description)])
+  if (schema.default !== null) map.push(['default', json(schema.default)])
+  if (schema.example !== null) map.push(['example', json(schema.example)])
+  for (const key of ['deprecated', 'readOnly', 'writeOnly'] as const) {
+    const held = schema[key]
+    if (held !== null) map.push([key, flag(held)])
+  }
+  return { map }
+}
+
 function schemaNode(schema: SchemaDraft, nested: boolean): MapNode {
   if (schema.type === '') return { map: [] }
+  if ((FORMS as readonly string[]).includes(schema.type)) return formNode(schema, schema.type as FormName)
   const map: Entry[] = [['type', schema.type]]
   if (schema.title !== '') map.push(['title', text(schema.title)])
   if (schema.description !== '') map.push(['description', text(schema.description)])
@@ -211,6 +243,8 @@ function emitMap(entries: Entry[], pad: string, out: string[]): void {
         out.push(head)
         emitMap(value.map, `${pad}  `, out)
       }
+    } else if (value.seq.length === 0) {
+      out.push(`${head} []`)
     } else {
       out.push(head)
       emitSeq(value.seq, `${pad}  `, out)
@@ -246,6 +280,9 @@ export function toYaml(draft: SpecDraft): string {
   if (draft.combination !== '') root.push(['combination', draft.combination])
   if (draft.language !== undefined) root.push(['language', draft.language])
   if (draft.platform !== undefined) root.push(['platform', draft.platform])
+  if (draft.definitions !== undefined) {
+    root.push(['definitions', { map: draft.definitions.map((definition): Entry => [definition.name, schemaNode(definition.schema, true)]) }])
+  }
   if (draft.input.length > 0) {
     root.push(['input', { map: draft.input.map((l): Entry => [l.location, { map: l.items.map((i): Entry => [i.name, itemNode(i)]) }]) }])
   }

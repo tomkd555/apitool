@@ -10,6 +10,10 @@ import type { Lang } from '../api'
 export const TYPES = ['string', 'integer', 'number', 'boolean', 'array', 'object', 'any'] as const
 export type TypeName = (typeof TYPES)[number]
 
+/** The keys that write a schema in place of `type`: a reference, and the three compositions. */
+export const FORMS = ['$ref', 'allOf', 'anyOf', 'oneOf'] as const
+export type FormName = (typeof FORMS)[number]
+
 export const LOCATIONS = ['path', 'query', 'header', 'body'] as const
 export type Location = (typeof LOCATIONS)[number]
 
@@ -25,18 +29,24 @@ export interface ExamplesDraft {
   invalid: string
 }
 
+/** `discriminator` beside a `oneOf`: the property that selects the member, and `mapping` from a text to a definition name. */
+export interface DiscriminatorDraft {
+  propertyName: string
+  mapping: Array<{ key: string; ref: string }>
+}
+
 export interface PropertyDraft {
   name: string
   schema: SchemaDraft
 }
 
 /**
- * One schema. `type` is '' until the reader chooses one. Every keyword is text as typed, and ''
- * stands for a keyword the file leaves out. A schema holds the keywords of its `type` alone: a
- * change of `type` starts from `emptySchema()`.
+ * One schema. `type` is '' until the reader chooses one; it also names the key that writes the schema in place of
+ * `type`: `$ref`, `allOf`, `anyOf` or `oneOf`. Every keyword is text as typed, and '' stands for a keyword the file
+ * leaves out. A schema holds the keywords of its `type` alone: a change of `type` starts from `emptySchema()`.
  */
 export interface SchemaDraft {
-  type: TypeName | ''
+  type: TypeName | FormName | ''
   /** The logical name; '' stands for no `title`. */
   title: string
   /** '' stands for no `description`. */
@@ -77,6 +87,12 @@ export interface SchemaDraft {
   required: string[]
   /** true, false or the schema of the other properties of an `object`; null stands for no key. */
   additionalProperties: SchemaDraft | boolean | null
+  /** The definition name of a `$ref`; '' stands for none. */
+  ref: string
+  /** The list of an `allOf`, an `anyOf` or a `oneOf`. */
+  members: SchemaDraft[]
+  /** Beside the list of a `oneOf`; null stands for no `discriminator`. */
+  discriminator: DiscriminatorDraft | null
 }
 
 export interface ItemDraft {
@@ -202,6 +218,8 @@ export interface SpecDraft {
   language?: Lang
   /** Absent where the file has no `platform` key. */
   platform?: Platform
+  /** The definitions in the file's order; absent where the file has no `definitions` key. */
+  definitions?: Array<{ name: string; schema: SchemaDraft }>
   /** The declared locations in the file's order. */
   input: LocationDraft[]
   rules: RuleDraft[]
@@ -237,7 +255,10 @@ export function emptySchema(): SchemaDraft {
     items: null,
     properties: [],
     required: [],
-    additionalProperties: null
+    additionalProperties: null,
+    ref: '',
+    members: [],
+    discriminator: null
   }
 }
 

@@ -26,10 +26,21 @@ function propertyDuplicates(schema: SchemaDraft, location: string, out: CheckErr
   }
   for (const property of schema.properties) propertyDuplicates(property.schema, `${location}.properties.${property.name}`, out)
   if (schema.items) propertyDuplicates(schema.items, `${location}.items`, out)
+  schema.members.forEach((member, index) => propertyDuplicates(member, `${location}.${schema.type}[${index}]`, out))
+  if (schema.discriminator) {
+    for (const key of repeated(schema.discriminator.mapping.map((row) => row.key))) {
+      out.push({ location: `${location}.discriminator.mapping.${key}`, message: `The mapping key "${key}" appears more than once.` })
+    }
+  }
 }
 
 function duplicates(draft: SpecDraft): CheckError[] {
   const out: CheckError[] = []
+  const definitions = draft.definitions ?? []
+  for (const name of repeated(definitions.map((definition) => definition.name))) {
+    out.push({ location: `definitions.${name}`, message: `The definition name "${name}" appears more than once.` })
+  }
+  for (const definition of definitions) propertyDuplicates(definition.schema, `definitions.${definition.name}`, out)
   for (const location of draft.input) {
     for (const name of repeated(location.items.map((i) => i.name))) {
       out.push({

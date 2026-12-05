@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type RefObject, type SyntheticEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type RefObject, type SyntheticEvent } from 'react'
 import { Tabs } from '@base-ui/react/tabs'
 import { countItems } from '../../../../shared/spec/check'
 import { useStrings } from '@/i18n'
@@ -7,7 +7,8 @@ import { cn } from '@/lib/utils'
 import { BasicFields } from './BasicFields'
 import { categoryStore, START_CATEGORY, useCategory } from './category'
 import { useCategoryErrors } from './errors'
-import { BlockErrors } from './fields'
+import { definitionNames } from './edits'
+import { BlockErrors, DefinitionNames } from './fields'
 import { InputSection } from './InputSection'
 import { CATEGORIES, type Category } from './ownership'
 import { OutputSection } from './ResponseEditor'
@@ -44,6 +45,7 @@ export function SpecForm() {
   const category = useCategory()
   const errors = useCategoryErrors()
   const root = useRef<HTMLFormElement>(null)
+  const names = useMemo(() => definitionNames(draft), [draft])
   const side = useAtLeast(root, SIDE_LIST_MIN_WIDTH)
   useEffect(() => categoryStore.set(START_CATEGORY), [opened])
   const onChange = (next: typeof draft, key?: string) => specStore.update(next, key)
@@ -100,14 +102,16 @@ export function SpecForm() {
         </Tabs.List>
         <div className={cn('@container/form flex min-w-0 flex-1 flex-col gap-4 px-4 py-6 sm:px-6', side && 'border-l border-border')}>
           <BlockErrors location="" />
-          {CATEGORIES.map((id) => (
-            <Tabs.Panel key={id} value={id} keepMounted data-category={id} className="outline-none">
-              {id === 'basic' && <BasicFields draft={draft} onChange={onChange} />}
-              {id === 'input' && <InputSection draft={draft} onChange={onChange} />}
-              {id === 'rules' && <RulesSection draft={draft} onChange={onChange} />}
-              {id === 'output' && <OutputSection draft={draft} onChange={onChange} />}
-            </Tabs.Panel>
-          ))}
+          <DefinitionNames.Provider value={names}>
+            {CATEGORIES.map((id) => (
+              <Tabs.Panel key={id} value={id} keepMounted data-category={id} className="outline-none">
+                {id === 'basic' && <BasicFields draft={draft} onChange={onChange} />}
+                {id === 'input' && <InputSection draft={draft} onChange={onChange} />}
+                {id === 'rules' && <RulesSection draft={draft} onChange={onChange} />}
+                {id === 'output' && <OutputSection draft={draft} onChange={onChange} />}
+              </Tabs.Panel>
+            ))}
+          </DefinitionNames.Provider>
         </div>
       </Tabs.Root>
     </form>

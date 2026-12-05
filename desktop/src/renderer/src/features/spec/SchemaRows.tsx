@@ -1,19 +1,26 @@
-import { useId, useState } from 'react'
+import { useContext, useId, useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useStrings } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { emptySchema, FORMATS, STYLES, type ExamplesDraft, type SchemaDraft } from '../../../../shared/spec/draft'
 import {
+  addMapping,
+  addMember,
   addProperty,
   changeKind,
+  definitionNames,
   digitsOf,
   examplesFor,
   kindOf,
   KINDS,
+  removeMapping,
+  removeMember,
   removeProperty,
   renameProperty,
   setFractionDigits,
+  setMapping,
+  setPropertyName,
   setPropertyRequired,
   setWholeDigits,
   type Kind
@@ -22,6 +29,7 @@ import {
   ActionButton,
   BlockErrors,
   CheckField,
+  DefinitionNames,
   DerivedField,
   EmptyText,
   LABEL_HIDDEN,
@@ -113,6 +121,101 @@ function ExamplesFields({
   )
 }
 
+/** The names a select of definitions offers: the names of the open draft, and the held name where no definition has it. */
+function useDefinitionOptions(current: string) {
+  const names = useContext(DefinitionNames)
+  return (current !== '' && !names.includes(current) ? [...names, current] : names).map((name) => ({ value: name, label: name }))
+}
+
+/** One row of the `mapping` of a `discriminator`: the key text and the definition it leads to. */
+function MappingRow({
+  row,
+  index,
+  onChange,
+  onRemove,
+  location,
+  fieldRef
+}: {
+  row: { key: string; ref: string }
+  index: number
+  onChange: Change<{ key: string; ref: string }>
+  onRemove: () => void
+  location: string
+  fieldRef: (element: HTMLElement | null) => void
+}) {
+  const options = useDefinitionOptions(row.ref)
+  const at = `${location}.${row.key}`
+  return (
+    <div className="flex items-start gap-1">
+      <TextField
+        label={`mapping ${index + 1}`}
+        value={row.key}
+        location={`${at}#key`}
+        coalesceKey={`${location}[${index}]`}
+        onChange={(key, coalesceKey) => onChange({ ...row, key }, coalesceKey)}
+        className={cn(LABEL_HIDDEN, 'w-36')}
+        inputRef={fieldRef}
+      />
+      <SelectField
+        label={`mapping ${index + 1} $ref`}
+        value={row.ref}
+        options={options}
+        location={at}
+        onChange={(ref) => onChange({ ...row, ref })}
+        className={cn(LABEL_HIDDEN, 'w-48')}
+      />
+      <RemoveButton name={row.key === '' ? `mapping ${index + 1}` : row.key} onClick={onRemove} />
+    </div>
+  )
+}
+
+/** The `discriminator` beside a `oneOf`: `propertyName` and the rows of `mapping`. */
+function DiscriminatorFields({ schema, onChange, location }: { schema: SchemaDraft; onChange: Change<SchemaDraft>; location: string }) {
+  const { form } = useStrings()
+  const id = useId()
+  const row = useNewRow()
+  const held = schema.discriminator
+  const at = `${location}.discriminator`
+  return (
+    <div role="group" aria-labelledby={id} className="flex flex-col gap-2">
+      <p id={id} className="text-sm font-medium">
+        discriminator
+      </p>
+      <BlockErrors location={at} />
+      <TextField
+        label="propertyName"
+        value={held?.propertyName ?? ''}
+        location={`${at}.propertyName`}
+        onChange={(name, key) => onChange(setPropertyName(schema, name), key)}
+        className="w-56"
+      />
+      <p className="text-sm font-medium">mapping</p>
+      <BlockErrors location={`${at}.mapping`} />
+      <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+        {(held?.mapping ?? []).map((entry, index) => (
+          <MappingRow
+            key={index}
+            row={entry}
+            index={index}
+            location={`${at}.mapping`}
+            onChange={(next, key) => onChange(setMapping(schema, index, next), key)}
+            onRemove={() => onChange(removeMapping(schema, index))}
+            fieldRef={row.ref(index)}
+          />
+        ))}
+        <ActionButton
+          onClick={() => {
+            row.mark(held?.mapping.length ?? 0)
+            onChange(addMapping(schema))
+          }}
+        >
+          {form.addRow}
+        </ActionButton>
+      </div>
+    </div>
+  )
+}
+
 function EnumField({
   members,
   onChange,
@@ -180,7 +283,8 @@ function detailFilled(schema: SchemaDraft): boolean {
     schema.writeOnly !== null ||
     schema.nullable !== null ||
     schema.uniqueItems !== null ||
-    schema.additionalProperties !== null
+    schema.additionalProperties !== null ||
+    schema.discriminator !== null
   )
 }
 
@@ -238,10 +342,13 @@ export function SchemaRow({
   const digitsId = useId()
   const rangeId = useId()
   const propertyRow = useNewRow()
+  const memberRow = useNewRow()
+  const refOptions = useDefinitionOptions(schema.ref)
   const [toggled, setToggled] = useState<boolean | null>(null)
   const kind = kindOf(schema)
   const isText = schema.type === 'string'
   const isNumeric = kind === 'integer' || kind === 'decimal'
+  const isComposite = kind === 'allOf' || kind === 'anyOf' || kind === 'oneOf'
   const notesFilled = itemNotes !== undefined && (itemNotes.description !== undefined || itemNotes.deprecated !== undefined || (itemNotes.style?.value ?? '') !== '')
   const open = kind !== '' && (toggled ?? (notesFilled || detailFilled(schema)))
   const set = (patch: Partial<SchemaDraft>, key?: string) => onChange({ ...schema, ...patch }, key)
@@ -293,7 +400,7 @@ export function SchemaRow({
   const hasRange = isNumeric
   const group = 'flex items-start gap-2 @5xl/form:row-start-1'
   const groupCaption = 'h-8 text-sm leading-8 text-muted-foreground @5xl/form:sr-only'
-  const removeName = lead.name ? (lead.name.value === '' ? form.physicalName : lead.name.value) : ''
+  const removeName = lead.name ? (lead.name.value === '' ? form.physicalName : lead.name.value) : (lead.fixedName ?? '')
 
   return (
     <div className="flex flex-col gap-2">
@@ -393,6 +500,18 @@ export function SchemaRow({
             )}
           </div>
         )}
+        {kind === '$ref' && (
+          <div className={cn('@2xl/form:col-span-full @2xl/form:row-start-2', indent(depth))}>
+            <SelectField
+              label="$ref"
+              value={schema.ref}
+              options={refOptions}
+              location={`${location}.$ref`}
+              onChange={(ref) => set({ ref })}
+              className="w-56"
+            />
+          </div>
+        )}
         <div className="flex justify-end gap-1 @2xl/form:col-start-5 @2xl/form:row-start-1 @5xl/form:col-start-7">
           {kind !== '' && (
             <Button type="button" variant="ghost" aria-expanded={open} aria-controls={open ? detailId : undefined} onClick={() => setToggled(!open)}>
@@ -457,6 +576,7 @@ export function SchemaRow({
               className="w-56"
             />
           )}
+          {kind === 'oneOf' && <DiscriminatorFields schema={schema} onChange={onChange} location={location} />}
           {(isText || isNumeric) && (
             <TextField
               label="format"
@@ -523,6 +643,35 @@ export function SchemaRow({
           depth={depth + 1}
           lead={{ fixedName: form.element }}
         />
+      )}
+      {isComposite && (
+        <>
+          {schema.members.map((member, index) => (
+            <SchemaRow
+              key={index}
+              schema={member}
+              onChange={(next, key) => set({ members: schema.members.map((m, i) => (i === index ? next : m)) }, key)}
+              location={`${location}.${kind}[${index}]`}
+              input={input}
+              depth={depth + 1}
+              lead={{
+                fixedName: `${kind}[${index}]`,
+                onRemove: () => onChange(removeMember(schema, index)),
+                firstField: memberRow.ref(index)
+              }}
+            />
+          ))}
+          <div className={cn('flex flex-wrap items-center gap-3', indent(depth + 1))}>
+            <ActionButton
+              onClick={() => {
+                memberRow.mark(schema.members.length)
+                onChange(addMember(schema))
+              }}
+            >
+              {form.addRow}
+            </ActionButton>
+          </div>
+        </>
       )}
       {kind === 'object' && (
         <>
