@@ -1,8 +1,8 @@
 import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { findViolation } from "../core/judge.js";
 import { outputRows } from "../core/matrix.js";
-import { translatePattern } from "../core/regex.js";
-import { camelName, className, type Definition, definitionSchema, type Json, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
+import { compilePattern, translatePattern } from "../core/regex.js";
+import { camelName, className, type Definition, definitionSchema, type Json, type ObjectSchema, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 import { handlerFiles, handlerTestFiles } from "./java-handler.js";
@@ -116,6 +116,9 @@ class Types {
     meeting: false,
     readAnyOf: false,
     readOneOf: false,
+    bounded: false,
+    patterned: false,
+    not: false,
   };
   readonly imports = new Set<string>();
   /** The record name of each declared path, keyed by the JSON of the path. */
@@ -141,6 +144,7 @@ class Types {
       ...["String", "Long", "Double", "Boolean", "List", "Object", "Set", "Pattern", "Validator", "JsonNode"],
       // The simple names that the validator file imports.
       ...["Map", "LinkedHashMap", "ArrayList", "Matcher", "Stream", "Collectors", "BigDecimal", "BigInteger", "LongStream", "DoubleStream", "Validation", "MessageInterpolator", "ConstraintViolation"],
+      ...["Judge", "AssertTrue", "AssertFalse"],
       ...["Valid", "NotNull", "Size", "Min", "Max", "DecimalMin", "DecimalMax", "CodePointLength", "Constraint", "ConstraintValidator", "ConstraintValidatorContext", "Payload"],
       ...["Documented", "ElementType", "Retention", "RetentionPolicy", "Target", "JsonProperty", "JsonValue", "JsonInclude", "JsonCreator", "JsonAnyGetter", "JsonAnySetter"],
     ]);
@@ -170,7 +174,7 @@ class Types {
     const path = ["#", definition.name];
     const doc = `The definition {@code ${definition.name}} of the spec.`;
     if (root.type === "object") {
-      this.record(path, root.properties, root.required, mode, { name, doc, ...objectOptions(root.additionalProperties) });
+      this.record(path, root.properties, root.required, mode, { name, doc, ...objectOptions(root) });
     } else if (root.type === "anyOf" || root.type === "oneOf") {
       this.union(root, path, mode, name, doc);
     } else if (wrapped) {
@@ -225,6 +229,10 @@ class Types {
         if (schema.enum !== undefined) {
           this.uses.oneOf = true;
           add(`@OneOf({${schema.enum.map(quote).join(", ")}})`);
+        }
+        if (schema.const !== undefined) {
+          this.uses.oneOf = true;
+          add(`@OneOf({${quote(schema.const)}})`);
         }
         if (schema.pattern !== undefined) {
           this.uses.matches = true;
@@ -294,6 +302,19 @@ class Types {
           else this.uses.oneOfNumbers = true;
           add(integer ? `@OneOfIntegers({${schema.enum.map(long).join(", ")}})` : `@OneOfNumbers({${schema.enum.map(double).join(", ")}})`);
         }
+        if (schema.const !== undefined) {
+          if (integer) this.uses.oneOfIntegers = true;
+          else this.uses.oneOfNumbers = true;
+          add(integer ? `@OneOfIntegers({${long(schema.const)}})` : `@OneOfNumbers({${double(schema.const)}})`);
+        }
+        break;
+      }
+      case "boolean": {
+        if (schema.const !== undefined) {
+          const name = schema.const ? "AssertTrue" : "AssertFalse";
+          this.constraint(name);
+          add(`@${name}`);
+        }
         break;
       }
       case "array": {
@@ -348,9 +369,18 @@ class Types {
       return { type: named(root) || wrapped ? name : this.valueOf(schema.definition).type, ...this.method(`read${name}`) };
     }
     switch (schema.type) {
-      case "any":
+      case "any": {
+        if (reads && schema.not !== undefined) {
+          // The record around the excluded schema lets the validator judge the constraints of that schema.
+          this.uses.meeting = true;
+          this.uses.not = true;
+          const excluded = this.record([...path, "excluded"], [{ name: "value", schema: schema.not }], ["value"], mode, { wrapped: true });
+          const call = (node: string): string => `except(${this.owner}::read${excluded}, ${node})`;
+          return { type: "JsonNode", reader: (depth) => `value${depth} -> ${call(`value${depth}`)}`, call };
+        }
         if (reads) this.uses.any = true;
         return { type: "JsonNode", ...this.method("any") };
+      }
       case "string":
         return { type: "String", ...this.method("string") };
       case "integer":
@@ -370,7 +400,7 @@ class Types {
         };
       }
       case "object": {
-        const name = this.record(path, schema.properties, schema.required, mode, objectOptions(schema.additionalProperties));
+        const name = this.record(path, schema.properties, schema.required, mode, objectOptions(schema));
         return { type: name, ...this.method(`read${name}`) };
       }
       case "anyOf":
@@ -404,7 +434,7 @@ class Types {
       const options = { name: `Member${index + 1}`, qualified: `${name}.Member${index + 1}`, into: nested, implements: [name] };
       permits.push(options.qualified);
       if (member.type === "object") {
-        this.record(memberPath, member.properties, member.required, mode, { ...options, ...objectOptions(member.additionalProperties) });
+        this.record(memberPath, member.properties, member.required, mode, { ...options, ...objectOptions(member) });
       } else {
         this.record(memberPath, [{ name: "value", schema: member }], ["value"], mode, { ...options, wrapped: true });
       }
@@ -470,6 +500,10 @@ class Types {
       wrapped?: boolean;
       closed?: boolean;
       additional?: Schema;
+      /** The schemas of `patternProperties` in file order, and the schema of `additionalProperties` for the names that no pattern matches. */
+      patterns?: { entries: Array<{ pattern: string; schema: Schema }>; other?: Schema };
+      minProperties?: number;
+      maxProperties?: number;
     } = {},
   ): string {
     const reads = mode !== "write";
@@ -490,7 +524,7 @@ class Types {
       const typed = this.typed(property.schema, [...path, property.name], mode);
       const typeName = typed.type;
       const name = names.take(lowerCamel(property.name));
-      const last = index === properties.length - 1 && options.additional === undefined;
+      const last = index === properties.length - 1 && options.additional === undefined && options.patterns === undefined;
       const end = last ? (options.wrapped && writes ? `)${tail} {` : `)${tail} {}`) : ",";
       if (writes) {
         // Jackson names an output component after the spec; a wrapped value is written and read as the bare value.
@@ -534,6 +568,25 @@ class Types {
       readers.push(`            additional(node, ${inner.reader(1)}${properties.map((property) => `, ${quote(property.name)}`).join("")}));`);
       if (reads) this.uses.additional = true;
     }
+    if (options.patterns !== undefined) {
+      // The schemas of the patterns differ in type, so the properties outside `properties` that a schema judges form one map of nodes.
+      this.uses.map = true;
+      if (writes) {
+        for (const name of ["JsonAnyGetter", "JsonAnySetter"]) this.imports.add(`com.fasterxml.jackson.annotation.${name}`);
+        components.push("        @JsonAnyGetter", "        @JsonAnySetter");
+      }
+      components.push(`        Map<String, JsonNode> ${names.take("patternProperties")})${tail} {}`);
+      if (reads) {
+        this.uses.patterned = true;
+        // A record around each schema lets the validator judge the constraints of that schema.
+        const judge = (schema: Schema, slot: string): string => `${this.owner}::read${this.record([...path, slot], [{ name: "value", schema }], ["value"], mode, { wrapped: true })}`;
+        const judges = options.patterns.entries.map(
+          ({ pattern, schema }, index) => `new Judge(Pattern.compile(${quote(translatePattern(pattern, "java"))}), ${judge(schema, `pattern${index + 1}`)})`,
+        );
+        const other = options.patterns.other === undefined ? "null" : judge(options.patterns.other, "other");
+        readers.push(`            patterned(node, List.of(${judges.join(", ")}), ${other}, ${options.closed === true}${properties.map((property) => `, ${quote(property.name)}`).join("")}));`);
+      }
+    }
     const lines: string[] = [];
     if (options.doc !== undefined) lines.push(`    /** ${options.doc} */`);
     for (const annotation of options.classAnnotations ?? []) lines.push(annotation);
@@ -557,7 +610,11 @@ class Types {
     }
     if (reads) {
       const body: string[] = [`    private static ${used} read${used.replace(".", "")}(JsonNode node) throws Mismatch {`];
-      if (options.closed) {
+      if (options.minProperties !== undefined || options.maxProperties !== undefined) {
+        this.uses.bounded = true;
+        body.push(`        bounded(node, ${int(options.minProperties ?? 0)}, ${int(options.maxProperties ?? INT_MAX)});`);
+      }
+      if (options.closed && options.patterns === undefined) {
         this.uses.closed = true;
         body.push(`        closed(node${properties.map((property) => `, ${quote(property.name)}`).join("")});`);
       }
@@ -931,6 +988,63 @@ const READ_ANY_OF = [
   "    }",
 ];
 
+const READ_BOUNDED = [
+  "    /** Refuses a node with fewer than {@code min} or more than {@code max} properties, the key __proto__ counted. */",
+  "    private static void bounded(JsonNode node, int min, int max) throws Mismatch {",
+  "        if (node.size() < min || node.size() > max) {",
+  "            throw new Mismatch();",
+  "        }",
+  "    }",
+];
+
+const READ_PATTERNED = [
+  "    private record Judge(Pattern pattern, Reader<?> reader) {}",
+  "",
+  "    /**",
+  "     * Reads the properties of an object outside {@code names}: each is judged by the reader of every pattern that its name",
+  "     * matches, else by {@code other} when there is one. A name that nothing judges is refused when {@code closed}.",
+  "     * The key __proto__ matches no pattern. The result holds the properties that a reader judged.",
+  "     */",
+  "    private static Map<String, JsonNode> patterned(JsonNode node, List<Judge> judges, Reader<?> other, boolean closed, String... names) throws Mismatch {",
+  "        if (!node.isObject()) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        Map<String, JsonNode> values = new LinkedHashMap<>();",
+  "        for (Map.Entry<String, JsonNode> property : node.properties()) {",
+  "            String key = property.getKey();",
+  "            if (List.of(names).contains(key)) {",
+  "                continue;",
+  "            }",
+  '            boolean proto = key.equals("__proto__");',
+  "            List<Reader<?>> judging = proto ? List.of() : judges.stream().filter(judge -> judge.pattern().matcher(key).find()).<Reader<?>>map(Judge::reader).toList();",
+  "            if (judging.isEmpty()) {",
+  "                if (closed) {",
+  "                    throw new Mismatch();",
+  "                }",
+  "                if (other == null || proto) {",
+  "                    continue;",
+  "                }",
+  "                judging = List.of(other);",
+  "            }",
+  "            for (Reader<?> reader : judging) {",
+  "                meeting(reader, property.getValue());",
+  "            }",
+  "            values.put(key, property.getValue());",
+  "        }",
+  "        return values;",
+  "    }",
+];
+
+const READ_NOT = [
+  "    /** Reads {@code node} as it is, and refuses a node that {@code excluded} reads. */",
+  "    private static JsonNode except(Reader<?> excluded, JsonNode node) throws Mismatch {",
+  "        if (accepts(excluded, node)) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        return node;",
+  "    }",
+];
+
 const READ_ONE_OF = [
   "    /** Reads {@code node} with the one of {@code members} that accepts it. The search for a second ends at the first one found. */",
   "    private static <T> T oneOf(JsonNode node, List<Reader<T>> members) throws Mismatch {",
@@ -950,7 +1064,9 @@ const READ_ONE_OF = [
   "        }",
   "        throw new Mismatch();",
   "    }",
-  "",
+];
+
+const READ_ACCEPTS = [
   "    private static boolean accepts(Reader<?> member, JsonNode node) {",
   "        try {",
   "            meeting(member, node);",
@@ -1087,7 +1203,20 @@ const READ_ARRAY = [
 ];
 
 /** The record options of an object whose `additionalProperties` is `judged`: closed for `false`, else the schema of the other properties. */
-const objectOptions = (judged: false | Schema | undefined): { closed: boolean; additional?: Schema } => ({ closed: judged === false, ...(judged ? { additional: judged } : {}) });
+const objectOptions = (schema: ObjectSchema) => {
+  const judged = schema.additionalProperties;
+  return {
+    closed: judged === false,
+    // With patterns, one map holds the properties that a pattern or `additionalProperties` judges.
+    ...(schema.patternProperties
+      ? { patterns: { entries: schema.patternProperties, ...(judged ? { other: judged } : {}) } }
+      : judged
+        ? { additional: judged }
+        : {}),
+    ...(schema.minProperties === undefined ? {} : { minProperties: schema.minProperties }),
+    ...(schema.maxProperties === undefined ? {} : { maxProperties: schema.maxProperties }),
+  };
+};
 
 /** The types of the schemas at or under the input items of `spec`. */
 const inputTypes = (spec: Spec): Set<Schema["type"]> => new Set(spec.items.flatMap((item) => schemasOf(item.schema)).map((schema) => schema.type));
@@ -1186,8 +1315,7 @@ function declareTypes(spec: Spec, owner: string) {
     if (schema === undefined) return;
     outputs.set(target, { name, schema });
     if (schema.type === "object") {
-      const judged = schema.additionalProperties;
-      types.record([name], schema.properties, schema.required, "write", { name, doc, ...(judged ? { additional: judged } : {}) });
+      types.record([name], schema.properties, schema.required, "write", { name, doc, ...objectOptions(schema) });
     } else {
       types.record([name], [{ name: "value", schema }], ["value"], "write", { name, doc, wrapped: true });
     }
@@ -1244,14 +1372,14 @@ function validatorFile(spec: Spec): GeneratedFile {
     for (const name of ["Documented", "ElementType", "Retention", "RetentionPolicy", "Target"]) imports.add(`java.lang.annotation.${name}`);
   }
   if (needsInteger || uses.decimalMultiple) imports.add("java.math.BigDecimal");
-  if (uses.list || inputUses.closed || inputUses.additional || inputUses.levels || inputUses.readAnyOf || inputUses.readOneOf) imports.add("java.util.List");
+  if (uses.list || inputUses.closed || inputUses.additional || inputUses.patterned || inputUses.levels || inputUses.readAnyOf || inputUses.readOneOf) imports.add("java.util.List");
   if (inputUses.closed || uses.map) imports.add("java.util.Map");
-  if (inputUses.additional) imports.add("java.util.LinkedHashMap");
+  if (inputUses.additional || inputUses.patterned) imports.add("java.util.LinkedHashMap");
   if (needsArray) imports.add("java.util.ArrayList");
   if (uses.oneOf) imports.add("java.util.Set");
   if (uses.oneOfIntegers) imports.add("java.util.stream.LongStream");
   if (uses.oneOfNumbers) imports.add("java.util.stream.DoubleStream");
-  if (uses.matches || uses.date || uses.uuid) imports.add("java.util.regex.Pattern");
+  if (uses.matches || uses.date || uses.uuid || inputUses.patterned) imports.add("java.util.regex.Pattern");
   if (uses.date) imports.add("java.util.regex.Matcher");
 
   const w = new CodeWriter();
@@ -1322,10 +1450,14 @@ function validatorFile(spec: Spec): GeneratedFile {
   if (inputUses.meeting) section(READ_MEETING);
   if (inputUses.readAnyOf) section(READ_ANY_OF);
   if (inputUses.readOneOf) section(READ_ONE_OF);
+  if (inputUses.readOneOf || inputUses.not) section(READ_ACCEPTS);
+  if (inputUses.not) section(READ_NOT);
   if (inputUses.nullable) section(READ_NULLABLE);
   if (inputUses.any) section(READ_ANY);
+  if (inputUses.bounded) section(READ_BOUNDED);
   if (inputUses.closed) section(READ_CLOSED);
   if (inputUses.additional) section(READ_ADDITIONAL);
+  if (inputUses.patterned) section(READ_PATTERNED);
   if (inputUses.emptyObject) section(READ_OBJECT);
   if (needsString) section(READ_STRING);
   if (needsBoolean) section(READ_BOOLEAN);
@@ -1639,7 +1771,10 @@ function construct(value: Json, schema: Schema, path: string[], types: Types, ow
         Object.hasOwn(own, property.name) ? construct(own[property.name] as Json, property.schema, [...path, property.name], types, owner) : "null",
       );
       const judged = schema.additionalProperties;
-      if (judged) {
+      if (schema.patternProperties) {
+        const others = Object.keys(own).filter((key) => !schema.properties.some((property) => property.name === key));
+        components.push(`java.util.Map.of(${others.map((key) => `${quote(key)}, json(${quote(JSON.stringify(own[key]))})`).join(", ")})`);
+      } else if (judged) {
         const others = Object.keys(own).filter((key) => !schema.properties.some((property) => property.name === key));
         const pairs = others.map((key) => `${quote(key)}, ${construct(own[key] as Json, judged, [...path, "additional"], types, owner)}`);
         // `Map.of` refuses a null value, and the rows give an object one undeclared property.
@@ -1690,7 +1825,8 @@ function fits(value: Json, schema: Schema): boolean {
   if (value === null && schema.nullable) return true;
   switch (schema.type) {
     case "any":
-      return true;
+      // The node of a response is not judged by the schema under `not`, so only a value that meets it is held.
+      return schema.not === undefined || findViolation(schema, value) === null;
     case "string":
       return typeof value === "string";
     case "integer":
@@ -1706,12 +1842,18 @@ function fits(value: Json, schema: Schema): boolean {
       const own = value as { [key: string]: Json };
       // A record holds null for a missing component, which a required nullable property cannot tell from the value null.
       if (schema.properties.some((property) => property.schema.nullable && schema.required.includes(property.name) && !Object.hasOwn(own, property.name))) return false;
+      // A record neither counts properties nor judges the properties of a pattern, so only a value that meets them is held.
+      const counted = schema.patternProperties !== undefined || schema.minProperties !== undefined || schema.maxProperties !== undefined;
+      if (counted && findViolation(schema, value) !== null) return false;
       const judged = schema.additionalProperties;
       return Object.keys(own).every((key) => {
         const property = schema.properties.find((candidate) => candidate.name === key);
+        if (property !== undefined) return fits(own[key] as Json, property.schema);
         // A record that a mapper fills holds the key `__proto__` as it holds the other keys.
-        if (property === undefined) return judged !== undefined && judged !== false && key !== "__proto__" && fits(own[key] as Json, judged);
-        return fits(own[key] as Json, property.schema);
+        if (key === "__proto__") return false;
+        if (schema.patternProperties?.some(({ pattern }) => compilePattern(pattern).test(key))) return true;
+        if (judged === undefined || judged === false) return false;
+        return schema.patternProperties !== undefined || fits(own[key] as Json, judged);
       });
     }
     case "anyOf":
