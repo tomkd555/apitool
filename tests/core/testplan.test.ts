@@ -171,3 +171,39 @@ describe("testPlan of a schema with const", () => {
     expect(violation(node, "const")).toEqual(expected);
   });
 });
+
+describe("testPlan of an object with minProperties and maxProperties", () => {
+  const plan = testplan.testPlan(fixtureSpec("small.keywords"));
+  const valid = (name: string) => plan.items.find((entry) => entry.item.name === name)?.gen;
+  const violation = (node: string, keyword: string) => plan.violations.find((entry) => entry.node === node && entry.keyword === keyword)?.gen;
+  const text = { g: "string", minLength: 0 };
+  const whole = { g: "int", min: -9007199254740991, max: 9007199254740991, times: 1 };
+
+  it.each([
+    { name: "the first optional property in every value under minProperties 1", item: "patch", expected: { g: "object", fields: [{ name: "name", gen: text, required: true }] } },
+    { name: "a made-up property in every value of an object without properties", item: "bag", expected: { g: "object", fields: [{ name: "additional", gen: { g: "const", value: "a" }, required: true }] } },
+    {
+      name: "the required property and the optional one in every value under minProperties 2",
+      item: "counted",
+      expected: { g: "object", fields: [{ name: "id", gen: whole, required: true }, { name: "note", gen: text, required: true }] },
+    },
+  ])("returns $name as the valid values", ({ item, expected }) => {
+    expect(valid(item)).toEqual(expected);
+  });
+
+  it.each([
+    { name: "the object without properties below minProperties 1", node: "patch", keyword: "minProperties", expected: { g: "const", value: {} } },
+    { name: "the required property alone below minProperties 2", node: "counted", keyword: "minProperties", expected: { g: "const", value: { id: 0 } } },
+    { name: "3 made-up properties above maxProperties 2", node: "bag", keyword: "maxProperties", expected: { g: "const", value: { additional: "a", additional2: "a", additional3: "a" } } },
+    { name: "both properties of a closed object above maxProperties 1", node: "choice", keyword: "maxProperties", expected: { g: "const", value: { a: "a", b: 0 } } },
+    {
+      name: "the other properties up to minProperties without the required one",
+      node: "counted.id",
+      keyword: "required",
+      expected: { g: "object", fields: [{ name: "note", gen: text, required: true }, { name: "additional", gen: { g: "const", value: 0 }, required: true }] },
+    },
+    { name: "the property on the way alone under minProperties 1", node: "patch.size", keyword: "type", expected: { g: "object", fields: [{ name: "size", gen: { g: "const", value: "x" }, required: true }] } },
+  ])("returns $name as a violation", ({ node, keyword, expected }) => {
+    expect(violation(node, keyword)).toEqual(expected);
+  });
+});

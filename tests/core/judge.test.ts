@@ -299,3 +299,23 @@ describe("judgeInput with const", () => {
     expect(judge.judgeInput(small, input)).toEqual(expected);
   });
 });
+
+describe("judgeInput with minProperties and maxProperties", () => {
+  const body = (extra: object) => ({ query: {}, body: { kind: "aaa", ...extra } });
+
+  it.each([
+    { name: "no reason for an object at minProperties", input: body({ patch: { name: "a" } }), expected: [] },
+    { name: "minProperties for an object below the bound", input: body({ patch: {} }), expected: ["minProperties:patch"] },
+    { name: "no reason when a property outside properties meets minProperties", input: body({ patch: { other: 1 } }), expected: [] },
+    { name: "no reason for an object at maxProperties", input: body({ bag: { a: 1, b: 2 } }), expected: [] },
+    { name: "maxProperties for an object above the bound", input: body({ bag: { a: 1, b: 2, c: 3 } }), expected: ["maxProperties:bag"] },
+    { name: "maxProperties before additionalProperties", input: body({ choice: { a: "a", c: 0 } }), expected: ["maxProperties:choice"] },
+    { name: "minProperties before required", input: body({ counted: { note: "a" } }), expected: ["minProperties:counted"] },
+    { name: "required for an object that meets minProperties", input: body({ counted: { note: "a", x: 0 } }), expected: ["required:counted.id"] },
+    { name: "maxProperties before the reason of a property", input: body({ counted: { id: "x", note: "a", x: 0, y: 0 } }), expected: ["maxProperties:counted"] },
+    { name: "the reason of a property for an object within the bounds", input: body({ counted: { id: "x", note: "a", x: 0 } }), expected: ["type:counted.id"] },
+    { name: "maxProperties when the key __proto__ is one property too many", input: body({ counted: JSON.parse('{ "id": 0, "note": "a", "x": 0, "__proto__": 0 }') }), expected: ["maxProperties:counted"] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(small, input)).toEqual(expected);
+  });
+});

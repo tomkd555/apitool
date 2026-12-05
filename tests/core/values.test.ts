@@ -537,3 +537,93 @@ describe("baseValue of a schema with const", () => {
     expect(values.baseValue(schema)).toBe(expected);
   });
 });
+
+describe("choices of an object with minProperties and maxProperties", () => {
+  const named = (names: string[], value: unknown) => Object.fromEntries(names.map((name) => [name, value]));
+
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "the sizes at both bounds with made-up properties for an object without properties",
+      schema: { type: "object", properties: [], required: [], minProperties: 1, maxProperties: 2 },
+      expected: [
+        invalid("min-1", {}, "minProperties"),
+        valid("min", named(["additional"], "a")),
+        valid("min+1", named(["additional", "additional2"], "a")),
+        invalid("max+1", named(["additional", "additional2", "additional3"], "a"), "maxProperties"),
+        invalid("wrong-type", "x", "type"),
+      ],
+    },
+    {
+      name: "one optional property, then two, then one outside properties alone for a closed object of one property",
+      schema: {
+        type: "object",
+        properties: [
+          { name: "a", schema: { type: "string" } },
+          { name: "b", schema: { type: "integer" } },
+        ],
+        required: [],
+        additionalProperties: false,
+        minProperties: 1,
+        maxProperties: 1,
+      },
+      expected: [
+        invalid("min-1", {}, "minProperties"),
+        valid("min", { a: "a" }),
+        invalid("min+1", { a: "a", b: 0 }, "maxProperties"),
+        invalid("additional-property", { additional: "x" }, "additionalProperties"),
+        invalid("wrong-type", "x", "type"),
+      ],
+    },
+    {
+      name: "no size above the properties that a closed object declares",
+      schema: { type: "object", properties: [{ name: "a", schema: { type: "string" } }], required: [], additionalProperties: false, maxProperties: 1 },
+      expected: [valid("max-1", {}), valid("max", { a: "a" }), invalid("additional-property", { additional: "x" }, "additionalProperties"), invalid("wrong-type", "x", "type")],
+    },
+    {
+      name: "the first required property alone below minProperties",
+      schema: {
+        type: "object",
+        properties: [
+          { name: "a", schema: { type: "string" } },
+          { name: "b", schema: { type: "integer" } },
+        ],
+        required: ["a", "b"],
+        minProperties: 2,
+      },
+      expected: [invalid("min-1", { a: "a" }, "minProperties"), valid("min", { a: "a", b: 0 }), valid("min+1", { a: "a", b: 0, additional: "a" }), invalid("wrong-type", "x", "type")],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+});
+
+describe("baseValue of an object with minProperties", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown }>([
+    {
+      name: "an optional property beside the required one",
+      schema: {
+        type: "object",
+        properties: [
+          { name: "note", schema: { type: "string" } },
+          { name: "id", schema: { type: "integer" } },
+        ],
+        required: ["id"],
+        minProperties: 2,
+      },
+      expected: { id: 0, note: "a" },
+    },
+    { name: "a made-up property for an object without properties", schema: { type: "object", properties: [], required: [], minProperties: 1 }, expected: { additional: "a" } },
+    {
+      name: "made-up properties with the base value of the schema for the other properties",
+      schema: { type: "object", properties: [], required: [], additionalProperties: { type: "integer", minimum: 5 }, minProperties: 2 },
+      expected: { additional: 5, additional2: 5 },
+    },
+    {
+      name: "the required properties alone under a minProperties below their count",
+      schema: { type: "object", properties: [{ name: "id", schema: { type: "integer" } }, { name: "note", schema: { type: "string" } }], required: ["id"], minProperties: 1 },
+      expected: { id: 0 },
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toEqual(expected);
+  });
+});

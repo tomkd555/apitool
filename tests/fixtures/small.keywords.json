@@ -13,5 +13,16 @@
   { "id": "string-that-meets-the-other-keywords-of-a-const", "input": { "query": {}, "body": { "kind": "aaa", "code": "abc" } }, "expected": "reject" },
   { "id": "number-const-written-with-an-exponent", "input": { "query": {}, "body": { "kind": "aaa", "ratio": 5e-1 } }, "expected": "accept" },
   { "id": "another-multiple-under-a-number-const", "input": { "query": {}, "body": { "kind": "aaa", "ratio": 1 } }, "expected": "reject" },
-  { "id": "string-under-a-number-const", "input": { "query": {}, "body": { "kind": "aaa", "ratio": "0.5" } }, "expected": "reject" }
+  { "id": "string-under-a-number-const", "input": { "query": {}, "body": { "kind": "aaa", "ratio": "0.5" } }, "expected": "reject" },
+  { "id": "object-at-min-properties", "input": { "query": {}, "body": { "kind": "aaa", "patch": { "name": "a" } } }, "expected": "accept" },
+  { "id": "empty-object-below-min-properties", "input": { "query": {}, "body": { "kind": "aaa", "patch": {} } }, "expected": "reject" },
+  { "id": "undeclared-property-that-meets-min-properties", "input": { "query": {}, "body": { "kind": "aaa", "patch": { "other": 1 } } }, "expected": "accept" },
+  { "id": "proto-key-that-meets-min-properties", "input": { "query": {}, "body": { "kind": "aaa", "patch": { "__proto__": 1 } } }, "expected": "accept" },
+  { "id": "one-property-of-a-closed-object-at-both-bounds", "input": { "query": {}, "body": { "kind": "aaa", "choice": { "b": 0 } } }, "expected": "accept" },
+  { "id": "two-properties-of-a-closed-object-above-max-properties", "input": { "query": {}, "body": { "kind": "aaa", "choice": { "a": "a", "b": 0 } } }, "expected": "reject" },
+  { "id": "null-values-at-max-properties", "input": { "query": {}, "body": { "kind": "aaa", "bag": { "a": null, "b": null } } }, "expected": "accept" },
+  { "id": "object-above-max-properties", "input": { "query": {}, "body": { "kind": "aaa", "bag": { "a": 1, "b": 2, "c": 3 } } }, "expected": "reject" },
+  { "id": "required-property-alone-below-min-properties", "input": { "query": {}, "body": { "kind": "aaa", "counted": { "id": 0 } } }, "expected": "reject" },
+  { "id": "undeclared-property-at-max-properties", "input": { "query": {}, "body": { "kind": "aaa", "counted": { "id": 0, "note": "a", "x": 0 } } }, "expected": "accept" },
+  { "id": "proto-key-above-max-properties", "input": { "query": {}, "body": { "kind": "aaa", "counted": { "id": 0, "note": "a", "x": 0, "__proto__": 0 } } }, "expected": "reject" }
 ]

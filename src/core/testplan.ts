@@ -1,7 +1,7 @@
 import { decOf, decQuotient, MAX_SAFE, nextDouble } from "./decimal.js";
 import { type ItemNode, itemNode } from "./matrix.js";
-import { type Item, type Json, type NumericSchema, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
-import { ANY_VALUES, baseValue, choices, duplicated, keyOf, nonMember, otherThanConst, selects, undeclaredName, validValues } from "./values.js";
+import { type Item, type Json, type NumericSchema, type ObjectSchema, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
+import { ANY_VALUES, baseValue, choices, duplicated, keyOf, nonMember, objectOf, otherThanConst, padded, selects, undeclaredName, validValues } from "./values.js";
 import { enter, fits, holds, NO_WAY, type Way } from "./depth.js";
 
 /**
@@ -172,6 +172,7 @@ export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
       return gen;
     }
     case "object": {
+      if (counted(schema)) return { g: "object", fields: fixedFields(schema, baseValue(schema, way) as { [key: string]: Json }, here) };
       const fields = schema.properties
         .filter((property) => fits(property.schema, here))
         .map((property) => ({
@@ -190,6 +191,20 @@ export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
       // The generator of a member may give a value that a second member accepts, so the values come from the test values.
       return { g: "oneOf", values: validValues(schema) };
   }
+}
+
+/** Whether `schema` bounds the count of the properties of a value. */
+const counted = (schema: ObjectSchema): boolean => schema.minProperties !== undefined || schema.maxProperties !== undefined;
+
+/**
+ * The properties of `sample` as fields that every value holds, so that the values keep the count of `sample`. A
+ * property of the schema takes its generator from `own` or its valid values, and another one keeps its value.
+ */
+function fixedFields(schema: ObjectSchema, sample: { [key: string]: Json }, here: Way, own: { [name: string]: Gen } = {}): Array<{ name: string; gen: Gen; required: boolean }> {
+  return Object.entries(sample).map(([name, value]) => {
+    const declared = schema.properties.find((property) => property.name === name)?.schema;
+    return { name, gen: own[name] ?? (declared === undefined ? { g: "const", value } : validGen(declared, here)), required: true };
+  });
 }
 
 /** A generator of values that violate `keyword` of a numeric schema and no other constraint where the range allows. */
@@ -283,6 +298,10 @@ function ownViolations(schema: Schema, way: Way = NO_WAY): Array<{ keyword: stri
       break;
     }
     case "object": {
+      const below = schema.minProperties === undefined || schema.minProperties === 0 ? undefined : objectOf(schema, schema.minProperties - 1, way);
+      const above = schema.maxProperties === undefined ? undefined : objectOf(schema, schema.maxProperties + 1, way);
+      if (below !== undefined) add("minProperties", { g: "const", value: below });
+      if (above !== undefined) add("maxProperties", { g: "const", value: above });
       const judged = schema.additionalProperties;
       if (judged === undefined) break;
       const name = undeclaredName(schema);
@@ -312,6 +331,13 @@ function genWith(schema: Schema, path: ItemNode["path"], leaf: Gen | null, way: 
     return leaf as Gen;
   }
   const here = enter(way, schema);
+  if ("property" in head && schema.type === "object" && counted(schema)) {
+    // The required properties and the one on the way, with the ones that fill the object up to `minProperties`.
+    const kept = schema.properties.filter((property) => (property.name === head.property ? rest.length > 0 || leaf !== null : schema.required.includes(property.name)));
+    const sample = padded(schema, Object.fromEntries(kept.map((property) => [property.name, null])), way);
+    const target = kept.find((property) => property.name === head.property);
+    return { g: "object", fields: fixedFields(schema, sample, here, target === undefined ? {} : { [target.name]: genWith(target.schema, rest, leaf, here) }) };
+  }
   if ("property" in head && schema.type === "object") {
     const fields: Array<{ name: string; gen: Gen; required: boolean }> = [];
     for (const property of schema.properties) {

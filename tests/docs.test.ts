@@ -799,3 +799,36 @@ describe("documents of a schema with const", () => {
     expect(row(item)).toContain(expected);
   });
 });
+
+describe("documents of an object with minProperties and maxProperties", () => {
+  const counted = (() => {
+    const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+input:
+  body:
+    target: { required: false, schema: { type: object, minProperties: 37, maxProperties: 41 } }
+output:
+  accepted: { status: 200, schema: { type: object, maxProperties: 43 } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+    return [{ spec, rows: buildMatrix(spec) }];
+  })();
+  const operation = () => parse(docs.openapiDocument(counted)).paths["/sample"].post;
+
+  it.each([
+    { name: "both bounds of an item", read: () => operation().requestBody.content["application/json"].schema.properties.target, expected: { type: "object", minProperties: 37, maxProperties: 41 } },
+    { name: "the upper bound of a response body", read: () => operation().responses["200"].content["application/json"].schema, expected: { type: "object", maxProperties: 43 } },
+  ])("writes $name in the OpenAPI schema", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+
+  it.each([
+    { name: "minProperties", expected: "37" },
+    { name: "maxProperties", expected: "41" },
+  ])("returns $name in the Values cell of the Markdown table", ({ expected }) => {
+    const row = docs.markdownDocument(counted).split("\n").find((line) => line.startsWith("| `target` |")) as string;
+
+    expect(row.split(" | ")[4]).toContain(expected);
+  });
+});

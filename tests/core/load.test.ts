@@ -1249,3 +1249,32 @@ describe("parseSpec const", () => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
 });
+
+describe("parseSpec minProperties and maxProperties", () => {
+  const AB = "properties: { a: { type: string }, b: { type: string } }";
+
+  it.each([
+    { name: "both bounds of an object without properties", schema: "{ type: object, minProperties: 1, maxProperties: 2 }", expected: { minProperties: 1, maxProperties: 2 } },
+    { name: "minProperties 0", schema: "{ type: object, minProperties: 0 }", expected: { minProperties: 0 } },
+    { name: "maxProperties at the number of required properties", schema: `{ type: object, required: [a, b], ${AB}, maxProperties: 2 }`, expected: { maxProperties: 2 } },
+    { name: "maxProperties one above the number of required properties beside an optional one", schema: `{ type: object, required: [a], ${AB}, maxProperties: 2 }`, expected: { maxProperties: 2 } },
+    { name: "minProperties at the number of properties of a closed object", schema: `{ type: object, additionalProperties: false, ${AB}, minProperties: 2 }`, expected: { minProperties: 2 } },
+  ])("keeps $name", ({ schema, expected }) => {
+    expect(load.parseSpec(schemaOf(schema)).items[0]?.schema).toMatchObject(expected);
+  });
+
+  it.each([
+    { name: "a fraction as minProperties", text: schemaOf("{ type: object, minProperties: 1.5 }"), error: formatError("input.body.target.schema.minProperties") },
+    { name: "a string as minProperties", text: schemaOf('{ type: object, minProperties: "1" }'), error: formatError("input.body.target.schema.minProperties") },
+    { name: "maxProperties -1", text: schemaOf("{ type: object, maxProperties: -1 }"), error: formatError("input.body.target.schema.maxProperties") },
+    { name: "minProperties above maxProperties", text: schemaOf("{ type: object, minProperties: 2, maxProperties: 1 }"), error: formatError("input.body.target.schema.maxProperties") },
+    { name: "maxProperties below the number of required properties", text: schemaOf(`{ type: object, required: [a, b], ${AB}, maxProperties: 1 }`), error: formatError("input.body.target.schema.maxProperties") },
+    { name: "maxProperties without room for an optional property", text: schemaOf(`{ type: object, required: [a], ${AB}, maxProperties: 1 }`), error: formatError("input.body.target.schema.maxProperties") },
+    { name: "minProperties above the number of properties of a closed object", text: schemaOf(`{ type: object, additionalProperties: false, ${AB}, minProperties: 3 }`), error: formatError("input.body.target.schema") },
+    { name: "minProperties on an array", text: schemaOf("{ type: array, items: { type: string }, minProperties: 1 }"), error: formatError("input.body.target.schema.minProperties") },
+    { name: "minProperties in a member of allOf", text: schemaOf("{ allOf: [{ type: object, minProperties: 1 }, { type: object }] }"), error: formatError("input.body.target.schema.allOf[0]") },
+    { name: "maxProperties in a member of allOf", text: schemaOf("{ allOf: [{ type: object }, { type: object, maxProperties: 1 }] }"), error: formatError("input.body.target.schema.allOf[1]") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});

@@ -113,6 +113,9 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
     }
     case "object": {
       if (!isPlainObject(value)) return here("type");
+      const count = Object.keys(value).length;
+      if (schema.minProperties !== undefined && count < schema.minProperties) return here("minProperties");
+      if (schema.maxProperties !== undefined && count > schema.maxProperties) return here("maxProperties");
       for (const { name, schema: property } of schema.properties) {
         if (!Object.hasOwn(value, name)) {
           if (schema.required.includes(name)) return { keyword: "required", at: propertySuffix(name) };

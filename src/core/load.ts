@@ -85,7 +85,7 @@ const SCHEMA_KEYS: Record<(typeof TYPES)[number], string[]> = {
   number: ["type", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "enum", "format", "const"],
   boolean: ["type", "const"],
   array: ["type", "minItems", "maxItems", "uniqueItems", "items"],
-  object: ["type", "properties", "required", "additionalProperties"],
+  object: ["type", "properties", "required", "additionalProperties", "minProperties", "maxProperties"],
   any: ["type"],
 };
 const TEXT_MESSAGE = (key: string): string => `Write "${key}" as a string of at least one character.`;
@@ -540,6 +540,24 @@ class Loader {
     } else if (additional === false) {
       schema.additionalProperties = false;
     }
+    const minProperties = this.integer(map, "minProperties", path, 0, MAX_SAFE);
+    const maxProperties = this.integer(map, "maxProperties", path, 0, MAX_SAFE);
+    if (minProperties !== undefined) schema.minProperties = minProperties;
+    if (maxProperties !== undefined) schema.maxProperties = maxProperties;
+    if (minProperties !== undefined && maxProperties !== undefined && minProperties > maxProperties) {
+      this.error([...path, "maxProperties"], 'Write a value of at least minProperties for "maxProperties".');
+    } else if (complete && ctx.input && (minProperties !== undefined || maxProperties !== undefined)) {
+      // The test values hold each optional property beside the required ones, and the base value needs its properties read.
+      this.later(() => {
+        const optional = schema.properties.length > schema.required.length ? 1 : 0;
+        const held = schema.required.length + optional;
+        if (maxProperties !== undefined && held > maxProperties) {
+          this.error([...path, "maxProperties"], `Write a value of at least ${held} for "maxProperties": the required properties${optional === 1 ? " and one optional property" : ""} of the schema.`);
+        } else if (!hasValidBase(schema)) {
+          this.error(path, "No object meets the keywords of the schema together.");
+        }
+      });
+    }
     return complete ? schema : undefined;
   }
 
@@ -650,6 +668,7 @@ class Loader {
         if (member.type !== "object") this.error(at, 'Write an object schema, or a "$ref" to one, for a member of "allOf".');
         else if (member.nullable) this.error(at, 'Write "nullable" beside "allOf". A member of "allOf" takes none.');
         else if (member.additionalProperties !== undefined) this.error(at, 'Leave "additionalProperties" out of a member of "allOf".');
+        else if (member.minProperties !== undefined || member.maxProperties !== undefined) this.error(at, 'Leave "minProperties" and "maxProperties" out of a member of "allOf".');
         else joined.push(member);
       });
       for (const member of joined) {

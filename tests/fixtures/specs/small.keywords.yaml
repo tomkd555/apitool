@@ -20,6 +20,38 @@ input:
     ratio:
       required: false
       schema: { type: number, minimum: 0, multipleOf: 0.5, const: 0.5 }
+    patch:
+      required: false
+      schema:
+        type: object
+        minProperties: 1
+        properties:
+          name: { type: string }
+          size: { type: integer }
+    choice:
+      required: false
+      schema:
+        type: object
+        additionalProperties: false
+        minProperties: 1
+        maxProperties: 1
+        properties:
+          a: { type: string }
+          b: { type: integer }
+    bag:
+      required: false
+      schema: { type: object, minProperties: 1, maxProperties: 2 }
+    counted:
+      required: false
+      schema:
+        type: object
+        required: [id]
+        minProperties: 2
+        maxProperties: 3
+        properties:
+          id: { type: integer }
+          note: { type: string }
+        additionalProperties: { type: integer, minimum: 0 }
 output:
   accepted:
     status: 200
@@ -30,6 +62,7 @@ output:
         kind: { type: string, const: aaa }
         done: { type: boolean, const: false }
         count: { type: integer, const: 0, nullable: true }
+        links: { type: object, minProperties: 1, maxProperties: 2, additionalProperties: { type: string } }
   rejected:
     status: 400
     schema: { type: object, properties: { message: { type: string } } }

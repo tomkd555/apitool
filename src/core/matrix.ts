@@ -2,7 +2,7 @@ import { edgeChoices } from "./edges.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, ruleHolds, ruleSatisfied, type State, stateToInput } from "./judge.js";
 import { type Item, type Json, propertySuffix, responsesOf, type Rule, type Schema, type Spec } from "./schema.js";
-import { baseValue, choices, hasValidBase, levelValue, selected, selects, validValues, withHead } from "./values.js";
+import { baseValue, choices, hasValidBase, levelValue, padded, selected, selects, validValues, withHead } from "./values.js";
 import { enter, fits, holds, LEVEL_LIMIT, NO_WAY, refersToItself, type Way } from "./depth.js";
 
 export interface Row {
@@ -89,11 +89,11 @@ function nestedValue(schema: Schema, path: PathSegment[], leaf: Slot): Slot {
       if (property.name === head.property) {
         const inner = nestedValue(property.schema, rest, leaf);
         if (inner !== ABSENT) value[property.name] = inner;
-      } else if (Object.hasOwn(base, property.name)) {
+      } else if (schema.required.includes(property.name)) {
         value[property.name] = base[property.name] as Json;
       }
     }
-    return value;
+    return padded(schema, value);
   }
   if ("element" in head && schema.type === "array") {
     return withHead(schema, nestedValue(schema.items, rest, leaf) as Json);
@@ -177,12 +177,15 @@ function drafts(spec: Spec): Draft[] {
 
   eachNode((item, node) => {
     if (node.required !== true) return;
+    const value = nestedValue(item.schema, node.path, ABSENT);
+    // An object that falls below `minProperties` without the property has that reason.
+    const violation = value === ABSENT ? null : findViolation(item.schema, value);
     out.push({
       row: `missing:${node.name}`,
-      state: withItem(item, nestedValue(item.schema, node.path, ABSENT)),
+      state: withItem(item, value),
       targets: [item.name],
       expected: "reject",
-      reason: `required:${node.name}`,
+      reason: violation === null ? `required:${node.name}` : `${violation.keyword}:${item.name}${violation.at}`,
       status: rejected,
     });
   });
@@ -551,7 +554,7 @@ export function validBase(schema: Schema, way: Way = NO_WAY): Json | undefined {
       if (inner === undefined) return undefined;
       value[name] = inner;
     }
-    return value;
+    return padded(schema, value, way);
   }
   if (schema.type === "array") {
     const size = schema.minItems || (schema.maxItems === 0 ? 0 : 1);

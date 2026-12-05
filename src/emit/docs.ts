@@ -113,6 +113,8 @@ function typedSchema(schema: Schema, definitions: Definition[]): JsonObject {
       if (schema.required.length > 0) out.required = schema.required;
       if (schema.additionalProperties === false) out.additionalProperties = false;
       else if (schema.additionalProperties !== undefined) out.additionalProperties = jsonSchema(schema.additionalProperties, definitions);
+      if (schema.minProperties !== undefined) out.minProperties = schema.minProperties;
+      if (schema.maxProperties !== undefined) out.maxProperties = schema.maxProperties;
       return out;
     }
     case "anyOf":
@@ -357,6 +359,8 @@ function constraints(schema: Schema): string {
       if (schema.uniqueItems) parts.push("distinct items");
       break;
     case "object":
+      if (schema.minProperties !== undefined) parts.push(`at least ${schema.minProperties} properties`);
+      if (schema.maxProperties !== undefined) parts.push(`at most ${schema.maxProperties} properties`);
       if (schema.additionalProperties === false) parts.push("no other properties");
       else if (schema.additionalProperties !== undefined) parts.push(`other properties of type ${schema.additionalProperties.type}`);
       break;

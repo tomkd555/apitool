@@ -320,7 +320,7 @@ A schema is a mapping with a `type` and the keywords of that type. The keywords 
 | `number` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `enum`, `format`, `const` |
 | `boolean` | `const` |
 | `array` | `items`, `minItems`, `maxItems`, `uniqueItems` |
-| `object` | `properties`, `required`, `additionalProperties` |
+| `object` | `properties`, `required`, `additionalProperties`, `minProperties`, `maxProperties` |
 | `any` | none |
 
 Schemas nest to any depth through `items` and `properties`. A schema is also written as a `$ref` to one of the [definitions](#definitions-and-ref) of the file, or as [`allOf`](#allof), [`anyOf` or `oneOf`](#anyof-and-oneof).
@@ -483,6 +483,7 @@ In a schema under `input`, `maxItems` is at least 1.
 | `properties` | no | A mapping from a property name to its schema |
 | `required` | no | A list of property names that must be present. Each name is a key of `properties` and appears once. |
 | `additionalProperties` | no | `true`, `false` or a schema for the properties that `properties` leaves out. `true` is the default. |
+| `minProperties`, `maxProperties` | no | Integers from 0 to 9007199254740991, with `minProperties` at most `maxProperties`. They bound the number of properties of a value. |
 
 A property outside `required` is optional. `additionalProperties` decides the verdict of a property that `properties` leaves out:
 
@@ -521,6 +522,23 @@ address:
         properties:
           lat: { type: number, minimum: -90, maximum: 90 }
 ```
+
+`minProperties` and `maxProperties` count every property of the value. A property outside `properties` counts too, and so does the key `__proto__`.
+
+```yaml
+changes:
+  required: true
+  schema:
+    type: object
+    minProperties: 1
+    properties:
+      name: { type: string }
+      size: { type: integer }
+```
+
+- An object with fewer properties than `minProperties` is rejected with the reason `minProperties:<name>`. One with more than `maxProperties` has the reason `maxProperties:<name>`. Both come before a reason of a property.
+- In a schema under `input`, `maxProperties` is at least the number of required properties. Where the schema has an optional property, it is at least one more.
+- A schema under `input` leaves at least one valid object. With `additionalProperties: false`, a `minProperties` above the number of `properties` is an error.
 
 ### `any`
 
@@ -610,7 +628,7 @@ definitions:
 
 - A member is a schema of the type `object`, a `$ref` to such a schema, or a schema written as `allOf`.
 - The property names of the members differ from each other. A property name in 2 members is an error.
-- `nullable` and the [keys for the documents](#keys-for-the-documents) stand beside `allOf`. A member with `nullable` or with `additionalProperties` is an error.
+- `nullable` and the [keys for the documents](#keys-for-the-documents) stand beside `allOf`. A member with `nullable`, `additionalProperties`, `minProperties` or `maxProperties` is an error.
 - apitool judges the value as one object with the properties and the required names of every member. A rejected value has the reason of the first member that rejects it, in the order of the list, such as `required:dog.name`.
 - The generated code has one data type with the properties of every member, and `export-openapi` writes the members under `allOf`.
 

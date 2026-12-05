@@ -320,7 +320,7 @@ __defineGetter__  __defineSetter__  __lookupGetter__  __lookupSetter__
 | `number` | `minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`multipleOf`、`enum`、`format`、`const` |
 | `boolean` | `const` |
 | `array` | `items`、`minItems`、`maxItems`、`uniqueItems` |
-| `object` | `properties`、`required`、`additionalProperties` |
+| `object` | `properties`、`required`、`additionalProperties`、`minProperties`、`maxProperties` |
 | `any` | なし |
 
 また、スキーマは、`items` と `properties` を通して、何階層でも入れ子にできます。ファイルの[定義](#定義と-ref)への `$ref`、[`allOf`](#allof)、[`anyOf` と `oneOf`](#anyof-と-oneof) としても記述できます。
@@ -483,6 +483,7 @@ agreed:
 | `properties` | 任意 | プロパティ名とスキーマの組 |
 | `required` | 任意 | 必須のプロパティ名の配列。各名前は `properties` のキーで、記述できるのは1回です。 |
 | `additionalProperties` | 任意 | `properties` にないプロパティの扱いを決める `true`、`false`、またはスキーマ。既定値は `true` です。 |
+| `minProperties`、`maxProperties` | 任意 | 0 以上 9007199254740991 以下の整数。`minProperties` は `maxProperties` 以下にします。値が持つプロパティの数の下限と上限です。 |
 
 `required` にないプロパティは任意です。また、`properties` にないプロパティの判定は、`additionalProperties` の値で次のように決まります。
 
@@ -521,6 +522,23 @@ address:
         properties:
           lat: { type: number, minimum: -90, maximum: 90 }
 ```
+
+`minProperties` と `maxProperties` は、値が持つすべてのプロパティを数えます。そのため、`properties` にないプロパティと、キー `__proto__` も数に含まれます。
+
+```yaml
+changes:
+  required: true
+  schema:
+    type: object
+    minProperties: 1
+    properties:
+      name: { type: string }
+      size: { type: integer }
+```
+
+- プロパティの数が `minProperties` より少ないオブジェクトは、理由 `minProperties:<name>` で拒否の判定になります。また、`maxProperties` より多いオブジェクトの理由は `maxProperties:<name>` です。この2つは、プロパティの違反より先に判定されます。
+- `input` のスキーマでは、`maxProperties` を必須のプロパティの数以上にします。任意のプロパティを持つスキーマでは、その数に 1 を加えた値以上にします。
+- `input` のスキーマには、有効なオブジェクトが1つ以上必要です。そのため、`additionalProperties: false` のスキーマで、`minProperties` が `properties` の数を超えるとエラーになります。
 
 ### `any`
 
@@ -610,7 +628,7 @@ definitions:
 
 - メンバーには、データ型が `object` のスキーマ、そのスキーマへの `$ref`、`allOf` を記述したスキーマを指定できます。
 - プロパティ名は、メンバーの間で重複しないように指定します。2 つのメンバーに同じプロパティ名があると、エラーになります。
-- `nullable` と[文書用のキー](#文書用のキー)は、`allOf` と同じ階層に記述します。メンバーに `nullable` または `additionalProperties` を記述すると、エラーになります。
+- `nullable` と[文書用のキー](#文書用のキー)は、`allOf` と同じ階層に記述します。メンバーに `nullable`、`additionalProperties`、`minProperties`、`maxProperties` のいずれかを記述すると、エラーになります。
 - apitool は、すべてのメンバーのプロパティと必須の名前を持つ 1 つのオブジェクトとして、値を判定します。拒否する値の理由は、リストの順で最初に拒否するメンバーの理由で、`required:dog.name` のようになります。
 - 生成されるコードは、すべてのメンバーのプロパティを持つ 1 つのデータ型になります。また、`export-openapi` は、メンバーを `allOf` に出力します。
 

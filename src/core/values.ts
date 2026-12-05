@@ -243,11 +243,8 @@ export function baseValue(schema: Schema, way: Way = NO_WAY): Json {
       if (!fits(schema.items, here, 1)) return [];
       return arrayOf(schema, schema.minItems === undefined || schema.minItems === 0 ? 1 : schema.minItems, here);
     case "object": {
-      const value: { [key: string]: Json } = {};
-      for (const { name, schema: property } of schema.properties) {
-        if (schema.required.includes(name)) value[name] = baseValue(property, here);
-      }
-      return value;
+      const needed = schema.required.length;
+      return objectOf(schema, Math.max(needed, schema.minProperties ?? 0), way) ?? (objectOf(schema, needed, way) as { [key: string]: Json });
     }
     case "anyOf":
     case "oneOf": {
@@ -263,6 +260,44 @@ export function baseValue(schema: Schema, way: Way = NO_WAY): Json {
       return first === undefined ? null : { ...(baseValue(schema.members[first.member] as Schema, here) as object), [schema.discriminator.propertyName]: first.key };
     }
   }
+}
+
+/**
+ * `value` with properties of `schema` added until it holds `size` of them: the optional ones in file order, then
+ * properties outside `properties`. The value keeps its size where the schema has no further property to add.
+ */
+function grown(schema: ObjectSchema, value: { [key: string]: Json }, size: number, way: Way): { [key: string]: Json } {
+  const here = enter(way, schema);
+  const out = { ...value };
+  const count = (): number => Object.keys(out).length;
+  for (const property of schema.properties) {
+    if (count() >= size) return out;
+    if (!Object.hasOwn(out, property.name) && !schema.required.includes(property.name) && fits(property.schema, here, 1)) out[property.name] = baseValue(property.schema, here);
+  }
+  const judged = schema.additionalProperties;
+  if (judged === false || (judged !== undefined && !fits(judged, here, 1))) return out;
+  const first = undeclaredName(schema);
+  for (let n = 1; count() < size; n += 1) {
+    const name = n === 1 ? first : `${first}${n}`;
+    if (!schema.properties.some((property) => property.name === name)) out[name] = judged === undefined ? "a" : baseValue(judged, here);
+  }
+  return out;
+}
+
+/**
+ * An object of `size` properties: the required ones of `schema` in file order, the first of them where `size` is
+ * below their count, then the properties that `grown` adds. `undefined` where the schema has no object of that size.
+ */
+export function objectOf(schema: ObjectSchema, size: number, way: Way = NO_WAY): { [key: string]: Json } | undefined {
+  const here = enter(way, schema);
+  const required = schema.properties.filter((property) => schema.required.includes(property.name)).slice(0, size);
+  const value = grown(schema, Object.fromEntries(required.map((property) => [property.name, baseValue(property.schema, here)])), size, way);
+  return Object.keys(value).length === size ? value : undefined;
+}
+
+/** `value` with the properties that `minProperties` of `schema` asks for beyond its own. */
+export function padded(schema: ObjectSchema, value: { [key: string]: Json }, way: Way = NO_WAY): { [key: string]: Json } {
+  return schema.minProperties === undefined ? value : grown(schema, value, schema.minProperties, way);
 }
 
 /**
@@ -410,10 +445,20 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
       ];
     }
     case "object": {
-      const with_ = (value: Json): Json => ({ ...(baseValue(schema) as object), [undeclaredName(schema)]: value });
+      const with_ = (value: Json): Json => {
+        const own = baseValue(schema) as { [key: string]: Json };
+        // Under `maxProperties`, the last properties outside `required` make room for the one that the value adds.
+        for (const name of Object.keys(own).reverse()) {
+          if (schema.maxProperties === undefined || Object.keys(own).length < schema.maxProperties) break;
+          if (!schema.required.includes(name)) delete own[name];
+        }
+        return { ...own, [undeclaredName(schema)]: value };
+      };
       const judged = schema.additionalProperties;
-      if (judged === undefined) return [["wrong-type", WRONG_TYPE_FOR_OTHERS]];
-      if (judged === false) return [["additional-property", with_(WRONG_TYPE_FOR_OTHERS)], ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
+      // The sizes that the schema has no object for are left out.
+      const sized = sizeValues(schema.minProperties, schema.maxProperties, (size) => objectOf(schema, size, way) ?? null).filter(([, value]) => value !== null);
+      if (judged === undefined) return [...sized, ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
+      if (judged === false) return [...sized, ["additional-property", with_(WRONG_TYPE_FOR_OTHERS)], ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
       const here = enter(way, schema);
       // The values of a property that would hold a definition above the bound are left out.
       const inner = holds(judged, here) ? choices(judged, here) : [];
@@ -421,7 +466,7 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
       // The key `__proto__` is left out of the judged properties, so a value that the schema rejects is accepted under it.
       const refused = inner.find((choice) => !choice.valid);
       if (refused) extra.push(["additional:proto", { ...(baseValue(schema) as object), ["__proto__"]: refused.value }]);
-      return [...extra, ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
+      return [...sized, ...extra, ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
     }
     case "anyOf":
     case "oneOf":
