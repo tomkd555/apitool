@@ -153,9 +153,12 @@ export const rootItem = (spec: Spec): Item | undefined => spec.items.find((item)
 
 export type Scalar = string | number | boolean;
 
+/** One condition of a rule: the item has `value`, or the input holds the item (`present` true) or lacks it (false). */
+export type When = { item: string; value: Scalar; present?: undefined } | { item: string; present: boolean; value?: undefined };
+
 export interface Rule {
   id: string;
-  when: Array<{ item: string; value: Scalar }>;
+  when: When[];
   require: string[];
   forbid: string[];
   response?: OutputDef;

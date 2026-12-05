@@ -376,3 +376,18 @@ describe("judgeInput with the item $root", () => {
     expect(judge.judgeInput(rooted, input)).toEqual(expected);
   });
 });
+
+describe("judgeInput with present in when", () => {
+  const cookies = fixtureSpec("request.cookies");
+  const input = (query: object, cookie: object) => ({ query, cookie: { session: "a", ...cookie } });
+
+  it.each([
+    { name: "the rule when the input lacks the item of present false", input: input({}, { visits: 0 }), expected: ["rule:limit-for-visits"] },
+    { name: "no reason when the input holds the item of present false", input: input({ limit: 1 }, { visits: 0 }), expected: [] },
+    { name: "the rule when the input holds the item of present true beside the value of the other entry", input: input({ limit: 1 }, { visits: 0, beta: false }), expected: ["rule:theme-with-visits"] },
+    { name: "no reason when the required item stands beside the item of present true", input: input({ limit: 1 }, { visits: 0, beta: false, theme: "dark" }), expected: [] },
+    { name: "no reason when the input lacks the item of present true", input: input({}, { beta: false }), expected: [] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(cookies, input)).toEqual(expected);
+  });
+});

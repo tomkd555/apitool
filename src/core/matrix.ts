@@ -146,6 +146,12 @@ function relatedItems(spec: Spec): Item[] {
   return spec.items.filter((item) => names.has(item.name));
 }
 
+/** The value that an input holds for the item of `entry` when the condition is met, or `undefined` when it lacks the item. */
+export function whenValue(spec: Spec, entry: Rule["when"][number]): Json | undefined {
+  if (entry.present === undefined) return entry.value;
+  return entry.present ? baseValue((spec.items.find((item) => item.name === entry.item) as Item).schema) : undefined;
+}
+
 export function baseState(spec: Spec): State {
   const state: State = new Map();
   for (const item of spec.items) {
@@ -250,7 +256,11 @@ function drafts(spec: Spec): Draft[] {
   for (const rule of spec.rules) {
     const targets = [...rule.when.map((w) => w.item), ...rule.require, ...rule.forbid];
     const satisfied = new Map(base);
-    for (const { item, value } of rule.when) satisfied.set(item, value);
+    for (const entry of rule.when) {
+      const value = whenValue(spec, entry);
+      if (value === undefined) satisfied.delete(entry.item);
+      else satisfied.set(entry.item, value);
+    }
     for (const name of rule.require) satisfied.set(name, baseValue((itemByName.get(name) as Item).schema));
     for (const name of rule.forbid) satisfied.delete(name);
     out.push({ row: `rule:${rule.id}:satisfied`, state: satisfied, targets, expected: "accept", status: accepted });
@@ -273,10 +283,12 @@ function drafts(spec: Spec): Draft[] {
     }
 
     const first = rule.when[0] as Rule["when"][number];
-    const other = validValues((itemByName.get(first.item) as Item).schema).find((value) => value !== first.value);
-    if (other !== undefined) {
+    // The rule stays out of force under another value of its first item, or with the presence of that item turned around.
+    const other = first.present === undefined ? validValues((itemByName.get(first.item) as Item).schema).find((value) => value !== first.value) : whenValue(spec, { item: first.item, present: !first.present });
+    if (other !== undefined || first.present === true) {
       const state = new Map(satisfied);
-      state.set(first.item, other);
+      if (other === undefined) state.delete(first.item);
+      else state.set(first.item, other);
       for (const name of rule.require) state.delete(name);
       for (const name of rule.forbid) state.set(name, baseValue((itemByName.get(name) as Item).schema));
       out.push({ row: `rule:${rule.id}:not-applied`, state, targets, expected: "accept", status: accepted });
@@ -344,7 +356,7 @@ interface Option {
  * of the same kind costs as much and comes later in the list, so it never wins.
  */
 function options(item: Item, state: State, rules: Rule[]): Option[] {
-  const named = rules.flatMap((rule) => rule.when.filter((w) => w.item === item.name).map((w) => w.value as Json));
+  const named = rules.flatMap((rule) => rule.when.flatMap((w): Json[] => (w.item === item.name && w.present === undefined ? [w.value] : [])));
   const seen = new Set<string>();
   const out: Option[] = [];
   candidates(item, state).forEach((slot, pick) => {

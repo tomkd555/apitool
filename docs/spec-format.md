@@ -619,7 +619,7 @@ metadata:
 ```
 
 - A required item or property of the type `any` accepts `null` and rejects an input without its key.
-- An item of the type `any` is an error in the `when` of a rule.
+- An item of the type `any` is an error in the `when`, the `require` and the `forbid` of a rule.
 - `export-openapi` writes the schema without a `type`.
 - The generated code holds the value as `unknown` in TypeScript, as `Any` in Python and as a `JsonNode` in Java.
 
@@ -875,14 +875,24 @@ rules:
 | Key | Required | Value |
 | --- | --- | --- |
 | `id` | yes | A string of at least one character without `:`, unique among the rules. Quote an id that YAML would read as a number. |
-| `when` | yes | A mapping from an item name to a value, with at least one entry |
+| `when` | yes | A mapping from an item name to a value or to `{ present: true }` or `{ present: false }`, with at least one entry |
 | `require` | one of the two | A list of optional items that must be specified |
 | `forbid` | one of the two | A list of optional items that must be left out |
 | `response` | no | The response for an input that breaks this rule, with the keys of a response under [`output`](#output). Its `status` is an integer. The default is `output.rejected`. |
 
 - A rule applies to an input in which every item of `when` is specified and equals the value written for it. When one of them is left out or has another value, the input meets the rule.
 - An item in `when` has the type `string`, `integer`, `number` or `boolean`, and its value is valid under the item's schema.
-- `require` and `forbid` together name at least one item. Each of their items is optional, that is, defined with `required: false`. An item with `nullable: true` is an error in both lists.
+- An entry of `when` written as `{ present: true }` holds for an input that specifies the item, and `{ present: false }` for an input that leaves it out. The item of such an entry has any type.
+
+  ```yaml
+  rules:
+    - id: one-way-to-name-the-customer
+      when: { customer: { present: true } }
+      forbid: [customer_email]
+  ```
+
+- `require` and `forbid` together name at least one item. Each of their items is optional, that is, defined with `required: false`. The same holds for an item with `present` in `when`.
+- An item of `require`, of `forbid` or with `present` has a schema that rejects `null`, because the generated code holds `null` and a missing item as one state there. An item with `nullable: true`, of the type `any` or written as `not` with a schema that leaves `null` valid is an error in these places.
 - An item of `when` with `nullable: true` matches its written value alone. The value `null` leaves the rule unapplied.
 - An item appears once in a rule, across `when`, `require` and `forbid`.
 - An input that breaks one of the rules is rejected.

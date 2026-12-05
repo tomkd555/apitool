@@ -2,7 +2,7 @@ import { decOf } from "../core/decimal.js";
 import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
 import { definitionSchema, type ObjectSchema, responsesOf, type Rule, type Schema, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
-import { outputRows } from "../core/matrix.js";
+import { outputRows, whenValue } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 import { handlerFiles, handlerTestFiles } from "./typescript-handler.js";
@@ -279,7 +279,7 @@ function accessor(spec: Spec, name: string): string {
 
 /** A boolean expression that is true for an input that meets `rule`. */
 function ruleExpression(spec: Spec, rule: Rule): string {
-  const when = rule.when.map(({ item, value }) => `${accessor(spec, item)} === ${quote(value)}`);
+  const when = rule.when.map(({ item, value, present }) => (present === undefined ? `${accessor(spec, item)} === ${quote(value)}` : `${accessor(spec, item)} ${present ? "!==" : "==="} undefined`));
   const then = [
     ...rule.require.map((name) => `${accessor(spec, name)} !== undefined`),
     ...rule.forbid.map((name) => `${accessor(spec, name)} === undefined`),
@@ -682,7 +682,7 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("  return (");
     spec.rules.forEach((rule, index) => {
       const at = (name: string): string => `input.${locationOf(name)}?.[${quote(name)}]`;
-      const when = rule.when.map(({ item, value }) => `${at(item)} === ${quote(value)}`);
+      const when = rule.when.map(({ item, value, present }) => (present === undefined ? `${at(item)} === ${quote(value)}` : `${at(item)} ${present ? "!==" : "==="} undefined`));
       const then = [...rule.require.map((name) => `${at(name)} !== undefined`), ...rule.forbid.map((name) => `${at(name)} === undefined`)];
       w.line(`    (!(${when.join(" && ")}) || (${then.join(" && ")}))${index === spec.rules.length - 1 ? "" : " &&"}`);
     });
@@ -764,8 +764,10 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("      fc.property(validInput, way, added, (input, chosen, values) => {");
     pre();
     w.line("        let changed = input;");
-    for (const { item, value } of rule.when) {
-      w.line(`        changed = withItem(changed, ${quote(locationOf(item))}, ${quote(item)}, ${quote(value)});`);
+    for (const entry of rule.when) {
+      const value = whenValue(spec, entry);
+      const place = `${quote(locationOf(entry.item))}, ${quote(entry.item)}`;
+      w.line(`        changed = ${value === undefined ? `withoutItem(changed, ${place})` : `withItem(changed, ${place}, ${quote(value)})`};`);
     }
     ways.forEach((way, index) => {
       const location = quote(way.item.location);

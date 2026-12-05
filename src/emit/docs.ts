@@ -412,7 +412,7 @@ function itemRows(spec: Spec): string[][] {
 function ruleRows(spec: Spec): string[][] {
   return spec.rules.map((rule) => [
     code(rule.id),
-    rule.when.map(({ item, value }) => `${code(item)} is ${code(JSON.stringify(value))}`).join(", "),
+    rule.when.map((entry) => `${code(entry.item)} is ${entry.present === undefined ? code(JSON.stringify(entry.value)) : entry.present ? "present" : "absent"}`).join(", "),
     rule.require.map((name) => code(name)).join(", "),
     rule.forbid.map((name) => code(name)).join(", "),
     String(rule.response?.status ?? spec.output.rejected.status),

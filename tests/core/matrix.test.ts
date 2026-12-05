@@ -535,3 +535,17 @@ describe("buildMatrix for the item $root", () => {
     expect(matrix.edgeRows(spec).filter((edge) => edge.row.startsWith("location:body"))).toEqual([]);
   });
 });
+
+describe("buildMatrix for a rule with present in when", () => {
+  const spec = fixtureSpec("request.cookies");
+  const row = (name: string) => matrix.buildMatrix(spec).find((entry) => entry.row === name)?.input;
+
+  it.each([
+    { name: "an input without the item of present false as the satisfied row", row: "rule:limit-for-visits:satisfied", expected: { query: {}, cookie: { session: "a" } } },
+    { name: "the forbidden item without the item of present false as the violated row", row: "rule:limit-for-visits:violated:visits", expected: { query: {}, cookie: { session: "a", visits: 0 } } },
+    { name: "the item of present false with its base value as the row where the rule stays out of force", row: "rule:limit-for-visits:not-applied", expected: { query: { limit: 1 }, cookie: { session: "a", visits: 0 } } },
+    { name: "an input without the item of present true as the row where the rule stays out of force", row: "rule:theme-with-visits:not-applied", expected: { query: {}, cookie: { session: "a", beta: false } } },
+  ])("returns $name", ({ row: name, expected }) => {
+    expect(row(name)).toEqual(expected);
+  });
+});

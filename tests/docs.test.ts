@@ -953,3 +953,22 @@ describe("openapiDocument for the item $root", () => {
     expect(read()).toEqual(expected);
   });
 });
+
+describe("markdownDocument for a rule with present in when", () => {
+  const spec = fixtureSpec("request.cookies");
+  const row = (id: string) => docs.markdownDocument([{ spec, rows: [] }]).split("\n").find((line) => line.startsWith(`| \`${id}\` |`)) as string;
+
+  it.each([
+    { name: "the item of present false", id: "limit-for-visits", expected: "`limit`" },
+    { name: "the item of present true", id: "theme-with-visits", expected: "`visits`" },
+    { name: "the value of the entry beside present", id: "theme-with-visits", expected: "`false`" },
+  ])("returns $name in the row of the rule", ({ id, expected }) => {
+    expect(row(id).split(" | ")[1]).toContain(expected);
+  });
+
+  it("returns other words for present true than for present false", () => {
+    const words = (id: string, item: string) => (row(id).split(" | ")[1] as string).split(", ").find((part) => part.startsWith(`\`${item}\``))?.replace(`\`${item}\``, "");
+
+    expect(words("theme-with-visits", "visits")).not.toBe(words("limit-for-visits", "limit"));
+  });
+});

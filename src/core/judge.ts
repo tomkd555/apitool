@@ -166,7 +166,7 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
 export type State = Map<string, Json>;
 
 export function ruleHolds(rule: Rule, state: State): boolean {
-  return rule.when.every(({ item, value }) => state.has(item) && state.get(item) === value);
+  return rule.when.every((entry) => (entry.present === undefined ? state.has(entry.item) && state.get(entry.item) === entry.value : state.has(entry.item) === entry.present));
 }
 
 export function ruleSatisfied(rule: Rule, state: State): boolean {

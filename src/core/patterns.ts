@@ -167,9 +167,14 @@ function pictModel(spec: Spec, params: Parameter[]): { model: Array<{ name: stri
   const lines: string[] = [];
   for (const rule of spec.rules) {
     const conditions: string[] = [];
-    for (const { item, value } of rule.when) {
-      const p = index.get(item) as number;
-      const v = (params[p] as Parameter).values.findIndex((slot) => slot === value);
+    for (const entry of rule.when) {
+      if (entry.present !== undefined) {
+        // An item with a condition on its presence is optional, so "not specified" is its last value.
+        conditions.push(unspecified(entry.item).replace("{op}", entry.present ? "<>" : "="));
+        continue;
+      }
+      const p = index.get(entry.item) as number;
+      const v = (params[p] as Parameter).values.findIndex((slot) => slot === entry.value);
       if (v === -1) {
         conditions.length = 0;
         break;

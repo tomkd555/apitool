@@ -1463,3 +1463,45 @@ describe("parseSpec of the item $root", () => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
 });
+
+describe("parseSpec present in when", () => {
+  const coupon = (schema: string, rule: string): string => ruleWith(rule).replace("schema: { type: string }", `schema: ${schema}`);
+
+  it.each([
+    { name: "an item that the input holds", rule: "id: r\nwhen: { coupon: { present: true } }\nforbid: [tags]", expected: [{ item: "coupon", present: true }] },
+    { name: "an item that the input lacks", rule: "id: r\nwhen: { coupon: { present: false } }\nrequire: [tags]", expected: [{ item: "coupon", present: false }] },
+    { name: "an array item", rule: "id: r\nwhen: { tags: { present: true } }\nforbid: [coupon]", expected: [{ item: "tags", present: true }] },
+    { name: "a value and a presence in file order", rule: "id: r\nwhen: { coupon: { present: false }, plan: pro }\nrequire: [tags]", expected: [{ item: "coupon", present: false }, { item: "plan", value: "pro" }] },
+  ])("returns $name as an entry of when", ({ rule, expected }) => {
+    expect(load.parseSpec(ruleWith(rule)).rules[0]?.when).toEqual(expected);
+  });
+
+  it.each([
+    { name: "a number as present", text: ruleWith("id: r\nwhen: { coupon: { present: 1 } }\nforbid: [tags]"), error: formatError("rules[0].when.coupon.present") },
+    { name: "a mapping without present", text: ruleWith("id: r\nwhen: { coupon: {} }\nforbid: [tags]"), error: formatError("rules[0].when.coupon.present") },
+    { name: "a key beside present", text: ruleWith("id: r\nwhen: { coupon: { present: true, value: a } }\nforbid: [tags]"), error: formatError("rules[0].when.coupon.value") },
+    { name: "present for a required item", text: ruleWith("id: r\nwhen: { plan: { present: true } }\nforbid: [tags]"), error: formatError("rules[0].when.plan") },
+    { name: "present for a nullable item", text: coupon("{ type: string, nullable: true }", "id: r\nwhen: { coupon: { present: true } }\nforbid: [tags]"), error: formatError("rules[0].when.coupon") },
+    { name: "present for an item of the type any", text: coupon("{ type: any }", "id: r\nwhen: { coupon: { present: false } }\nforbid: [tags]"), error: formatError("rules[0].when.coupon") },
+    { name: "present for an item that is also forbidden", text: ruleWith("id: r\nwhen: { coupon: { present: true } }\nforbid: [coupon]"), error: formatError("rules[0].forbid[0]") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec of an item that takes null in require and forbid", () => {
+  const coupon = (schema: string, key: string): string => ruleWith(`id: r\nwhen: { plan: pro }\n${key}: [coupon]`).replace("schema: { type: string }", `schema: ${schema}`);
+
+  it("returns the rule for an item written as not whose schema rejects null", () => {
+    expect(load.parseSpec(coupon("{ not: { type: string, nullable: true } }", "forbid")).rules[0]?.forbid).toEqual(["coupon"]);
+  });
+
+  it.each([
+    { name: "an item of the type any in forbid", text: coupon("{ type: any }", "forbid"), error: formatError("rules[0].forbid[0]") },
+    { name: "an item of the type any in require", text: coupon("{ type: any }", "require"), error: formatError("rules[0].require[0]") },
+    { name: "an item written as not that leaves null valid in forbid", text: coupon("{ not: { type: string } }", "forbid"), error: formatError("rules[0].forbid[0]") },
+    { name: "a union with a nullable member in require", text: coupon("{ anyOf: [{ type: string }, { type: integer, nullable: true }] }", "require"), error: formatError("rules[0].require[0]") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});

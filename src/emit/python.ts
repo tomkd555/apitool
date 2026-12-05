@@ -2,7 +2,7 @@ import { decOf } from "../core/decimal.js";
 import { LEVEL_LIMIT, refersToItself } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
 import { camelName, type Definition, definitionSchema, type Json, type ObjectSchema, type Rule, type Schema, snakeName, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
-import { outputRows } from "../core/matrix.js";
+import { outputRows, whenValue } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 import { handlerFiles, handlerTestFiles } from "./python-handler.js";
@@ -443,8 +443,9 @@ function ruleLines(spec: Spec): string[] {
   const fields = itemFields(spec);
   const lines: string[] = ['def _check_rules(model: "Input") -> None:', '    """Refuse an input that breaks a rule between items."""'];
   for (const rule of spec.rules) {
-    const when = rule.when.map(({ item, value }) => {
+    const when = rule.when.map(({ item, value, present }) => {
       const field = fields.get(item) as string;
+      if (present !== undefined) return `${field} ${present ? "is not" : "is"} None`;
       return typeof value === "boolean" ? `${field} is ${literal(value)}` : `${field} == ${literal(value)}`;
     });
     const then = [...rule.require.map((name) => `${fields.get(name)} is not None`), ...rule.forbid.map((name) => `${fields.get(name)} is None`)];
@@ -1107,9 +1108,10 @@ def ${helper}(`)).map((entry) =>
     w.line("    return (");
     spec.rules.forEach((rule, index) => {
       const at = (name: string): string => `value[${quote(locationOf(name))}]`;
-      const when = rule.when.map(({ item, value }) =>
-        typeof value === "boolean" ? `${at(item)}.get(${quote(item)}) is ${literal(value)}` : `${at(item)}.get(${quote(item)}) == ${literal(value)}`,
-      );
+      const when = rule.when.map(({ item, value, present }) => {
+        if (present !== undefined) return `${quote(item)} ${present ? "in" : "not in"} ${at(item)}`;
+        return typeof value === "boolean" ? `${at(item)}.get(${quote(item)}) is ${literal(value)}` : `${at(item)}.get(${quote(item)}) == ${literal(value)}`;
+      });
       const then = [...rule.require.map((name) => `${quote(name)} in ${at(name)}`), ...rule.forbid.map((name) => `${quote(name)} not in ${at(name)}`)];
       w.line(`        ${index === 0 ? "" : "and "}(not (${when.join(" and ")}) or (${then.join(" and ")}))`);
     });
@@ -1187,8 +1189,10 @@ def ${helper}(`)).map((entry) =>
   for (const { rule, options } of plan.rules) {
     const added = options.filter((option) => option.kind === "add");
     const body: string[] = [];
-    for (const { item, value } of rule.when) {
-      body.push(`    value = _with_item(value, ${quote(locationOf(item))}, ${quote(item)}, ${literal(value)})`);
+    for (const entry of rule.when) {
+      const held = whenValue(spec, entry);
+      const place = `${quote(locationOf(entry.item))}, ${quote(entry.item)}`;
+      body.push(`    value = ${held === undefined ? `_without_item(value, ${place})` : `_with_item(value, ${place}, ${literal(held)})`}`);
     }
     options.forEach((option, index) => {
       const location = quote(option.item.location);

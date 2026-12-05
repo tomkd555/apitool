@@ -1221,6 +1221,19 @@ class Loader {
         const item = items.find((candidate) => candidate.name === name);
         if (!item) {
           this.error(at, `"${name}" in "when" matches no item directly under a location.`);
+        } else if (isMapValue(value)) {
+          this.map(value, at, ["present"]);
+          const present = lookup(value, "present");
+          if (typeof present !== "boolean") {
+            this.error([...at, "present"], FLAG_MESSAGE("present"));
+          } else if (item.required) {
+            this.error(at, `Write an optional item with "present" in "when". "${name}" is a required item.`);
+          } else if (findViolation(item.schema, null) === null) {
+            this.error(at, `Write an item whose schema rejects null with "present" in "when". "${name}" takes null.`);
+          } else {
+            use(name, at);
+            when.push({ item: name, present });
+          }
         } else if (!isScalarSchema(item.schema)) {
           this.error(at, 'Write an item of type string, integer, number or boolean in "when".');
         } else if (
@@ -1251,6 +1264,9 @@ class Loader {
             this.error(at, `Write optional items in "${key}". "${name}" is a required item.`);
           } else if (item.schema.nullable) {
             this.error(at, `Write items without "nullable" in "${key}". "${name}" is a nullable item.`);
+          } else if (findViolation(item.schema, null) === null) {
+            // A validator cannot tell null from a missing item, so the item of a rule has a schema that rejects null.
+            this.error(at, `Write items whose schema rejects null in "${key}". "${name}" takes null.`);
           } else {
             use(name, at);
             names.push(name);

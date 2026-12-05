@@ -23,6 +23,12 @@ rules:
   - id: theme-for-beta
     when: { beta: true }
     require: [theme]
+  - id: limit-for-visits
+    when: { limit: { present: false } }
+    forbid: [visits]
+  - id: theme-with-visits
+    when: { visits: { present: true }, beta: false }
+    require: [theme]
 output:
   accepted:
     status: 200

@@ -1,6 +1,6 @@
 import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { findViolation } from "../core/judge.js";
-import { outputRows } from "../core/matrix.js";
+import { outputRows, whenValue } from "../core/matrix.js";
 import { compilePattern, translatePattern } from "../core/regex.js";
 import { camelName, className, type Definition, definitionSchema, type Json, type ObjectSchema, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
 import { type Gen, testPlan } from "../core/testplan.js";
@@ -1244,9 +1244,10 @@ function rulesCheck(spec: Spec): string[] {
     "    private static String brokenRule(Input input) {",
   ];
   for (const rule of spec.rules) {
-    const when = rule.when.map(({ item, value }) => {
+    const when = rule.when.map(({ item, value, present }) => {
       const accessor = accessors.get(item) as string;
       const schema = spec.items.find((candidate) => candidate.name === item)?.schema as Schema;
+      if (present !== undefined) return `${accessor} ${present ? "!=" : "=="} null`;
       if (typeof value === "string") return `${quote(value)}.equals(${accessor})`;
       if (typeof value === "boolean") return `Boolean.${value ? "TRUE" : "FALSE"}.equals(${accessor})`;
       return `${accessor} != null && ${accessor} == ${schema.type === "integer" ? `${value}L` : double(value)}`;
@@ -1981,9 +1982,10 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("        return true;");
   } else {
     spec.rules.forEach((rule, index) => {
-      const when = rule.when.map(({ item, value }) =>
-        typeof value === "string" ? `isString(${node(item)}, ${quote(value)})` : typeof value === "boolean" ? `isBoolean(${node(item)}, ${value})` : `isNumber(${node(item)}, ${double(value)})`,
-      );
+      const when = rule.when.map(({ item, value, present }) => {
+        if (present !== undefined) return `${node(item)} ${present ? "!=" : "=="} null`;
+        return typeof value === "string" ? `isString(${node(item)}, ${quote(value)})` : typeof value === "boolean" ? `isBoolean(${node(item)}, ${value})` : `isNumber(${node(item)}, ${double(value)})`;
+      });
       const then = [...rule.require.map((name) => `${node(name)} != null`), ...rule.forbid.map((name) => `${node(name)} == null`)];
       const clause = `(!(${when.join(" && ")}) || (${then.join(" && ")}))`;
       const end = index === spec.rules.length - 1 ? ";" : "";
@@ -2161,8 +2163,10 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("            false,");
     w.line("            (input, random) -> {");
     w.line("                JsonNode changed = input;");
-    for (const { item, value } of rule.when) {
-      w.line(`                changed = withItem(changed, ${quote(locationOf(item))}, ${quote(item)}, json(${quote(JSON.stringify(value))}));`);
+    for (const entry of rule.when) {
+      const value = whenValue(spec, entry);
+      const place = `${quote(locationOf(entry.item))}, ${quote(entry.item)}`;
+      w.line(`                changed = ${value === undefined ? `withoutItem(changed, ${place})` : `withItem(changed, ${place}, json(${quote(JSON.stringify(value))}))`};`);
     }
     w.line(`                int way = random.nextInt(${options.length});`);
     options.forEach((option, index) => {
