@@ -2,7 +2,7 @@ import { stringify } from "yaml";
 import { fail } from "../core/errors.js";
 import { type ItemNode, itemNode, type Row } from "../core/matrix.js";
 import { translatePattern } from "../core/regex.js";
-import { JSON_TYPE, type Json, type ResponseDef, responsesOf, type Schema, type Spec } from "../core/schema.js";
+import { JSON_TYPE, type Json, type ResponseDef, responsesOf, type Schema, type SecurityScheme, type Spec } from "../core/schema.js";
 import type { GeneratedFile } from "./code.js";
 
 export interface Endpoint {
@@ -125,7 +125,7 @@ function responses(spec: Spec): JsonObject {
   const byStatus = new Map<number | "default", ResponseEntry>();
   for (const { target, def, status } of responsesOf(spec)) {
     const entry = byStatus.get(status) ?? { descriptions: [], schemas: new Map<string, JsonObject[]>(), headers: {} };
-    entry.descriptions.push(responseTitle(target));
+    entry.descriptions.push(def.description ?? responseTitle(target));
     if (def.schema) {
       const type = def.contentType ?? JSON_TYPE;
       const schema = jsonSchema(def.schema);
@@ -153,10 +153,11 @@ function responses(spec: Spec): JsonObject {
 }
 
 function operation({ spec, rows }: Endpoint): JsonObject {
-  const out: JsonObject = {
-    operationId: spec.endpoint,
-    description: ["Pattern table", "", ...patternTable(rows)].join("\n"),
-  };
+  const out: JsonObject = { operationId: spec.endpoint };
+  if (spec.summary !== undefined) out.summary = spec.summary;
+  out.description = [...(spec.description === undefined ? [] : [spec.description, ""]), "Pattern table", "", ...patternTable(rows)].join("\n");
+  if (spec.tags !== undefined) out.tags = spec.tags;
+  if (spec.deprecated !== undefined) out.deprecated = spec.deprecated;
   const parameters: Json[] = [];
   for (const item of spec.items) {
     if (item.location === "body") continue;
@@ -198,13 +199,42 @@ function operation({ spec, rows }: Endpoint): JsonObject {
     };
   }
   out.responses = responses(spec);
+  if (spec.security !== undefined) out.security = spec.security.map((scheme) => ({ [scheme.id]: "scopes" in scheme ? scheme.scopes : [] }));
   return out;
+}
+
+/** The security scheme object of OpenAPI for a scheme of a spec. */
+function schemeObject(scheme: SecurityScheme): JsonObject {
+  switch (scheme.type) {
+    case "apiKey":
+      return { type: scheme.type, in: scheme.in, name: scheme.name };
+    case "http":
+      return { type: scheme.type, scheme: scheme.scheme, ...(scheme.bearerFormat === undefined ? {} : { bearerFormat: scheme.bearerFormat }) };
+    case "oauth2":
+      return { type: scheme.type, flows: scheme.flows as JsonObject };
+    case "openIdConnect":
+      return { type: scheme.type, openIdConnectUrl: scheme.openIdConnectUrl };
+  }
 }
 
 export function openapiDocument(endpoints: Endpoint[]): string {
   const paths: { [path: string]: JsonObject } = {};
+  const schemes = new Map<string, { owner: string; object: JsonObject }>();
   for (const endpoint of endpoints) {
     const { spec } = endpoint;
+    for (const scheme of spec.security ?? []) {
+      const object = schemeObject(scheme);
+      const known = schemes.get(scheme.id);
+      if (known === undefined) {
+        schemes.set(scheme.id, { owner: spec.endpoint, object });
+      } else if (JSON.stringify(known.object) !== JSON.stringify(object)) {
+        fail(
+          "spec_format",
+          `${spec.endpoint} and ${known.owner} define the security scheme "${scheme.id}" in different ways. An OpenAPI document can hold one definition of a scheme.`,
+          "security",
+        );
+      }
+    }
     const method = spec.method.toLowerCase();
     const pathItem = (paths[spec.path] ??= {});
     if (Object.hasOwn(pathItem, method)) {
@@ -213,7 +243,8 @@ export function openapiDocument(endpoints: Endpoint[]): string {
     }
     pathItem[method] = operation(endpoint);
   }
-  return stringify({ openapi: "3.1.0", info: { title: "API specification", version: "1.0.0" }, paths }, { lineWidth: 0 });
+  const components = schemes.size === 0 ? {} : { components: { securitySchemes: Object.fromEntries([...schemes].map(([id, { object }]) => [id, object])) } };
+  return stringify({ openapi: "3.1.0", info: { title: "API specification", version: "1.0.0" }, paths, ...components }, { lineWidth: 0 });
 }
 
 function constraints(schema: Schema): string {
@@ -291,6 +322,7 @@ function ruleRows(spec: Spec): string[][] {
 /** The section of one response: its status, its content type where the spec writes one, its headers and the schema of its body. */
 function outputSection(title: string, def: ResponseDef, status: number | "default"): string[] {
   const lines = [`${title} (status code ${status === "default" ? "given by the handler callback" : status})`, ""];
+  if (def.description !== undefined) lines.push(def.description, "");
   if (def.contentType !== undefined) lines.push(`Content type: ${code(def.contentType)}`, "");
   if (def.headers) {
     const rows = def.headers.map((header) => [code(header.name), header.required ? "required" : "optional", header.schema.type, constraints(header.schema)]);
@@ -301,10 +333,33 @@ function outputSection(title: string, def: ResponseDef, status: number | "defaul
   return lines;
 }
 
+/** The table row of a security scheme: its id, its type, what the type needs and the scopes the endpoint requires. */
+function securityRow(scheme: SecurityScheme): string[] {
+  const scopes = "scopes" in scheme ? scheme.scopes.map((scope) => code(scope)).join(", ") : "";
+  switch (scheme.type) {
+    case "apiKey":
+      return [code(scheme.id), scheme.type, `${code(scheme.name)} in ${scheme.in}`, scopes];
+    case "http":
+      return [code(scheme.id), scheme.type, scheme.bearerFormat === undefined ? scheme.scheme : `${scheme.scheme}, ${code(scheme.bearerFormat)}`, scopes];
+    case "oauth2":
+      return [code(scheme.id), scheme.type, Object.keys(scheme.flows).join(", "), scopes];
+    case "openIdConnect":
+      return [code(scheme.id), scheme.type, code(scheme.openIdConnectUrl), scopes];
+  }
+}
+
 export function markdownDocument(endpoints: Endpoint[]): string {
   const lines: string[] = ["# API specification", ""];
   for (const { spec, rows } of endpoints) {
     lines.push(`## ${spec.endpoint}`, "", code(`${spec.method} ${spec.path}`), "");
+    if (spec.summary !== undefined) lines.push(spec.summary, "");
+    if (spec.description !== undefined) lines.push(spec.description, "");
+    if (spec.tags !== undefined) lines.push(`Tags: ${spec.tags.map((tag) => code(tag)).join(", ")}`, "");
+    if (spec.deprecated === true) lines.push("Deprecated.", "");
+    if (spec.security !== undefined) {
+      lines.push("### Security", "", "Any one of these schemes grants access.", "");
+      lines.push(...table(["Scheme", "Type", "Details", "Scopes"], spec.security.map(securityRow)), "");
+    }
     lines.push("### Items", "");
     const items = itemRows(spec);
     // The Description column is present for a spec that describes an item, a property or an element.

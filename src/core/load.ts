@@ -6,9 +6,11 @@ import { handlerProblems } from "./requests.js";
 import { compilePattern, parsePattern, PatternSyntaxError } from "./regex.js";
 import {
   ANNOTATION_KEYS,
+  API_KEY_PLACES,
   type ArraySchema,
   ENDPOINT_ID,
   FORMATS,
+  HTTP_SCHEMES,
   type Item,
   type Json,
   type Lang,
@@ -17,6 +19,8 @@ import {
   LOCATIONS,
   METHODS,
   type NumericSchema,
+  OAUTH_FLOWS,
+  type OAuthFlow,
   type ObjectSchema,
   JSON_TYPE,
   type NamedOutput,
@@ -28,6 +32,7 @@ import {
   type Rule,
   type Scalar,
   type Schema,
+  type SecurityScheme,
   type Spec,
   type StringSchema,
 } from "./schema.js";
@@ -43,7 +48,22 @@ const NAME_FORBIDDEN = /[.[\]:]/;
 // A JavaScript object answers these names for a key it does not hold, so a validator cannot tell a missing item.
 const INHERITED_NAMES = new Set(Object.getOwnPropertyNames(Object.prototype));
 const RESPONSE_NAME = /^[a-z][a-z0-9_]*$/;
-const RESPONSE_KEYS = ["status", "schema", "headers", "contentType"];
+const RESPONSE_KEYS = ["status", "description", "schema", "headers", "contentType"];
+const SCHEME_ID = /^[A-Za-z0-9._-]+$/;
+const SCHEME_KEYS = {
+  apiKey: ["id", "type", "in", "name"],
+  http: ["id", "type", "scheme", "bearerFormat"],
+  oauth2: ["id", "type", "flows", "scopes"],
+  openIdConnect: ["id", "type", "openIdConnectUrl", "scopes"],
+} as const;
+const SCHEME_TYPES = Object.keys(SCHEME_KEYS) as Array<keyof typeof SCHEME_KEYS>;
+/** The URLs that each flow of an `oauth2` scheme needs. */
+const FLOW_URLS = {
+  implicit: ["authorizationUrl"],
+  password: ["tokenUrl"],
+  clientCredentials: ["tokenUrl"],
+  authorizationCode: ["authorizationUrl", "tokenUrl"],
+} as const;
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const JSON_SUFFIX_TYPE = /^[a-z0-9][a-z0-9!#$&^_.-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*\+json$/;
 const DECIMAL = /^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
@@ -186,6 +206,40 @@ class Loader {
       return undefined;
     }
     return value;
+  }
+
+  /** The text under `key`, or `undefined` for a missing key and after an error. */
+  private text(map: YamlMap, key: string, path: Path): string | undefined {
+    const value = lookup(map, key);
+    if (value === undefined) return undefined;
+    if (typeof value === "string" && value !== "") return value;
+    this.error([...path, key], TEXT_MESSAGE(key));
+    return undefined;
+  }
+
+  /** The text under `key`, which the mapping must hold. */
+  private needed(map: YamlMap, key: string, path: Path): string | undefined {
+    if (lookup(map, key) === undefined) this.error(path, `Write "${key}".`);
+    return this.text(map, key, path);
+  }
+
+  /** The list of distinct texts under `key`, or `undefined` for a missing key and after an error. */
+  private texts(map: YamlMap, key: string, path: Path): string[] | undefined {
+    const value = lookup(map, key);
+    if (value === undefined) return undefined;
+    if (Array.isArray(value) && value.every((entry) => typeof entry === "string" && entry !== "") && new Set(value).size === value.length) {
+      return value as string[];
+    }
+    this.error([...path, key], `Write "${key}" as a list of strings of at least one character that differ from each other.`);
+    return undefined;
+  }
+
+  /** The member of `members` under `key`. */
+  private member<T extends string>(map: YamlMap, key: string, path: Path, members: readonly T[]): T | undefined {
+    const value = lookup(map, key);
+    if (members.includes(value as T)) return value as T;
+    this.error([...path, key], `Write one of ${members.join(", ")} for "${key}".`);
+    return undefined;
   }
 
   private name(name: string, path: Path, input: boolean): void {
@@ -533,6 +587,8 @@ class Loader {
   private responseDef(map: YamlMap, path: Path): ResponseDef | undefined {
     const before = this.errors.length;
     const def: ResponseDef = {};
+    const description = this.text(map, "description", path);
+    if (description !== undefined) def.description = description;
     const rawSchema = lookup(map, "schema");
     if (rawSchema !== undefined) {
       const schema = this.schema(rawSchema, [...path, "schema"], { input: false });
@@ -580,6 +636,99 @@ class Loader {
     }
     const def = this.responseDef(map, path);
     return status !== undefined && def ? { name, status, ...def } : undefined;
+  }
+
+  /** The flows of an `oauth2` scheme, or `undefined` after an error. */
+  private flows(raw: unknown, path: Path): { [Flow in (typeof OAUTH_FLOWS)[number]]?: OAuthFlow } | undefined {
+    const before = this.errors.length;
+    const map = this.map(raw, path, OAUTH_FLOWS);
+    if (!map) return undefined;
+    const flows: { [Flow in (typeof OAUTH_FLOWS)[number]]?: OAuthFlow } = {};
+    for (const name of OAUTH_FLOWS) {
+      const rawFlow = lookup(map, name);
+      if (rawFlow === undefined) continue;
+      const at: Path = [...path, name];
+      const flowMap = this.map(rawFlow, at, [...FLOW_URLS[name], "refreshUrl", "scopes"]);
+      if (!flowMap) continue;
+      const flow: OAuthFlow = { scopes: {} };
+      for (const key of FLOW_URLS[name]) {
+        const url = this.needed(flowMap, key, at);
+        if (url !== undefined) flow[key] = url;
+      }
+      const refreshUrl = this.text(flowMap, "refreshUrl", at);
+      if (refreshUrl !== undefined) flow.refreshUrl = refreshUrl;
+      const rawScopes = lookup(flowMap, "scopes");
+      if (rawScopes === undefined) this.error(at, 'Write "scopes".');
+      const scopes = rawScopes === undefined ? undefined : this.map(rawScopes, [...at, "scopes"]);
+      for (const [scope, description] of scopes ? entries(scopes) : []) {
+        if (typeof description === "string") flow.scopes[scope] = description;
+        else this.error([...at, "scopes", scope], `Write the description of the scope "${scope}" as a string.`);
+      }
+      // The documents write the URLs before the scopes.
+      const { scopes: offered, ...urls } = flow;
+      flows[name] = { ...urls, scopes: offered };
+    }
+    if (this.errors.length === before && Object.keys(flows).length === 0) {
+      this.error(path, `Write one or more of ${OAUTH_FLOWS.join(", ")} in "flows".`);
+    }
+    return this.errors.length === before ? flows : undefined;
+  }
+
+  /** The security schemes of the endpoint, or `undefined` for a spec without the key. */
+  private security(root: YamlMap): SecurityScheme[] | undefined {
+    const raw = lookup(root, "security");
+    if (raw === undefined) return undefined;
+    if (!Array.isArray(raw) || raw.length === 0) {
+      this.error(["security"], 'Write "security" as a list of one or more schemes.');
+      return undefined;
+    }
+    const schemes: SecurityScheme[] = [];
+    const ids = new Set<string>();
+    raw.forEach((rawScheme, index) => {
+      const path: Path = ["security", index];
+      const map = this.map(rawScheme, path);
+      if (!map) return;
+      const before = this.errors.length;
+      const id = lookup(map, "id");
+      if (typeof id !== "string" || !SCHEME_ID.test(id)) {
+        this.error([...path, "id"], 'Write "id" as a string of letters, digits, ".", "-" and "_".');
+        return;
+      }
+      if (ids.has(id)) this.error([...path, "id"], `The scheme id "${id}" appears more than once.`);
+      ids.add(id);
+      const type = this.member(map, "type", path, SCHEME_TYPES);
+      if (type === undefined) return;
+      this.map(map, path, SCHEME_KEYS[type]);
+      let scheme: SecurityScheme | undefined;
+      if (type === "apiKey") {
+        const place = this.member(map, "in", path, API_KEY_PLACES);
+        const name = this.needed(map, "name", path);
+        if (place !== undefined && name !== undefined) scheme = { id, type, in: place, name };
+      } else if (type === "http") {
+        const httpScheme = this.member(map, "scheme", path, HTTP_SCHEMES);
+        const bearerFormat = this.text(map, "bearerFormat", path);
+        if (bearerFormat !== undefined && httpScheme === "basic") this.error([...path, "bearerFormat"], 'Write "bearerFormat" for the scheme bearer.');
+        if (httpScheme !== undefined) scheme = { id, type, scheme: httpScheme, ...(bearerFormat === undefined ? {} : { bearerFormat }) };
+      } else if (type === "oauth2") {
+        const rawFlows = lookup(map, "flows");
+        if (rawFlows === undefined) this.error(path, 'Write "flows".');
+        const flows = rawFlows === undefined ? undefined : this.flows(rawFlows, [...path, "flows"]);
+        const scopes = this.texts(map, "scopes", path) ?? [];
+        if (flows) {
+          const offered = new Set(Object.values(flows).flatMap((flow) => Object.keys(flow.scopes)));
+          for (const scope of scopes) {
+            if (!offered.has(scope)) this.error([...path, "scopes"], `Write scopes that a flow of the scheme offers. No flow offers "${scope}".`);
+          }
+          scheme = { id, type, flows, scopes };
+        }
+      } else {
+        const openIdConnectUrl = this.needed(map, "openIdConnectUrl", path);
+        const scopes = this.texts(map, "scopes", path) ?? [];
+        if (openIdConnectUrl !== undefined) scheme = { id, type, openIdConnectUrl, scopes };
+      }
+      if (scheme && this.errors.length === before) schemes.push(scheme);
+    });
+    return schemes;
   }
 
   private items(root: YamlMap, pathTemplate: string | undefined): { locations: Location[]; items: Item[] } {
@@ -747,7 +896,22 @@ class Loader {
     const rootValue: unknown = this.doc.toJS({ mapAsMap: true });
     this.surrogates(rootValue, []);
     if (this.errors.length > 0) return undefined;
-    const root = this.map(rootValue, [], ["endpoint", "method", "path", "combination", "language", "platform", "input", "rules", "output"]);
+    const root = this.map(rootValue, [], [
+      "endpoint",
+      "method",
+      "path",
+      "summary",
+      "description",
+      "tags",
+      "deprecated",
+      "security",
+      "combination",
+      "language",
+      "platform",
+      "input",
+      "rules",
+      "output",
+    ]);
     if (!root) return undefined;
 
     const endpoint = lookup(root, "endpoint");
@@ -778,6 +942,14 @@ class Loader {
     if (platform !== undefined && !PLATFORMS.includes(platform as never)) {
       this.error(["platform"], `Write one of ${PLATFORMS.slice(0, -1).join(", ")} and ${PLATFORMS.at(-1)} for "platform".`);
     }
+
+    const summary = this.text(root, "summary", []);
+    const description = this.text(root, "description", []);
+    const tags = this.texts(root, "tags", []);
+    if (tags?.length === 0) this.error(["tags"], 'Write one or more tags in "tags".');
+    const deprecated = lookup(root, "deprecated");
+    if (deprecated !== undefined && typeof deprecated !== "boolean") this.error(["deprecated"], FLAG_MESSAGE("deprecated"));
+    const security = this.security(root);
 
     const { locations, items } = this.items(root, typeof path === "string" ? path : undefined);
     const rules = this.errors.length === 0 ? this.rules(root, items) : [];
@@ -841,6 +1013,11 @@ class Loader {
       rules,
       output: { accepted, rejected, others },
     };
+    if (summary !== undefined) spec.summary = summary;
+    if (description !== undefined) spec.description = description;
+    if (tags !== undefined) spec.tags = tags;
+    if (typeof deprecated === "boolean") spec.deprecated = deprecated;
+    if (security !== undefined) spec.security = security;
     if (language !== undefined) spec.language = language as Lang;
     if (platform !== undefined) {
       spec.platform = platform as Platform;

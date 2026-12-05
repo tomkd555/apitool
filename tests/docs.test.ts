@@ -466,3 +466,110 @@ describe("documents of the headers, the content type and the status of a respons
     expect(docs.markdownDocument(full)).toContain(expected);
   });
 });
+
+describe("documents of the endpoint metadata and the security schemes", () => {
+  const records = ["responses.get", "responses.delete"].map((name) => {
+    const spec = fixtureSpec(name);
+    return { spec, rows: buildMatrix(spec) };
+  });
+  const flow = {
+    authorizationUrl: "https://auth.example.com/authorize",
+    tokenUrl: "https://auth.example.com/token",
+    scopes: { "records.read": "Read the records", "records.write": "Change the records" },
+  };
+  const read = (...path: string[]) => path.reduce((node, key) => node[key], parse(docs.openapiDocument(records)));
+  const inline = (id: string, lines: string) => {
+    const spec = parseSpec(`endpoint: ${id}
+method: GET
+path: /${id}
+${lines}output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+    return { spec, rows: buildMatrix(spec) };
+  };
+
+  it.each([
+    { name: "the summary of the endpoint", path: ["paths", "/records/{id}", "get", "summary"], expected: "Read a record" },
+    { name: "the tags of the endpoint", path: ["paths", "/records/{id}", "get", "tags"], expected: ["records"] },
+    { name: "the mark deprecated of the endpoint", path: ["paths", "/records/{id}", "delete", "deprecated"], expected: true },
+    { name: "no mark deprecated for a spec without the key", path: ["paths", "/records/{id}", "get", "deprecated"], expected: undefined },
+    { name: "the description of a response", path: ["paths", "/records/{id}", "get", "responses", "404", "description"], expected: "No record has the id." },
+    { name: "each scheme of the endpoint with its scopes", path: ["paths", "/records/{id}", "get", "security"], expected: [{ oauth: ["records.read"] }, { api_key: [] }] },
+    { name: "the scopes of a second endpoint", path: ["paths", "/records/{id}", "delete", "security"], expected: [{ oauth: ["records.write"] }, { bearer: [] }] },
+    {
+      name: "one definition of each scheme of the endpoints",
+      path: ["components", "securitySchemes"],
+      expected: {
+        oauth: { type: "oauth2", flows: { authorizationCode: flow } },
+        api_key: { type: "apiKey", in: "header", name: "X-API-Key" },
+        bearer: { type: "http", scheme: "bearer", bearerFormat: "JWT" },
+      },
+    },
+  ])("writes $name in the OpenAPI document", ({ path, expected }) => {
+    expect(read(...path)).toStrictEqual(expected);
+  });
+
+  it("writes the description of the endpoint before the pattern table", () => {
+    expect(read("paths", "/records/{id}", "get", "description")).toMatch(/^Returns the record that has the id of the path\.\n\nPattern table\n\n\| Row \|/);
+  });
+
+  it.each([
+    { name: "an HTTP scheme without a bearer format", lines: "security: [{ id: h, type: http, scheme: basic }]\n", expected: { h: { type: "http", scheme: "basic" } } },
+    {
+      name: "an OpenID Connect scheme",
+      lines: 'security: [{ id: c, type: openIdConnect, openIdConnectUrl: "https://a.example/c", scopes: [read] }]\n',
+      expected: { c: { type: "openIdConnect", openIdConnectUrl: "https://a.example/c" } },
+    },
+  ])("writes $name in the OpenAPI document", ({ lines, expected }) => {
+    expect(parse(docs.openapiDocument([inline("s.check", lines)])).components.securitySchemes).toStrictEqual(expected);
+  });
+
+  it("writes no components for endpoints without a security scheme", () => {
+    expect(parse(docs.openapiDocument(endpoints)).components).toBeUndefined();
+  });
+
+  it.each([
+    { name: "a document that passes the OpenAPI 3.1 schema", given: records },
+    {
+      name: "a document that passes the OpenAPI 3.1 schema with an OpenID Connect scheme",
+      given: [inline("s.check", 'security: [{ id: c, type: openIdConnect, openIdConnectUrl: "https://a.example/c" }, { id: h, type: http, scheme: basic }]\n')],
+    },
+  ])("returns $name", async ({ given }) => {
+    const result = await new Validator().validate(parse(docs.openapiDocument(given)));
+
+    expect(result.valid).toBe(true);
+  });
+
+  it("raises two endpoints that define one scheme id in different ways", () => {
+    const given = [inline("s.first", "security: [{ id: h, type: http, scheme: basic }]\n"), inline("s.second", "security: [{ id: h, type: http, scheme: bearer }]\n")];
+
+    expect(() => docs.openapiDocument(given)).toThrow(expect.objectContaining({ errors: [expect.objectContaining({ code: "spec_format", location: "security" })] }));
+  });
+
+  it.each([
+    { name: "the summary, the description and the tags under the method and the path", expected: "`GET /records/{id}`\n\nRead a record\n\nReturns the record that has the id of the path.\n\nTags: `records`\n" },
+    { name: "the mark deprecated", expected: "`DELETE /records/{id}`\n\nDeprecated.\n" },
+    { name: "the row of an OAuth 2.0 scheme", expected: "| `oauth` | oauth2 | authorizationCode | `records.read` |" },
+    { name: "the row of an API key", expected: "| `api_key` | apiKey | `X-API-Key` in header |  |" },
+    { name: "the row of an HTTP scheme with a bearer format", expected: "| `bearer` | http | bearer, `JWT` |  |" },
+    { name: "the description of a response under its title", expected: "Response `not_found` (status code 404)\n\nNo record has the id.\n" },
+  ])("returns $name in the Markdown document", ({ expected }) => {
+    expect(docs.markdownDocument(records)).toContain(expected);
+  });
+
+  it.each([
+    { name: "the row of an HTTP scheme without a bearer format", lines: "security: [{ id: h, type: http, scheme: basic }]\n", expected: "| `h` | http | basic |  |" },
+    {
+      name: "the row of an OpenID Connect scheme",
+      lines: 'security: [{ id: c, type: openIdConnect, openIdConnectUrl: "https://a.example/c", scopes: [read, write] }]\n',
+      expected: "| `c` | openIdConnect | `https://a.example/c` | `read`, `write` |",
+    },
+  ])("returns $name in the Markdown document", ({ lines, expected }) => {
+    expect(docs.markdownDocument([inline("s.check", lines)])).toContain(expected);
+  });
+
+  it("returns no security section for a spec without a security scheme", () => {
+    expect(docs.markdownDocument(endpoints)).not.toContain("### Security");
+  });
+});

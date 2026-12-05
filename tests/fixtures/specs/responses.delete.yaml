@@ -1,6 +1,22 @@
 endpoint: responses.delete
 method: DELETE
 path: /records/{id}
+deprecated: true
+security:
+  - id: oauth
+    type: oauth2
+    flows:
+      authorizationCode:
+        authorizationUrl: https://auth.example.com/authorize
+        tokenUrl: https://auth.example.com/token
+        scopes:
+          records.read: Read the records
+          records.write: Change the records
+    scopes: [records.write]
+  - id: bearer
+    type: http
+    scheme: bearer
+    bearerFormat: JWT
 input:
   path:
     id:
