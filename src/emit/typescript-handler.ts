@@ -25,6 +25,8 @@ import {
   TEXT_TYPE,
 } from "../core/schema.js";
 import { schemasOf, shapedDefinitions } from "../core/depth.js";
+import { fromText } from "../core/json.js";
+import { decodeRequest, responseOf, type WireRequest } from "../core/requests.js";
 import { CodeWriter, type Features, featuresOf, type GeneratedFile, stylesOf } from "./code.js";
 import { hasInt64, header, key, member, PARSE_JSON, quote } from "./typescript.js";
 
@@ -1280,7 +1282,19 @@ function caseRecording(spec: Spec): string {
   return featuresOf(spec).given ? "recording(testCase.select, (target) => replyOf(target, testCase.status))" : "recording(testCase.select)";
 }
 
-function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
+/**
+ * Whether the mark U+FEFF before the body of the first accepted case of a form body gives the rejected response by the rule of the core:
+ * the mark joins the name of the first field, so that a required item goes missing.
+ */
+function markRejects(spec: Spec, requests: string): boolean {
+  if (!hasFormBody(spec)) return false;
+  const base = (fromText(requests) as unknown as { cases: Array<{ request: WireRequest; response: string }> }).cases.find((testCase) => testCase.response === "accepted");
+  if (base === undefined || typeof base.request.body !== "string") return false;
+  const marked: WireRequest = { ...base.request, body: `﻿${base.request.body}` };
+  return responseOf(spec, decodeRequest(spec, marked)).response === "rejected";
+}
+
+function lambdaTestFile(spec: Spec, hasAccepted: boolean, marked: boolean): GeneratedFile {
   const w = new CodeWriter();
   const hasBody = spec.locations.includes("body") && hasAccepted;
   const media = hasMedia(spec);
@@ -1439,6 +1453,8 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
     w.line('      { name: "valid Base64 text with an extra padding character", encode: (body: Buffer) => `${body.toString("base64")}=` },');
     if (!bytes && form) {
       w.line('      { name: "bytes that fail to decode as UTF-8 in a field after the base body", encode: (body: Buffer) => Buffer.concat([body, Buffer.from("&apitool_extra="), Buffer.from([0xff])]).toString("base64") },');
+      // The mark stays in the name of the first field, which the core rule shows to leave a required item missing.
+      if (marked) w.line('      { name: "a byte order mark before the first field", encode: (body: Buffer) => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), body]).toString("base64") },');
     } else if (!bytes) {
       w.line('      { name: "a byte order mark before the JSON text", encode: (body: Buffer) => Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), body]).toString("base64") },');
       w.line("      {");
@@ -1660,5 +1676,5 @@ export function handlerFiles(spec: Spec, platform: Platform): GeneratedFile[] {
 export function handlerTestFiles(spec: Spec, platform: Platform, requests: string): GeneratedFile[] {
   const cases = (JSON.parse(requests) as { cases: Array<{ response: string }> }).cases;
   const hasAccepted = cases.some((testCase) => testCase.response === "accepted");
-  return [platform === "aws-lambda" ? lambdaTestFile(spec, hasAccepted) : azureTestFile(spec, hasAccepted), { path: `${spec.endpoint}.requests.json`, content: requests }];
+  return [platform === "aws-lambda" ? lambdaTestFile(spec, hasAccepted, markRejects(spec, requests)) : azureTestFile(spec, hasAccepted), { path: `${spec.endpoint}.requests.json`, content: requests }];
 }
