@@ -1393,7 +1393,7 @@ A project that uses a handler needs the library of its platform, besides the lib
 - `headers`, present for a spec with response headers, holds one sample value for each header of each response, under the same names as `responses`.
 - In each case, `request` holds the text of the path, query and header items by name, and `body` holds the body text or `null` for no body. The cookies of a request are the text of its header `Cookie`. In a spec with a styled query item, a query name that the request repeats has a list of texts. `base64: true` marks a case whose body is sent as Base64 text. With `bytes: true` in `request`, `body` holds the Base64 text of the bytes of a body that is no UTF-8 text. `status` is the status that the handler must give, and `response` names the callback that must answer. `input`, present on accepted cases, is the validator input the request must produce.
 - `select`, present where the callbacks return a reply, names the response of `output` that `accepted` returns in the case.
-- The cases start with the test patterns that can be sent as an HTTP request. The cases built for the handler follow in this order:
+- The cases start with the test patterns that can be sent as an HTTP request: the first pattern for each combination of the callback that answers and the type of each value the handler reads. A JSON body counts as one value, and an integer in it that no double holds sets it apart. The cases built for the handler follow in this order:
   - the first case rejected for header items alone, with the header name in upper case and in lower case
   - the text `abc` and the JSON string `"1"` for the first item outside the body whose type is other than `string`
   - when that item is required, the text `abc` for the first optional item outside the body whose type is other than `string`
@@ -1430,10 +1430,16 @@ For each case, the handler tests check these points:
 
 - the status
 - the response headers: `content-type` for a response with a body, and each sample header value as text
-- the body, which must equal the sample that the callback returned. A response without a body must have none. In Python, the callbacks return the sample as a JSON value and, for a response whose schema is an object, also as a model of the validator module.
+- the body, which must equal the sample that the callback returned. A response without a body must have none. In Python, the callbacks return the sample as a JSON value. In the first case of each callback they also return the sample as a model of the validator module when the response schema is an object.
 - the callback: only the callback of the expected response is called, `accepted` receives the typed input, and the request object and the context are passed on
 
-The AWS Lambda tests send each case in payload versions 1.0 and 2.0. The Java Azure Functions tests send each case twice: with the header names as written, and with lower-case header names and `null` for an empty map and for a missing body. The Azure Functions tests check the route of the function, and in TypeScript and Python its method. The Python Azure Functions tests also check the function name `<snake>` and the `http_auth_level` of the `FunctionApp`. The function that `options` or `blueprint` registers answers the first case in the TypeScript tests and every case in the Python tests.
+The AWS Lambda tests send each case in payload version 2.0. They also send these cases in version 1.0:
+
+- the cases with path, query or header text
+- the cases without a body
+- the first accepted case and the first rejected case
+
+The Java Azure Functions tests send each case with the header names as written. They send the cases of the list above again with lower-case header names and `null` for an empty map and for a missing body. The Azure Functions tests check the route of the function, and in TypeScript and Python its method. The Python Azure Functions tests also check the function name `<snake>` and the `http_auth_level` of the `FunctionApp`. The function that `options` or `blueprint` registers answers the first case in the TypeScript tests and the first case of each callback in the Python tests.
 
 The tests also send requests that the test code builds from an accepted case. For a spec with `body`, these requests use the first accepted case, and each of them expects the `rejected` response:
 

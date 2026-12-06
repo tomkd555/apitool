@@ -31,14 +31,14 @@ describe("buildPatterns", () => {
         response: { status: 422 },
       },
     },
-  ])("returns $name", async ({ index, expected }) => {
-    expect((await patterns.buildPatterns(usersCreate, rows))[index]).toEqual(expected);
+  ])("returns $name", ({ index, expected }) => {
+    expect(built[index]).toEqual(expected);
   });
 
   it.each([
     { name: "a combination pattern right after the 37 row patterns", index: 37, expected: { id: "users.create/C1", row: "combination", expected: "accept" } },
-  ])("returns $name", async ({ index, expected }) => {
-    expect((await patterns.buildPatterns(usersCreate, rows))[index]).toMatchObject(expected);
+  ])("returns $name", ({ index, expected }) => {
+    expect(built[index]).toMatchObject(expected);
   });
 
   it.each([
@@ -46,16 +46,14 @@ describe("buildPatterns", () => {
       name: "the last edge pattern at the end",
       expected: { id: "users.create/E40", row: "location:body:null", input: { body: null }, expected: "reject", reason: "type:body", response: { status: 422 } },
     },
-  ])("returns $name", async ({ expected }) => {
-    expect((await patterns.buildPatterns(usersCreate, rows)).at(-1)).toEqual(expected);
+  ])("returns $name", ({ expected }) => {
+    expect(built.at(-1)).toEqual(expected);
   });
 
   it.each([
     { name: "the first edge pattern right after the combination patterns", expected: { id: "users.create/E1", row: "edge:age:boolean", expected: "reject" } },
-  ])("returns $name", async ({ expected }) => {
-    const all = await patterns.buildPatterns(usersCreate, rows);
-
-    expect(all[all.findLastIndex((pattern) => pattern.row === "combination") + 1]).toMatchObject(expected);
+  ])("returns $name", ({ expected }) => {
+    expect(built[built.findLastIndex((pattern) => pattern.row === "combination") + 1]).toMatchObject(expected);
   });
 });
 

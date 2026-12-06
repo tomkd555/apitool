@@ -1,6 +1,9 @@
-"""Print the verdicts of a generated Python validator as JSON: one array of booleans per case file.
+"""Print the verdicts of the generated Python validators as JSON.
 
-Usage: python scripts/verdicts_python.py <generated dir> <endpoint> <cases.json>...
+Reads from stdin a list of jobs, each an endpoint and its case files, and prints per job one array
+of booleans per case file.
+
+Usage: python scripts/verdicts_python.py <generated dir> < jobs.json
 """
 
 import importlib
@@ -9,16 +12,19 @@ import sys
 from pathlib import Path
 
 
-def main(argv: list[str]) -> None:
-    directory, endpoint, *case_files = argv
+def main(directory: str) -> None:
     sys.path.insert(0, directory)
-    module = importlib.import_module(endpoint.replace(".", "_") + "_validator")
-    verdicts = [
-        [module.validate(entry["input"]) for entry in json.loads(Path(file).read_text(encoding="utf-8"))]
-        for file in case_files
-    ]
+    verdicts = []
+    for job in json.loads(sys.stdin.buffer.read()):
+        module = importlib.import_module(job["endpoint"].replace(".", "_") + "_validator")
+        verdicts.append(
+            [
+                [module.validate(entry["input"]) for entry in json.loads(Path(file).read_text(encoding="utf-8"))]
+                for file in job["files"]
+            ]
+        )
     print(json.dumps(verdicts))
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    main(sys.argv[1])

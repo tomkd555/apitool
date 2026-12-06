@@ -1208,13 +1208,28 @@ def ${helper}(`)).map((entry) =>
     w.line("    return value");
     w.line().line();
   }
-  w.line('@pytest.mark.parametrize("pattern", PATTERNS, ids=[pattern["id"] for pattern in PATTERNS])');
+  w.line("# The patterns whose input no earlier pattern holds: the same input gets the same verdict.");
+  w.line('_FIRST = {json.dumps(pattern["input"]): pattern for pattern in reversed(PATTERNS)}');
+  w.line('DECIDED = [pattern for pattern in PATTERNS if _FIRST[json.dumps(pattern["input"])] is pattern]');
+  w.line().line();
+  w.line('@pytest.mark.parametrize("pattern", DECIDED, ids=[pattern["id"] for pattern in DECIDED])');
   w.line("def test_validate_pattern(pattern):");
   w.line('    assert validate(pattern["input"]) is (pattern["expected"] == "accept")');
   if (hasIntegers) {
     w.line().line();
-    w.line("# The patterns whose input holds an integer: the input of every other pattern stays as it is.");
-    w.line('INTEGER_PATTERNS = [pattern for pattern in PATTERNS if json.dumps(_as_floats(pattern["input"])) != json.dumps(pattern["input"])]');
+    w.line("def _integers(value, place=()):");
+    w.line('    """Return the integers in ``value`` by their place."""');
+    w.line("    if type(value) is int:");
+    w.line("        return {place: value}");
+    w.line("    if isinstance(value, (list, dict)):");
+    w.line("        pairs = enumerate(value) if isinstance(value, list) else value.items()");
+    w.line("        return {found: number for key, item in pairs for found, number in _integers(item, (*place, key)).items()}");
+    w.line("    return {}");
+    w.line().line();
+    w.line("# The patterns whose input holds an integer that the first pattern lacks at its place: the first pattern shows");
+    w.line("# each integer it shares with them as a float, and the input of a pattern without integers stays as it is.");
+    w.line('FIRST_INTEGERS = _integers(DECIDED[0]["input"])');
+    w.line('INTEGER_PATTERNS = [pattern for pattern in DECIDED if _integers(pattern["input"]).items() - FIRST_INTEGERS.items() or pattern is DECIDED[0] and FIRST_INTEGERS]');
     w.line().line();
     w.line('@pytest.mark.parametrize("pattern", INTEGER_PATTERNS, ids=[pattern["id"] for pattern in INTEGER_PATTERNS])');
     w.line("def test_validate_pattern_with_whole_floats(pattern):");

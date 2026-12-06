@@ -1421,6 +1421,29 @@ const SAME_JSON = [
   "    }",
 ];
 
+/**
+ * The method `requests` of a handler test: each case in the first form of the event, and in the second form where the
+ * forms differ for it. They differ in the path, the query, the headers and a missing body, and the first accepted and
+ * the first rejected case show the rest in both forms.
+ */
+const eachCaseTwice = (first: string, firstFlag: string, second: string, secondFlag: string): string[] => [
+  "    static Stream<Arguments> requests() {",
+  "        List<Arguments> arguments = new ArrayList<>();",
+  "        java.util.Set<String> responses = new java.util.HashSet<>();",
+  '        for (JsonNode entry : REQUESTS.get("cases").values()) {',
+  '            String id = entry.get("id").stringValue();',
+  '            JsonNode request = entry.get("request");',
+  '            String response = entry.get("response").stringValue();',
+  '            boolean firstOfResponse = (response.equals("accepted") || response.equals("rejected")) && responses.add(response);',
+  `            arguments.add(Arguments.of(id + ${first}, entry, ${firstFlag}));`,
+  '            if (firstOfResponse || !request.get("path").isEmpty() || !request.get("query").isEmpty() || !request.get("header").isEmpty() || request.get("body").isNull()) {',
+  `                arguments.add(Arguments.of(id + ${second}, entry, ${secondFlag}));`,
+  "            }",
+  "        }",
+  "        return arguments.stream();",
+  "    }",
+];
+
 const LOAD_REQUESTS = (spec: Spec, testClass: string): string[] => [
   "    private static JsonNode loadRequests() {",
   `        try (InputStream stream = ${testClass}.class.getResourceAsStream(${quote(`/${PACKAGE_PATH}/${spec.endpoint}.requests.json`)})) {`,
@@ -1687,15 +1710,7 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
   w.line();
   w.block(LOAD_REQUESTS(spec, testClass));
   w.line();
-  w.line("    static Stream<Arguments> requests() {");
-  w.line("        List<Arguments> arguments = new ArrayList<>();");
-  w.line('        for (JsonNode entry : REQUESTS.get("cases").values()) {');
-  w.line('            String id = entry.get("id").stringValue();');
-  w.line('            arguments.add(Arguments.of(id + " payload 1.0", entry, false));');
-  w.line('            arguments.add(Arguments.of(id + " payload 2.0", entry, true));');
-  w.line("        }");
-  w.line("        return arguments.stream();");
-  w.line("    }");
+  w.block(eachCaseTwice('" payload 2.0"', "true", '" payload 1.0"', "false"));
   w.line();
   w.block([
     '    @ParameterizedTest(name = "{0}", allowZeroInvocations = true)',
@@ -1740,25 +1755,24 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
   if (hasBody) {
     const rejected = spec.output.rejected.status;
     w.line();
+    // Both payload versions carry a Base64 body in `body` and `isBase64Encoded`, so version 2.0 shows how the handler reads it.
     w.block([
       "    static Stream<Arguments> undecodableBodies() {",
       "        List<Arguments> arguments = new ArrayList<>();",
       `        for (String text : List.of(${isBinaryBody(spec) ? '"*"' : '"*", "/w=="'})) {`,
-      '            arguments.add(Arguments.of("Base64 text " + text + " payload 1.0", text, false));',
-      '            arguments.add(Arguments.of("Base64 text " + text + " payload 2.0", text, true));',
+      '            arguments.add(Arguments.of("Base64 text " + text, text));',
       "        }",
       "        return arguments.stream();",
       "    }",
       "",
       '    @ParameterizedTest(name = "{0}")',
       '    @MethodSource("undecodableBodies")',
-      `    void answersRejectedFor${isBinaryBody(spec) ? "MalformedBase64Body" : "Base64BodyThatIsNotText"}(String name, String text, boolean v2) throws IOException {`,
-      "        assertRejected(name, withBase64Body(text, v2));",
+      `    void answersRejectedFor${isBinaryBody(spec) ? "MalformedBase64Body" : "Base64BodyThatIsNotText"}(String name, String text) throws IOException {`,
+      "        assertRejected(name, withBase64Body(text));",
       "    }",
       "",
-      "    @ParameterizedTest(name = \"payload {0}\")",
-      '    @MethodSource("payloads")',
-      "    void answersRejectedForBase64BodyWithoutPadding(boolean v2) throws IOException {",
+      "    @Test",
+      "    void answersRejectedForBase64BodyWithoutPadding() throws IOException {",
       ...(bytes
         ? [
             "        byte[] bytes = bytesOf(acceptedRequest());",
@@ -1774,11 +1788,7 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
             "        }",
             "        String unpadded = Base64.getEncoder().withoutPadding().encodeToString(text.getBytes(StandardCharsets.UTF_8));",
           ]),
-      '        assertRejected("Base64 text without padding", withBase64Body(unpadded, v2));',
-      "    }",
-      "",
-      "    static Stream<Arguments> payloads() {",
-      "        return Stream.of(Arguments.of(false), Arguments.of(true));",
+      '        assertRejected("Base64 text without padding", withBase64Body(unpadded));',
       "    }",
       "",
       "    private static JsonNode acceptedRequest() {",
@@ -1790,9 +1800,9 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
       '        throw new IllegalStateException("no accepted request");',
       "    }",
       "",
-      "    /** The event of the accepted request with {@code text} as its body, which is marked as Base64 text. */",
-      "    private static ObjectNode withBase64Body(String text, boolean v2) {",
-      "        ObjectNode event = event(acceptedRequest(), false, v2);",
+      "    /** The event of payload version 2.0 of the accepted request with {@code text} as its body, which is marked as Base64 text. */",
+      "    private static ObjectNode withBase64Body(String text) {",
+      "        ObjectNode event = event(acceptedRequest(), false, true);",
       '        event.put("body", text);',
       '        event.put("isBase64Encoded", true);',
       "        return event;",
@@ -1806,13 +1816,12 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
       ...(hasFormBody(spec)
         ? [
             "",
-            '    @ParameterizedTest(name = "payload {0}")',
-            '    @MethodSource("payloads")',
-            "    void answersRejectedForBytesThatAreNotUtf8InAField(boolean v2) throws IOException {",
+            "    @Test",
+            "    void answersRejectedForBytesThatAreNotUtf8InAField() throws IOException {",
             "        ByteArrayOutputStream bytes = new ByteArrayOutputStream();",
             '        bytes.writeBytes((acceptedRequest().get("body").stringValue() + "&apitool_extra=").getBytes(StandardCharsets.UTF_8));',
             "        bytes.write(0xFF);",
-            '        assertRejected("bytes that fail to decode as UTF-8 in a field", withBase64Body(Base64.getEncoder().encodeToString(bytes.toByteArray()), v2));',
+            '        assertRejected("bytes that fail to decode as UTF-8 in a field", withBase64Body(Base64.getEncoder().encodeToString(bytes.toByteArray())));',
             "    }",
           ]
         : []),
@@ -2186,15 +2195,7 @@ function azureTestFile(spec: Spec, answered: Set<string>): GeneratedFile {
   w.block(LOAD_REQUESTS(spec, testClass));
   w.line();
   w.block([
-    "    static Stream<Arguments> requests() {",
-    "        List<Arguments> arguments = new ArrayList<>();",
-    '        for (JsonNode entry : REQUESTS.get("cases").values()) {',
-    '            String id = entry.get("id").stringValue();',
-    '            arguments.add(Arguments.of(id + " as written", entry, false));',
-    '            arguments.add(Arguments.of(id + " lower-cased headers and nothing for what is empty", entry, true));',
-    "        }",
-    "        return arguments.stream();",
-    "    }",
+    ...eachCaseTwice('" as written"', "false", '" lower-cased headers and nothing for what is empty"', "true"),
     "",
     '    @ParameterizedTest(name = "{0}", allowZeroInvocations = true)',
     '    @MethodSource("requests")',

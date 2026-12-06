@@ -2189,9 +2189,12 @@ function testFile(spec: Spec, patterns: string): GeneratedFile {
   w.line("        }");
   w.line("    }");
   w.line();
+  w.line("    /** The patterns whose input no earlier pattern holds: the same input gets the same verdict. */");
   w.line("    static Stream<Arguments> patterns() throws IOException {");
   w.line(`        try (InputStream stream = ${testClass}.class.getResourceAsStream(${quote(`/${PACKAGE_PATH}/${spec.endpoint}.patterns.json`)})) {`);
+  w.line("            java.util.Set<JsonNode> inputs = new java.util.HashSet<>();");
   w.line("            return MAPPER.readTree(stream).values().stream()");
+  w.line('                .filter(pattern -> inputs.add(pattern.get("input")))');
   w.line('                .map(pattern -> Arguments.of(pattern.get("id").stringValue(), pattern.get("input"), pattern.get("expected").stringValue().equals("accept")))');
   w.line("                .toList()");
   w.line("                .stream();");

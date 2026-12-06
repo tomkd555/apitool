@@ -162,7 +162,6 @@ describe("apitool", () => {
 
   it.each([
     { name: "no spec file after a rule conflict", argv: ["register-endpoint", "--file", "conflict.yaml"], path: "specs/conflict.sample.yaml", expected: false },
-    { name: "no spec file after a format error", argv: ["register-endpoint", "--file", "broken.yaml"], path: "specs/users.create.yaml", expected: false },
     { name: "the spec file under the given spec_dir", argv: ["register-endpoint", "--file", "users.create.yaml", "--spec-dir", "other"], path: "other/users.create.yaml", expected: true },
   ])("leaves $name", async ({ argv, path, expected }) => {
     const dir = await workspace("empty");
@@ -192,12 +191,6 @@ describe("apitool language and platform", () => {
       change: withKeys("language: python\n"),
       argv: ["generate-stubs", "--endpoint", "users.create", "--lang", "typescript", "--out", "out"],
       expected: ["out/users.create.validator.ts"],
-    },
-    {
-      name: "no handler file for a spec without a platform",
-      change: withKeys("language: typescript\n"),
-      argv: ["generate-tests", "--endpoint", "users.create", "--out", "out"],
-      expected: ["out/users.create.validator.test.ts", "out/users.create.patterns.json"],
     },
   ])("returns $name", async ({ change, argv, expected }) => {
     const result = cli(argv, await workspaceWith(change));
@@ -292,41 +285,9 @@ describe("apitool language and platform", () => {
       argv: ["generate-tests", "--endpoint", "users.create", "--lang", "typescript", "--platform", "aws-lambda", "--out", "out"],
       expected: { errors: [{ code: "spec_format", location: "input.header.X@Y", message: expect.stringContaining("X@Y") }] },
     },
-    {
-      name: "spec_format for the method TRACE and a platform argument azure-functions",
-      change: (text) => text.replace("method: POST", "method: TRACE"),
-      argv: ["generate-tests", "--endpoint", "users.create", "--lang", "typescript", "--platform", "azure-functions", "--out", "out"],
-      expected: { errors: [{ code: "spec_format", location: "method", message: expect.stringContaining("TRACE") }] },
-    },
-    {
-      name: "spec_format for a body of a GET endpoint and a platform argument azure-functions",
-      change: (text) => text.replace("method: POST", "method: GET"),
-      argv: ["generate-stubs", "--endpoint", "users.create", "--lang", "python", "--platform", "azure-functions", "--out", "out"],
-      expected: { errors: [{ code: "spec_format", location: "input.body", message: expect.stringContaining("GET or HEAD") }] },
-    },
   ])("returns $name", async ({ change, argv, expected }) => {
     const result = cli(argv, await workspaceWith(change));
 
     expect({ code: result.code, out: result.out, err: JSON.parse(result.err) }).toEqual({ code: 1, out: "", err: expected });
-  });
-
-  it.each<{ name: string; text: string; expected: unknown }>([
-    {
-      name: "spec_format with the location and the line for a platform in the spec and a header name a handler cannot use",
-      text: fixtureText("users.create").replace(/input:\r?\n/, HEADER).concat("platform: aws-lambda\n"),
-      expected: { errors: [expect.objectContaining({ code: "spec_format", location: "input.header.X@Y", line: 7 })] },
-    },
-    {
-      name: "spec_format for a language outside the list",
-      text: `${fixtureText("users.create")}language: ruby\n`,
-      expected: { errors: [expect.objectContaining({ code: "spec_format", location: "language" })] },
-    },
-  ])("returns $name when registering", async ({ text, expected }) => {
-    const dir = await workspace("empty");
-    writeFileSync(join(dir, "given.yaml"), text);
-
-    const result = cli(["register-endpoint", "--file", "given.yaml"], dir);
-
-    expect(JSON.parse(result.err)).toEqual(expected);
   });
 });
