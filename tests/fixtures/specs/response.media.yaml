@@ -1,0 +1,17 @@
+endpoint: response.media
+method: GET
+path: /files/{name}
+input:
+  path:
+    name:
+      required: true
+      schema: { type: string, minLength: 1 }
+output:
+  accepted:
+    status: 200
+    contentType: application/octet-stream
+    schema: { type: string, format: binary }
+  rejected:
+    status: 404
+    contentType: text/plain
+    schema: { type: string }

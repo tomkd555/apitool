@@ -87,7 +87,8 @@ output:
 | `tags` | 任意 | 文書でエンドポイントを分類するタグ |
 | `deprecated` | 任意 | 呼び出し側が使用をやめるべきエンドポイントは `true` |
 | `security` | 任意 | エンドポイントへのアクセスを許可するセキュリティスキーム |
-| `requestContentType` | 任意 | リクエストボディの形式。既定値の `application/json` か、`application/x-www-form-urlencoded` を記述します。 |
+| `servers` | 任意 | エンドポイントを提供するサーバーの URL |
+| `requestContentType` | 任意 | リクエストボディの形式。既定値は `application/json` です。ほかに、`application/x-www-form-urlencoded`、`multipart/form-data`、`application/octet-stream` を記述できます。 |
 | `combination` | 任意 | `2` または `3`。既定値は `2` です。 |
 | `language` | 任意 | `typescript`、`python`、`java` のいずれか。生成するコードの言語です。 |
 | `platform` | 任意 | `aws-lambda` または `azure-functions`。生成するハンドラーのプラットフォームです。 |
@@ -107,8 +108,10 @@ output:
 次のいずれかの HTTP メソッドを、英大文字で記述します。
 
 ```text
-GET  PUT  POST  DELETE  OPTIONS  HEAD  PATCH  TRACE
+GET  PUT  POST  DELETE  OPTIONS  HEAD  PATCH  TRACE  QUERY
 ```
+
+`QUERY` は、OpenAPI 3.2 のメソッドです。そのため、登録したエンドポイントに `QUERY` がある場合、`export-openapi` は OpenAPI 3.2.0 の文書を出力します。
 
 ### `path`
 
@@ -188,15 +191,35 @@ security:
 
 `export-openapi` は、各スキームを `components.securitySchemes` に1回出力します。また、オペレーションの `security` には、エンドポイントのスキームとスコープを出力します。ただし、2つのエンドポイントが同じ `id` を異なる内容で定義している場合、`export-openapi` は失敗します。
 
+### `servers`
+
+`servers` には、エンドポイントを提供するサーバーの URL を列挙します。このキーは文書に出力され、生成されるコードは、キーの有無で変わりません。
+
+```yaml
+servers:
+  - https://api.example.com/v1
+  - https://sandbox.example.com/v1
+```
+
+- 値は、重複のない1つ以上の文字列の配列です。また、URL には、空白文字、`{`、`}` を記述できません。
+- `export-openapi` は、登録したすべてのエンドポイントの URL を、OpenAPI の文書の `servers` に出力します。このとき、各 URL は、エンドポイントの順に1回ずつ出力されます。
+- 一方、Markdown の文書は、エンドポイントの URL を、そのエンドポイントの節に列挙します。
+
 ### `requestContentType`
 
-リクエストボディの形式を指定します。既定値は `application/json` です。`application/x-www-form-urlencoded` を記述すると、ハンドラーはボディをフォーム形式の文字列として読み取ります。なお、どちらの値でも、生成されるバリデーションコードは同じです。このキーを記述する仕様には、`input` に `body` が必要です。
+リクエストボディの形式を指定します。既定値は `application/json` です。ほかに、次の3つの値を記述できます。
+
+- `application/x-www-form-urlencoded`
+- `multipart/form-data`
+- `application/octet-stream`
+
+ハンドラーは、記述した値の形式でボディを読み取ります。一方、バリデーションコードは、どの値でも同じ入力を判定します。なお、このキーを記述する仕様には、`input` に `body` が必要です。
 
 ```yaml
 requestContentType: application/x-www-form-urlencoded
 ```
 
-ハンドラーは、フォーム形式の文字列を次の読み取り規則で読み取ります。
+**フォーム形式。** `application/x-www-form-urlencoded` を記述すると、ハンドラーは、ボディを次の読み取り規則で読み取ります。
 
 | 対象 | 規則 |
 | --- | --- |
@@ -217,6 +240,59 @@ requestContentType: application/x-www-form-urlencoded
 - `a[0]` を伴わない `a[1]=1` を記述したボディのように、配列のインデックスが 0 から連続していないボディ
 
 `a[b` のように角括弧の形になっていない名前は、その名前全体を1つのフィールドとして読み取ります。なお、フォーム形式には、`null`、空の配列、空のオブジェクトの表記がありません。空の名前、数字だけの名前、`[` または `]` を含む名前のプロパティも、フォーム形式では表記できません。
+
+**パート。** `multipart/form-data` を記述すると、`body` の各項目が、項目名を名前とするボディのパートになります。
+
+```yaml
+requestContentType: multipart/form-data
+input:
+  body:
+    file:
+      required: true
+      schema: { type: string, format: binary }
+    title:
+      required: true
+      schema: { type: string }
+    tags:
+      required: false
+      schema: { type: array, items: { type: string } }
+```
+
+- バイト列の項目には、スキーマ `{ type: string, format: binary }` を記述します。このスキーマには、ほかのキーワードと `nullable` を記述できません。また、入力では、パートのバイト列を Base64 の文字列で保持します。
+- そのほかのパートの内容は、UTF-8 の文字列として、項目のスキーマで読み取られます。データ型が `string` の場合は文字列をそのまま値にし、ほかのデータ型の場合は JSON として読み込みます。
+- 配列の項目は、同じ名前の各パートを、パートの順に1つずつ要素にします。このとき、各パートは `items` のスキーマで読み取られます。
+- 一方、どの項目にも一致しない名前のパートは、読み飛ばされます。
+- なお、この形式の仕様に項目 `$root` を記述した場合と、`Content-Type` という名前のヘッダー項目を記述した場合は、エラーになります。
+
+ハンドラーは、ボディを次の規則で読み取ります。
+
+| 対象 | 規則 |
+| --- | --- |
+| 境界文字列 | リクエストの `Content-Type` ヘッダーの `boundary` パラメーター。ヘッダーのタイプは `multipart/form-data` です。タイプとパラメーター名では、大文字と小文字が区別されません。また、境界文字列を囲む引用符は取り除かれます。 |
+| 境界行 | `--` と境界文字列で構成される行。ボディの行は、CR LF で終わります。 |
+| パート | パートは、境界行の次から、次の境界行の前までです。最初の境界行より前の部分と、`--` で終わる境界行より後の部分は、読み飛ばされます。 |
+| パートのヘッダー | 最初の空行までの行。最初の `Content-Disposition` ヘッダーには、`form-data` と、`name="..."` の形式のパートの名前が必要です。`filename` などのほかのパラメーターと、ほかのヘッダーは、読み飛ばされます。 |
+| 内容 | 空行の次から、次の境界行の直前の行末までのバイト列 |
+
+この規則で読み取れないボディは次のとおりで、ハンドラーは、JSON として読み込めないボディと同じ応答を返します。
+
+- `Content-Type` ヘッダーがないリクエスト、タイプが異なるリクエスト、境界文字列のないリクエスト
+- ボディのないリクエストと、`--` で終わる境界行のないボディ
+- 境界文字列の後にほかの文字がある境界行
+- `Content-Disposition` ヘッダーのないパート、`form-data` 以外のパート、引用符で囲んだ名前のないパート
+- データ型が配列以外の項目の、2つ目のパート
+- 文字列のパートの内容または名前が、UTF-8 として読み取れないバイト列の場合
+
+**バイト列。** `application/octet-stream` を記述すると、ボディはバイト列になります。この仕様には、スキーマが `{ type: string, format: binary }` の項目 [`$root`](#input) を記述します。入力では、バイト列を Base64 の文字列にして、`body` の値として保持します。一方、ボディがないリクエストと、ボディが空のリクエストでは、`body` のキーが省略されます。
+
+```yaml
+requestContentType: application/octet-stream
+input:
+  body:
+    $root:
+      required: true
+      schema: { type: string, format: binary }
+```
 
 ### `combination`
 
@@ -250,7 +326,7 @@ platform: aws-lambda
 
 ## `input`
 
-`input` には場所ごとに項目を記述し、場所には `path`、`query`、`header`、`body` の4つがあります。各場所には項目名と項目の定義の組を記述しますが、項目のない場所は `{}` と記述します。
+`input` には場所ごとに項目を記述し、場所には `path`、`query`、`header`、`cookie`、`body` の5つがあります。各場所には項目名と項目の定義の組を記述しますが、項目のない場所は `{}` と記述します。
 
 ```yaml
 input:
@@ -276,6 +352,32 @@ input:
 | `style` | 任意 | `query` の項目で、配列またはオブジェクトの値の表記を指定します。[クエリ項目のスタイル](#クエリ項目のスタイル)を参照してください。 |
 
 `description` と `deprecated` は、スキーマの[文書用のキー](#文書用のキー)と同じく、文書に出力されます。`export-openapi` は、`body` 以外の項目ではパラメーターに、`body` の項目ではボディのスキーマのプロパティに出力します。そのため、`body` の項目では、この2つのキーをそれぞれ、項目とスキーマのどちらか一方に記述します。
+
+`cookie` の項目は、リクエストの Cookie 1つを表し、スキーマのデータ型は `string`、`integer`、`number`、`boolean` のいずれかです。場所 `cookie` のある仕様では、Cookie をこの場所の項目として記述します。そのため、`header` に `Cookie` という名前の項目を記述するとエラーになります。
+
+```yaml
+input:
+  cookie:
+    session:
+      required: true
+      schema: { type: string, minLength: 1 }
+```
+
+`body` に記述した `$root` という名前の項目は、ボディ全体を表します。この項目のスキーマは、JSON のデータ型を問わず、ボディの値を判定します。また、理由には、`minItems:$root` や `required:$root[].name` のように、この名前が使用されます。
+
+```yaml
+input:
+  body:
+    $root:
+      required: true
+      schema: { type: array, minItems: 1, items: { type: object } }
+```
+
+- `$root` は、`body` に記述する唯一の項目で、`required` は `true` にします。
+- また、`$root` をほかの場所に記述した場合と、フォームの `requestContentType` と組み合わせた場合は、エラーになります。
+- 同様に、`$root` を条件の `when` に記述すると、エラーになります。
+- 入力では、`{ "body": [{ "name": "a" }] }` のように、項目の値を `body` の値として指定します。そのため、`body` のない入力は、理由 `required:$root` で拒否の判定になります。
+- なお、`export-openapi` は、この項目のスキーマを、リクエストボディのスキーマとして出力します。
 
 ### クエリ項目のスタイル
 
@@ -311,19 +413,19 @@ __defineGetter__  __defineSetter__  __lookupGetter__  __lookupSetter__
 
 ## スキーマ
 
-スキーマは、`type` と、そのデータ型のキーワードを持つキーと値の組です。キーワードは JSON Schema に従いますが、使用できるのは、次の表のキーワードと、表に続く3つの節のキーです。そのため、`const` のようなほかのキーワードはエラーになります。
+スキーマは、`type` と、そのデータ型のキーワードを持つキーと値の組です。キーワードは JSON Schema に従いますが、使用できるのは、次の表のキーワードと、表に続く3つの節のキーです。そのため、`contains` のようなほかのキーワードはエラーになります。
 
 | `type` | キーワード |
 | --- | --- |
-| `string` | `minLength`、`maxLength`、`enum`、`pattern`、`format` |
-| `integer` | `minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`multipleOf`、`enum`、`format` |
-| `number` | `minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`multipleOf`、`enum`、`format` |
-| `boolean` | なし |
+| `string` | `minLength`、`maxLength`、`enum`、`pattern`、`format`、`const` |
+| `integer` | `minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`multipleOf`、`enum`、`format`、`const` |
+| `number` | `minimum`、`maximum`、`exclusiveMinimum`、`exclusiveMaximum`、`multipleOf`、`enum`、`format`、`const` |
+| `boolean` | `const` |
 | `array` | `items`、`minItems`、`maxItems`、`uniqueItems` |
-| `object` | `properties`、`required`、`additionalProperties` |
+| `object` | `properties`、`required`、`additionalProperties`、`patternProperties`、`minProperties`、`maxProperties` |
 | `any` | なし |
 
-また、スキーマは、`items` と `properties` を通して、何階層でも入れ子にできます。ファイルの[定義](#定義と-ref)への `$ref`、[`allOf`](#allof)、[`anyOf` と `oneOf`](#anyof-と-oneof) としても記述できます。
+また、スキーマは、`items` と `properties` を通して、何階層でも入れ子にできます。ファイルの[定義](#定義と-ref)への `$ref`、[`allOf`](#allof)、[`anyOf` と `oneOf`](#anyof-と-oneof)、[`not`](#not) としても記述できます。
 
 ### `title`
 
@@ -386,6 +488,7 @@ middle_name:
 | `enum` | 重複のない1つ以上の文字列の配列。値は、大文字と小文字を含めて、いずれかの要素と一致する必要があります。 |
 | `pattern` | [パターン](#パターン)の構文で記述した正規表現 |
 | `format` | 1文字以上の文字列。バリデーションコードが判定するのは、`date`、`date-time`、`uuid` です。 |
+| `const` | 文字列。値は、大文字と小文字を含めて、この文字列と一致する必要があります。 |
 
 `"1"`、`"true"`、`"null"` のように、YAML が別のデータ型として読み込む `enum` の要素は、引用符で囲んで記述してください。
 
@@ -393,10 +496,11 @@ middle_name:
 
 複数のキーワードを記述したスキーマには、次の規則が適用されます。
 
-- `enum` の各要素は、スキーマのほかのキーワードを満たす必要があります。
+- `enum` の各要素と `const` の値は、スキーマのほかのキーワードを満たす必要があります。
+- 1つのスキーマに記述できるのは `enum` と `const` のどちらか一方で、両方を記述するとエラーになります。
 - また、`input` のスキーマでは、`examples` の `valid` の文字列も、ほかのキーワードを満たす必要があります。
 - `input` のスキーマには有効な文字列が1つ以上必要なため、`{ type: string, format: date, maxLength: 9 }` はエラーになります。
-- 拒否の判定になった値の理由は、最初に違反したキーワードで、判定の順序は `minLength`、`maxLength`、`enum`、`pattern`、`format` です。
+- 拒否の判定になった値の理由は、最初に違反したキーワードで、判定の順序は `minLength`、`maxLength`、`enum`、`pattern`、`format`、`const` です。
 
 ```yaml
 code:
@@ -419,7 +523,7 @@ code:
 
 ### `integer` と `number`
 
-`integer` の値は、小数部がなく、絶対値が 9007199254740991 以下の数値で、`number` の値は有限の数値です。
+`integer` の値は、小数部がなく、絶対値が 9007199254740991 以下の数値です。ただし、`format: int64` を記述した場合は、-9223372036854775808 以上 9223372036854775807 以下の整数になります。一方、`number` の値は有限の数値です。
 
 | キーワード | 値 |
 | --- | --- |
@@ -427,21 +531,38 @@ code:
 | `exclusiveMinimum`、`exclusiveMaximum` | 下限と上限。境界の値は無効です。 |
 | `multipleOf` | 0 より大きい値。項目の値は、この値の倍数である必要があります。 |
 | `enum` | 重複のない1つ以上の数値の配列。値は、いずれかの要素と等しい必要があります。`2` と `2.0` は同じ数値です。 |
-| `format` | `int64` や `double` のような1文字以上の文字列。文書用の注記として扱われます。 |
+| `format` | `int32` や `double` のような1文字以上の文字列。文書用の注記として扱われます。ただし、`integer` に記述した `int64` は、値の範囲を広げます。 |
+| `const` | 数値。値は、この数値と等しい必要があります。`2` と `2.0` は同じ数値です。 |
 
 - 下限は `minimum` と `exclusiveMinimum` のどちらか一方で記述し、上限も `maximum` と `exclusiveMaximum` のどちらか一方で記述します。また、下限は上限以下にします。
 - 下限、上限、`multipleOf` は `18`、`-1.5`、`1e3` のように10進数で記述し、`0x10`、`.inf`、`.nan` はエラーになります。
 - `integer` では、これらの値に、絶対値が 9007199254740991 以下の整数を記述します。
+- `format: int64` を記述した場合は、境界値、`enum` の要素、`const` に記述できる整数の範囲が広がります。下限は -9223372036854775808、上限は 9223372036854775807 です。一方、`multipleOf` の上限は 9007199254740991 のままです。
+- 生成されるコードは、`format: int64` の整数を、TypeScript では `bigint`、Python では `int`、Java では `Long` として扱います。また、JSON の文字列では、すべての桁を読み書きします。なお、TypeScript では、この整数がある仕様の生成コードに、Node.js 22 以降が必要です。
 - `number` では、これらの値を有効数字15桁以下で記述し、`multipleOf` は小数点以下6桁までです。
 - `multipleOf` を記述すると、下限と上限もその倍数で記述します。そのため、`{ type: integer, minimum: 1, multipleOf: 5 }` はエラーになります。
 - `input` のスキーマには、制約を満たす値が1つ以上必要です。そのため、`{ type: integer, exclusiveMinimum: 0, exclusiveMaximum: 1 }` はエラーになります。
 - また、`enum` の各要素は、スキーマのほかのキーワードを満たす必要があり、`integer` のスキーマの要素は整数です。
+- `const` の値は、スキーマのほかのキーワードを満たす必要があり、下限や上限と同じ形式で記述します。1つのスキーマに記述できるのは `enum` と `const` のどちらか一方で、両方を記述するとエラーになります。
+- `const` と異なる値は、理由 `const:<name>` で拒否の判定になります。ただし、スキーマのほかのキーワードの違反が先に判定されます。
 
 `multipleOf` は、値を最短の10進表記にしたうえで、誤差のない10進数の計算で判定されます。そのため、`multipleOf: 0.1` の場合、`0.3` は有効で、`0.15` は無効です。
 
 ### `boolean`
 
 値は `true` と `false` で、数値の `1` と文字列の `"true"` は `type` の違反になります。
+
+キーワード `const` には、`true` か `false` を記述します。この場合、もう一方の値は、理由 `const:<name>` で拒否の判定になります。
+
+```yaml
+agreed:
+  required: true
+  schema: { type: boolean, const: true }
+```
+
+どのデータ型でも、`const` と `nullable: true` を記述したスキーマでは、`null` も有効です。この場合、`export-openapi` は、このスキーマを、`const` の値と `null` を要素とする `enum` で出力します。
+
+生成されるコードでは、TypeScript のすべての `const` と、Python の文字列の `const` が、リテラル型になります。一方、Python のほかのデータ型の `const` と、Java の `const` は、スキーマのデータ型のままです。
 
 ### `array`
 
@@ -468,6 +589,8 @@ code:
 | `properties` | 任意 | プロパティ名とスキーマの組 |
 | `required` | 任意 | 必須のプロパティ名の配列。各名前は `properties` のキーで、記述できるのは1回です。 |
 | `additionalProperties` | 任意 | `properties` にないプロパティの扱いを決める `true`、`false`、またはスキーマ。既定値は `true` です。 |
+| `patternProperties` | 任意 | パターンとスキーマの組。`properties` にないプロパティのうち、名前がパターンに一致するものに適用されます。 |
+| `minProperties`、`maxProperties` | 任意 | 0 以上 9007199254740991 以下の整数。`minProperties` は `maxProperties` 以下にします。値が持つプロパティの数の下限と上限です。 |
 
 `required` にないプロパティは任意です。また、`properties` にないプロパティの判定は、`additionalProperties` の値で次のように決まります。
 
@@ -507,6 +630,46 @@ address:
           lat: { type: number, minimum: -90, maximum: 90 }
 ```
 
+`minProperties` と `maxProperties` は、値が持つすべてのプロパティを数えます。そのため、`properties` にないプロパティと、キー `__proto__` も数に含まれます。
+
+```yaml
+changes:
+  required: true
+  schema:
+    type: object
+    minProperties: 1
+    properties:
+      name: { type: string }
+      size: { type: integer }
+```
+
+- プロパティの数が `minProperties` より少ないオブジェクトは、理由 `minProperties:<name>` で拒否の判定になります。また、`maxProperties` より多いオブジェクトの理由は `maxProperties:<name>` です。この2つは、プロパティの違反より先に判定されます。
+- `input` のスキーマでは、`maxProperties` を必須のプロパティの数以上にします。さらに、任意のプロパティを持つスキーマでは、その数に 1 を加えた値以上にします。
+- `input` のスキーマには、有効なオブジェクトが1つ以上必要です。そのため、`additionalProperties: false` のスキーマで、`minProperties` が `properties` の数を超えるとエラーになります。
+
+`patternProperties` のパターンは、[パターン](#パターン)の構文で記述した正規表現です。`string` の `pattern` と同じく、名前のどこかにパターンと一致する部分があれば、その名前は一致します。
+
+```yaml
+attributes:
+  required: false
+  schema:
+    type: object
+    additionalProperties: false
+    patternProperties:
+      "^x-": { type: string, minLength: 1 }
+```
+
+- 名前がパターンに一致するプロパティの値は、そのパターンのスキーマで判定されます。この判定に違反した値の理由は、`minLength:attributes.x-id` のように、キーワードとキーで表されます。
+- 2 つのパターンに一致する名前の値は、両方のスキーマで判定されます。その順序は、ファイルの記述順です。
+- 一方、`properties` になく、どのパターンにも一致しない名前の判定は、`additionalProperties` の値で決まります。
+- なお、`properties` の名前に一致するパターンと、空の名前だけに一致するパターンは、エラーになります。
+- パターンに一致しない名前は、`additionalProperties` の対象として残す必要があります。そのため、`.*` のようにすべての名前に一致するパターンはエラーになります。
+- また、バリデーションコードは、キー `__proto__` を、パターンの対象外の名前として扱います。
+- `input` のスキーマでは、`patternProperties` のスキーマに `pattern` を記述する場合、そのスキーマの中に `examples` を記述します。
+- 一方、スタイル `deepObject` の項目と、フォームのボディのフィールドには、`patternProperties` のないスキーマを記述します。
+- 生成されるコードは、パターンに一致したプロパティを、TypeScript ではオブジェクトの残りのキーとして扱います。このとき、`properties` にないほかのプロパティも、そのまま残ります。Python では、パターンごとに `pattern_1`、`pattern_2` のような名前の `dict` のフィールドとして扱います。Java では、`patternProperties` という名前の `Map` のコンポーネント1つとして扱います。また、`additionalProperties` のスキーマで判定したプロパティも、この `Map` に含めます。
+- Java では、入力のバリデーションコードが `patternProperties`、`minProperties`、`maxProperties` を判定します。一方、レスポンスのレコードは、プロパティを受け取ったまま保持します。そのため、生成されるテストは、これらのキーワードを満たす値をレコードに指定します。
+
 ### `any`
 
 `type: any` のスキーマは、文字列や `null` から配列やオブジェクトまで、どのデータ型の JSON の値も受理します。記述できるのは[文書用のキー](#文書用のキー)です。また、`null` は最初から有効な値のため、`nullable` はエラーになります。
@@ -518,7 +681,7 @@ metadata:
 ```
 
 - データ型が `any` の必須の項目とプロパティは、`null` を受理しますが、キーのない入力は拒否します。
-- データ型が `any` の項目を条件の `when` に記述すると、エラーになります。
+- データ型が `any` の項目を、条件の `when`、`require`、`forbid` に記述すると、エラーになります。
 - また、`export-openapi` は、このスキーマを `type` なしで出力します。
 - なお、生成されるコードは、この値を TypeScript では `unknown`、Python では `Any`、Java では `JsonNode` として扱います。
 
@@ -595,7 +758,12 @@ definitions:
 
 - メンバーには、データ型が `object` のスキーマ、そのスキーマへの `$ref`、`allOf` を記述したスキーマを指定できます。
 - プロパティ名は、メンバーの間で重複しないように指定します。2 つのメンバーに同じプロパティ名があると、エラーになります。
-- `nullable` と[文書用のキー](#文書用のキー)は、`allOf` と同じ階層に記述します。メンバーに `nullable` または `additionalProperties` を記述すると、エラーになります。
+- `nullable` と[文書用のキー](#文書用のキー)は、`allOf` と同じ階層に記述します。メンバーには、次のキーを記述できず、記述するとエラーになります。
+  - `nullable`
+  - `additionalProperties`
+  - `patternProperties`
+  - `minProperties`
+  - `maxProperties`
 - apitool は、すべてのメンバーのプロパティと必須の名前を持つ 1 つのオブジェクトとして、値を判定します。拒否する値の理由は、リストの順で最初に拒否するメンバーの理由で、`required:dog.name` のようになります。
 - 生成されるコードは、すべてのメンバーのプロパティを持つ 1 つのデータ型になります。また、`export-openapi` は、メンバーを `allOf` に出力します。
 
@@ -663,6 +831,26 @@ source:
 - バリデーションコードは、プロパティのない値、`mapping` にないテキスト、データ型が `object` 以外の値を、`discriminator:<name>` で拒否します。
 
 テストパターンには、キーごとに行 `value:<name>:mapped-<key>` があり、そのメンバーの基本の値を使用します。行 `value:<name>:not-mapped` は、プロパティにテキスト `__invalid__` を持ちます。一方、行 `value:<name>:no-property` は、プロパティを持ちません。この 2 つの行は、最初のメンバーの基本の値を使用します。2 つ目以降のメンバーには、同じ 2 つの行が `not-mapped:member-<n>` と `no-property:member-<n>` の名前であります。また、メンバーのプロパティには、項目の名前を使用した専用の行があり、`value:source.number:min-1` のようになります。
+
+### `not`
+
+`not` で記述したスキーマは、`not` のスキーマに違反する値を、データ型を問わず受理します。一方、`not` のスキーマを満たす値は、理由 `not:<name>` で拒否の判定になります。
+
+```yaml
+reference:
+  required: false
+  schema: { not: { type: string, enum: [none, unknown] } }
+```
+
+- このスキーマに記述できるのは、`not` と[文書用のキー](#文書用のキー)です。そのため、`type` と `nullable` を `not` と同じ階層に記述すると、エラーになります。
+- `null` は、ほかの値と同じ方法で判定されます。そのため、`not` のスキーマが `null` を拒否する場合は有効で、そのスキーマに `nullable: true` を記述すると無効になります。
+- `input` のスキーマでは、`not` の下に `pattern` を記述する場合、そのスキーマの中に `examples` を記述します。
+- `input` のスキーマには、テスト値の中に有効な値が1つ以上必要です。そのため、`{ not: { type: any } }` はエラーになります。
+- また、`not` のスキーマから `$ref` をたどって同じスキーマに戻る記述は、エラーになります。
+- 同様に、スタイル `deepObject` の項目と、フォームのボディのフィールドには、`not` のないスキーマを記述します。
+- さらに、`not` で記述した項目を条件の `when` に記述すると、エラーになります。
+- なお、`export-openapi` は、このスキーマをキーワード `not` で出力します。
+- 生成されるコードは、この値を、データ型が [`any`](#any) の値と同じ方法で扱います。また、Java では、入力のバリデーションコードが `not` を判定し、レスポンスのレコードは値を受け取ったまま保持します。
 
 ## パターン
 
@@ -749,14 +937,24 @@ rules:
 | キー | 必須と任意 | 値 |
 | --- | --- | --- |
 | `id` | 必須 | 「:」を含まない1文字以上の文字列。条件の間で重複させられません。YAML が数値として読み込む id は、引用符で囲んでください。 |
-| `when` | 必須 | 項目名と値の組。1つ以上記述します。 |
+| `when` | 必須 | 項目名と、値、`{ present: true }`、`{ present: false }` のいずれかとの組。1つ以上記述します。 |
 | `require` | どちらか一方が必須 | 指定が必須になる任意項目の配列 |
 | `forbid` | どちらか一方が必須 | 指定できない任意項目の配列 |
 | `response` | 任意 | この条件に違反した入力へのレスポンス。[`output`](#output) のレスポンスと同じキーを記述します。`status` には整数を記述します。既定値は `output.rejected` です。 |
 
 - 条件は、`when` のすべての項目が指定され、それぞれの値が記述した値と等しい入力に適用されます。そのため、指定されていない項目や、値の異なる項目が1つでもある入力は、その条件を満たします。
 - `when` に記述できる項目のデータ型は `string`、`integer`、`number`、`boolean` で、値には、その項目のスキーマで有効な値を記述します。
-- `require` と `forbid` には、合わせて1つ以上の項目を記述しますが、記述できる項目は `required: false` の任意項目です。また、`nullable: true` のある項目を記述すると、どちらのキーでもエラーになります。
+- `when` に `{ present: true }` と記述した項目は、その項目を指定した入力で一致します。一方、`{ present: false }` は、その項目を指定しない入力で一致します。この書き方では、項目のデータ型を問いません。
+
+  ```yaml
+  rules:
+    - id: one-way-to-name-the-customer
+      when: { customer: { present: true } }
+      forbid: [customer_email]
+  ```
+
+- `require` と `forbid` には、合わせて1つ以上の項目を記述しますが、記述できる項目は `required: false` の任意項目です。また、`when` に `present` で記述する項目も、任意項目にします。
+- `require`、`forbid`、`present` の項目には、`null` を拒否するスキーマが必要です。これらの箇所では、バリデーションコードが `null` と未指定の項目を区別できないためです。そのため、`nullable: true` のある項目、データ型が `any` の項目、`null` が有効になる `not` の項目を記述すると、エラーになります。
 - `when` に記述した `nullable: true` のある項目は、記述した値と等しい場合に一致します。そのため、値が `null` の入力には、その条件は適用されません。
 - 1つの条件の中で1つの項目を記述できるのは、`when`、`require`、`forbid` を通して1か所です。
 - 入力は、これらの条件をすべて満たすと受理されます。
@@ -783,7 +981,7 @@ rules:
 | `description` | 任意 | 文書に出力する、レスポンスの説明。1文字以上の文字列です。既定値は、`Response for an accepted input` のように、どのレスポンスかを表す文です。 |
 | `schema` | 任意 | レスポンスボディの[スキーマ](#スキーマ)。`schema` のないレスポンスには、ボディがありません。 |
 | `headers` | 任意 | レスポンスのヘッダー。ヘッダー名ごとに、`true` または `false` の `required` と `schema` を記述します。この `schema` のデータ型は、`string`、`integer`、`number`、`boolean` のいずれかです。 |
-| `contentType` | 任意 | ボディのコンテンツタイプ。既定値の `application/json` か、`application/problem+json` のように `+json` で終わるタイプを記述します。`contentType` を記述するレスポンスには、`schema` が必要です。 |
+| `contentType` | 任意 | ボディのコンテンツタイプ。`contentType` を記述するレスポンスには、`schema` が必要です。既定値は `application/json` です。ほかに、`application/problem+json` のように `+json` で終わるタイプと、`text/plain`、`application/octet-stream` を記述できます。 |
 
 ```yaml
 output:
@@ -812,6 +1010,8 @@ output:
 - `4XX` のようなステータスの範囲を記述すると、エラーになります。
 - ヘッダー名には、HTTP のヘッダー名に使用できる文字を使います。1つのレスポンスのヘッダー名は、大文字と小文字の違いを除いても互いに異なる必要があります。
 - ヘッダー名に `content-type` を記述すると、エラーになります。このヘッダーは、ハンドラーが `contentType` から出力します。
+- `contentType` が `text/plain` のレスポンスでは、文字列がボディになります。そのため、`schema` には、`nullable` のないデータ型 `string` のスキーマを記述します。
+- 一方、`contentType` が `application/octet-stream` のレスポンスでは、バイト列がボディになります。この場合の `schema` は、`{ type: string }` か `{ type: string, format: binary }` です。
 
 このスキーマは、OpenAPI と Markdown の仕様書のレスポンスの節と、生成されるコードの Output のデータ型になります。生成されるテストは、Output の各データ型に、有効な値と制約に違反する値を入力します。このテストは、有効な値が1つ以上あるデータ型について生成されます。また、生成される各テストパターンには、期待するレスポンスの `status` が記録されます。
 
@@ -849,6 +1049,7 @@ output:
 | `uniqueItems:<name>` | 等しい要素が2つある配列 |
 | `anyOf:<name>` | `anyOf` のどのメンバーも受理しない値 |
 | `oneOf:<name>` | `oneOf` のどのメンバーも受理しない値、または 2 つのメンバーが受理する値 |
+| `not:<name>` | `not` のスキーマを満たす値 |
 | `discriminator:<name>` | `discriminator` のプロパティでメンバーが決まらない値 |
 | `depth:<name>` | 自分自身を参照する定義を持つ項目で、配列とオブジェクトの入れ子が 100 階層を超える値 |
 | `rule:<id>` | その条件への違反 |
@@ -879,10 +1080,16 @@ apitool generate-stubs --endpoint users.create --lang python --platform azure-fu
 ハンドラーは、[入力の判定](#入力の判定)で説明した入力のオブジェクトを、仕様が宣言した場所ごとにキーを持つ形で作成します。
 
 - `path`、`query`、`header` は、リクエストに含まれる宣言済みの項目を持つオブジェクトになります。パスとクエリの項目は、大文字と小文字も含めて名前が同じ項目を探しますが、ヘッダーの項目は ASCII の大文字と小文字を区別せずに探し、仕様に記述した名前で格納します。リクエストにない項目は、オブジェクトに含まれません。
-- スキーマの `type` が `string` の項目は、受け取った文字列をそのまま値にし、ほかのデータ型の項目は、文字列を JSON として読み込んだ値にします。たとえば、`limit=5` は数値の `5`、`dry_run=true` は真偽値の `true`、`tags=["a","b"]` は配列になります。これらの項目の文字列を JSON として読み込めない場合は、バリデーションコードがその項目を `type` の違反として拒否します。
+- スキーマの `type` が `string` の項目は、受け取った文字列をそのまま値にし、ほかのデータ型の項目は、文字列を JSON として読み込んだ値にします。たとえば、`limit=5` は数値の `5`、`dry_run=true` は真偽値の `true`、`tags=["a","b"]` は配列になります。これらの項目の文字列を JSON として読み込めない場合は、文字列がそのまま値になります。そのため、バリデーションコードは、その項目を `type` の違反として拒否します。ただし、データ型が `any` の項目と、`not` で記述した項目では、この値が文字列として判定されます。
+- `cookie` は、`Cookie` ヘッダーに含まれる宣言済みの項目を持つオブジェクトになります。ハンドラーは、ヘッダーの文字列を `;` で分割し、各部分の前後にある空白とタブを取り除きます。その後、各部分は、最初の `=` で名前と文字列に分割され、`=` のない部分は Cookie として扱われません。また、Cookie は大文字と小文字も含めて名前が同じ項目に対応し、ヘッダーに同じ名前が複数ある場合は、最後の文字列が使用されます。なお、文字列の引用符とパーセントエンコードは、変換されません。
+- AWS Lambda のハンドラーは、ペイロードバージョン 2.0 では `cookies` から Cookie を取得します。一方、バージョン 1.0 では、`Cookie` ヘッダーから取得します。
 - [スタイル](#クエリ項目のスタイル)のあるクエリ項目は、そのスタイルに従って読み取ります。このうち `form` と `deepObject` は、クエリのすべての組を読み取ります。AWS Lambda のハンドラーは、ペイロードバージョン 2.0 では `rawQueryString` から組を取得します。バージョン 1.0 では、`multiValueQueryStringParameters` から取得します。一方、Azure Functions のハンドラーは、リクエストの URL から取得します。
-- ボディがない場合と、ボディが `null` または空の文字列の場合、`body` は `{}` です。それ以外のボディは JSON として読み込み、その値をそのまま使用します。読み込めない場合は `body` キーが省略されるので、バリデーションコードが `type:body` で拒否します。
+- ボディがない場合と、ボディが `null` または空の文字列の場合、`body` は `{}` です。それ以外のボディは JSON として読み込み、その値をそのまま使用します。読み込めない場合は `body` キーが省略されるので、バリデーションコードが `type:body` で拒否します。なお、ボディに必須項目がある仕様では、ボディがないリクエストでも、ハンドラーが `body` キーを省略します。この入力は、必須項目の不足と `type:body` のどちらの形でも、拒否の判定になるためです。
+- 項目 `$root` のある仕様では、ボディの文字列を JSON として読み取った値が、`body` の値になります。一方、ボディがないリクエスト、ボディが `null` または空の文字列のリクエスト、JSON として読み取れないボディでは、`body` のキーが省略されます。この場合、バリデーションコードは、理由 `required:$root` で入力を拒否します。
 - [`requestContentType`](#requestcontenttype) が `application/x-www-form-urlencoded` の仕様では、それ以外のボディを読み取り規則で読み取ります。この規則で読み取れないボディは、JSON として読み込めない場合と同じ扱いになります。
+- `requestContentType` が `multipart/form-data` の仕様では、ボディのバイト列を、パートの規則で読み取ります。この規則で読み取れないボディと、ボディのないリクエストは、JSON として読み込めない場合と同じ扱いになります。
+- `requestContentType` が `application/octet-stream` の仕様では、ボディのバイト列を Base64 にした文字列が、`body` の値になります。
+- パートまたはバイト列のボディでは、AWS Lambda のハンドラーは、`isBase64Encoded` が `true` の場合に、Base64 からデコードしたバイト列を使用します。それ以外の場合は、ボディの文字列を UTF-8 にしたバイト列を使用します。一方、Azure Functions のハンドラーは、3つの言語とも、このボディをバイト列として読み込みます。
 - AWS Lambda では、`isBase64Encoded` が `true` の場合、ボディを Base64 からバイト列にデコードします。次に、そのバイト列を UTF-8 の文字列にデコードしてから読み込みます。デコードの対象は、標準の Base64 の文字とパディングで記述し、長さが4の倍数の文字列です。それ以外の文字列と、UTF-8 としてデコードできないバイト列は、JSON として読み込めない場合と同じ扱いになります。
 - Azure Functions では、TypeScript と Python のハンドラーがボディをバイト列として読み込み、UTF-8 の文字列にデコードします。UTF-8 としてデコードできないバイト列は、JSON として読み込めない場合と同じ扱いになります。Java のハンドラーは、Azure Functions のホストがデコードした `String` をボディとして受け取り、UTF-8 の確認は行いません。
 
@@ -918,7 +1125,7 @@ AWS Lambda のハンドラーは、次のイベントに共通する5つのフ�
 - 条件の `response` を含め、仕様のすべてのレスポンスに `schema` があります。
 - `headers` のあるレスポンスは、仕様に1つもありません。
 
-この場合のレスポンスには、表のステータスと `content-type` ヘッダーが付き、ヘッダーの値はそのレスポンスの `contentType` です。また、ボディは戻り値を JSON で表した文字列になります。
+この場合のレスポンスには、表のステータスと `content-type` ヘッダーが付き、ヘッダーの値はそのレスポンスの `contentType` です。また、ボディは戻り値を JSON で表した文字列になります。ただし、後述の2つのコンテンツタイプでは、戻り値の文字列またはバイト列がボディになります。
 
 **リプライ。** それ以外の仕様では、コールバックはリプライを返します。リプライは、レスポンスの次の内容をまとめた値です。
 
@@ -929,6 +1136,8 @@ AWS Lambda のハンドラーは、次のイベントに共通する5つのフ�
 `accepted` のリプライでは、レスポンスの名前も指定し、指定できる名前は、`accepted`、`rejected`、任意の名前のレスポンスです。一方、`rejected` と条件のコールバックは、自分のレスポンスで応答します。ハンドラーは、これらのリプライを次の規則で出力します。
 
 - `schema` のあるレスポンスでは、ボディを JSON で出力し、`content-type` ヘッダーにそのレスポンスの `contentType` を設定します。`schema` のないレスポンスにはボディがなく、ハンドラーは `content-type` を出力しません。この場合、AWS Lambda のハンドラーは、`body` に空文字列の `""` を返します。一方、Azure Functions のハンドラーは、ボディのないレスポンスを返します。なお、Python では、`azure-functions` ライブラリーがこのレスポンスにヘッダーを追加します。追加されるヘッダーは、`content-type: text/plain; charset=utf-8` です。
+- `text/plain` のレスポンスでは、コールバックが文字列を返します。Java では、コンポーネント `value` に文字列を保持する、レスポンスのレコードを返します。ハンドラーは、この文字列を UTF-8 のボディとして出力し、ヘッダーに `content-type: text/plain; charset=utf-8` を設定します。
+- `application/octet-stream` のレスポンスでは、コールバックがバイト列を返します。戻り値は、TypeScript では `Uint8Array`、Python では `bytes`、Java では `byte[]` です。AWS Lambda のハンドラーは、このバイト列を Base64 の文字列にして `body` に設定し、`isBase64Encoded: true` を付けて返します。一方、Azure Functions のハンドラーは、バイト列をそのままボディとして返します。
 - データ型が文字列のヘッダーの値は、そのまま出力されます。それ以外のデータ型の値は、`5` や `true` のように JSON の文字列で出力されます。
 - リプライにヘッダーがない場合と、ヘッダーの値が `null` の場合、`required` が `false` のヘッダーはレスポンスに出力されません。`required` が `true` のヘッダーでは、ハンドラーがエラーを発生させます。
 - `status` が `default` のレスポンスでは、ステータスコードが 100 以上 599 以下の整数以外の場合に、ハンドラーがエラーを発生させます。
@@ -946,15 +1155,16 @@ Python と Java では、ボディのプロパティのうち、値が `None` �
 | `path` の項目名が `^[A-Za-z_][A-Za-z0-9_]*$` に一致すること | `Name a path item with letters, digits and "_" for a handler: <name>` |
 | `header` の項目名が、HTTP のヘッダー名に使用できる文字（英字、数字、``!#$%&'*+-.^_`\|~``）で構成されていること | `Name a header item with the characters of an HTTP header name for a handler: <name>` |
 | `header` の項目名が、ASCII の大文字と小文字を区別しない比較でも互いに異なること | `Give header items names that differ without regard to case for a handler: <name>` |
+| `cookie` の項目名が、Cookie の名前に使用できる文字（HTTP のヘッダー名と同じ文字）で構成されていること | `Name a cookie item with the characters of a cookie name for a handler: <name>` |
 
 Azure Functions のハンドラーを生成するには、メソッドとボディも次の条件を満たす必要があります。仕様が違反した条件ごとに、`spec_format` のエラーが1件返ります。
 
 | 条件 | 場所 | メッセージ |
 | --- | --- | --- |
-| `method` が `TRACE` 以外のメソッドであること | `method` | `Write a method other than TRACE for an Azure Functions handler.` |
+| `method` が `TRACE` と `QUERY` 以外のメソッドであること | `method` | `Write a method other than <method> for an Azure Functions handler.` |
 | `method` が `GET` または `HEAD` の仕様は、`input` に `body` を記述しないこと | `input.body` | `Leave "body" out of a GET or HEAD endpoint for an Azure Functions handler.` |
 
-この2つの条件は、`azure-functions` の場合に適用されます。`aws-lambda` の場合は、`TRACE` の仕様と、`GET` または `HEAD` で `body` を持つ仕様からも、ハンドラーが生成されます。
+この2つの条件は、`azure-functions` の場合に適用されます。`aws-lambda` の場合は、`TRACE` または `QUERY` の仕様と、`GET` または `HEAD` で `body` を持つ仕様からも、ハンドラーが生成されます。
 
 `register-endpoint` をはじめ、仕様を読み込むすべての操作は、仕様ファイルに記述した `platform` の条件を確認し、エラーを `line` 付きで返します。引数 `platform` でプラットフォームを指定した場合は、`generate-stubs`、`generate-tests`、`verify` がそのプラットフォームの条件を確認します。このエラーには `line` がありません。
 
@@ -1213,10 +1423,11 @@ protected Reply accepted(JobsStartValidator.Input input, JsonNode event, Context
 }
 ```
 
-- `responses` には、ボディのあるレスポンスごとに1つ、ボディの見本が記録されます。キーは `accepted`、`rejected`、`response` のある条件ごとの `rule:<id>`、任意の名前のレスポンスの名前です。
+- `responses` には、ボディのあるレスポンスごとに1つ、ボディの見本が記録されます。キーは `accepted`、`rejected`、`response` のある条件ごとの `rule:<id>`、任意の名前のレスポンスの名前です。なお、`application/octet-stream` のレスポンスの見本は、バイト列を Base64 で表した文字列です。
 - `headers` は、レスポンスのヘッダーがある仕様に記録され、レスポンスの各ヘッダーの値の見本を、`responses` と同じキーで保持します。
-- 各ケースの `request` には、パス、クエリ、ヘッダーの項目の文字列が名前ごとに記録されます。スタイルのあるクエリ項目を持つ仕様では、リクエストに複数回現れるクエリの名前に、文字列の配列が記録されます。`body` は、ボディの文字列か、ボディがないことを表す `null` です。
+- 各ケースの `request` には、パス、クエリ、ヘッダーの項目の文字列が名前ごとに記録されます。リクエストの Cookie は、`Cookie` ヘッダーの文字列として記録されます。スタイルのあるクエリ項目を持つ仕様では、リクエストに複数回現れるクエリの名前に、文字列の配列が記録されます。`body` は、ボディの文字列か、ボディがないことを表す `null` です。
 - `base64: true` は、ボディを Base64 の文字列で送信するケースを表します。
+- `request` に `bytes: true` があるケースでは、`body` は、UTF-8 の文字列にならないボディのバイト列を Base64 にした文字列です。
 - `status` はハンドラーが返す必要のあるステータスで、`response` は応答する必要のあるコールバックを表します。受理するケースの `input` は、リクエストから作成される必要のある入力です。
 - `select` は、コールバックがリプライを返す仕様に記録され、そのケースで `accepted` が返す `output` のレスポンスの名前を表します。
 - ケースは、HTTP リクエストとして送信できるテストパターンから始まり、その後に、ハンドラー用に作成した次のケースがこの順に続きます。
@@ -1226,7 +1437,18 @@ protected Reply accepted(JobsStartValidator.Input input, JsonNode event, Context
   - ボディ以外で、データ型が `string` の最初の項目に、文字列 `1` を指定したケース
   - ボディ以外で、データ型が `string` の各項目に、受理するケースでの値を引用符付きの JSON の文字列にして指定したケースと、文字列 `1` を指定したケース。どちらのケースも、項目を JSON として読み込むとレスポンスが変わる場合に作成されます。
   - 仕様にないクエリパラメーターとヘッダーを追加したケース
+  - 場所 `cookie` のある仕様では、`Cookie` ヘッダーの次の書式のケース
+    - ヘッダー名を小文字にしたケース
+    - 各部分の間に空白がないケースと、各部分の前後に空白とタブがあるケース
+    - 空の部分があるケースと、`=` のない部分があるケース
+    - 同じ名前を2回記述したケース
+    - 文字列に `=`、引用符、パーセントエンコードを含むケース
+    - 名前の大文字と小文字を変えたケースと、ヘッダーが空のケース
+    - データ型が `string` 以外の Cookie に、JSON として読み込めない文字列を指定したケース
   - ボディが `null`、空の文字列、`{`、`[]` のケースと、ボディを Base64 で送信するケース
+  - バイト列のボディでは、文字列のボディのケース
+  - `format: int64` の整数がある仕様では、データ型が `number` の項目に、9007199254740991 を超える整数の文字列を指定するケース
+  - パートのボディでは、規則の各行のケースと、規則で読み取れないボディの種類ごとのケース。ほかに、項目にない名前のパート、各項目の2つ目のパート、ファイルの内容が文字列のボディのケースがあります。
   - スタイルが `csv` のクエリ項目ごとに、空の文字列を指定したケース。また、スタイルが `deepObject` のクエリ項目ごとに、同じ位置を2回記述したケース
   - スタイルが `deepObject` で、スキーマに `nullable: true` があるクエリ項目ごとに、項目名に文字列 `null` を指定したケース
   - スタイルが `deepObject` のクエリ項目ごとと、フォーム形式のボディについて、読み取り規則の行ごとに 1 つのケース。これらのケースは、宣言したプロパティをすべて持ち、各配列に 2 つの要素を持つ値から作成します。その値でリクエストが受理されない場合は、最初の受理するケースの値を使用します。
@@ -1303,7 +1525,7 @@ Python のテストは、次のリクエストも送信します。
 
 `schema` と `examples` は、メディアタイプのオブジェクトに移ります。ほかのパラメーターと、`platform` のない仕様のパラメーターは、`schema` で出力されます。
 
-出力される文書は OpenAPI 3.1.0 で、仕様の次のキーは別の形式で出力されます。
+出力される文書は OpenAPI 3.1.0 で、`QUERY` のエンドポイントがある場合は 3.2.0 です。仕様の次のキーは、別の形式で出力されます。
 
 | 仕様の記述 | OpenAPI の文書での形式 |
 | --- | --- |
@@ -1322,7 +1544,7 @@ Python のテストは、次のリクエストも送信します。
 | レスポンスの `contentType` | `content` の下のメディアタイプ |
 | `status: default` | `default` のレスポンス |
 | クエリ項目の `style` | パラメーターの `style` と `explode`。`form` は `style: form` と `explode: true`、`csv` は `style: form` と `explode: false`、`deepObject` は `style: deepObject` と `explode: true` になります。 |
-| `requestContentType` | リクエストボディのメディアタイプ。データ型がオブジェクトまたは配列のフィールドには、そのメディアタイプの `encoding` に `style: deepObject` と `explode: true` が出力されます。 |
+| `requestContentType` | リクエストボディのメディアタイプ。フォーム形式では、データ型がオブジェクトまたは配列のフィールドに対して、そのメディアタイプの `encoding` に `style: deepObject` と `explode: true` が出力されます。また、バイト列を含むボディは、例のない形で出力されます。 |
 | エンドポイントの `summary`、`tags`、`deprecated` | オペレーションの同じキー |
 | エンドポイントの `description` | オペレーションの `description` の先頭。パターン表の前に出力されます。 |
 | レスポンスの `description` | レスポンスの `description` |

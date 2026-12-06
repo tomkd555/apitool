@@ -1,10 +1,10 @@
-export const LOCATIONS = ["path", "query", "header", "body"] as const;
+export const LOCATIONS = ["path", "query", "header", "cookie", "body"] as const;
 export type Location = (typeof LOCATIONS)[number];
 
 export const FORMATS = ["date", "date-time", "uuid"] as const;
 export type Format = (typeof FORMATS)[number];
 
-export const METHODS = ["GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE"] as const;
+export const METHODS = ["GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATCH", "TRACE", "QUERY"] as const;
 
 export const LANGS = ["typescript", "python", "java"] as const;
 export type Lang = (typeof LANGS)[number];
@@ -12,7 +12,10 @@ export type Lang = (typeof LANGS)[number];
 export const PLATFORMS = ["aws-lambda", "azure-functions"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
-export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+/** A number of a JSON text. An integer whose digits the JSON text of a double would change is a bigint; `numOf` in `json.ts` gives that form. */
+export type Num = number | bigint;
+
+export type Json = null | boolean | Num | string | Json[] | { [key: string]: Json };
 
 /** Keys that go to the documents. They leave the verdict of a value as it is. */
 export interface Annotations {
@@ -49,21 +52,33 @@ export interface StringSchema extends Common {
   format?: Format;
   /** Present on an input schema that has `pattern`. */
   examples?: { valid: string; invalid: string };
+  /** The one value of the schema. It meets the other keywords. */
+  const?: string;
 }
 
 export interface NumericSchema extends Common {
   type: "integer" | "number";
-  minimum?: number;
-  maximum?: number;
-  exclusiveMinimum?: number;
-  exclusiveMaximum?: number;
+  minimum?: Num;
+  maximum?: Num;
+  exclusiveMinimum?: Num;
+  exclusiveMaximum?: Num;
   multipleOf?: number;
   /** One or more distinct members, each valid under the other keywords. */
-  enum?: number[];
+  enum?: Num[];
+  /** The one value of the schema. It meets the other keywords. */
+  const?: Num;
 }
+
+export const INT64_MAX = 9223372036854775807n;
+export const INT64_MIN = -9223372036854775808n;
+
+/** Whether `schema` is an integer of 64 bits, whose values reach past the integers that a double holds exactly. */
+export const isInt64 = (schema: Schema): boolean => schema.type === "integer" && schema.formatHint === "int64";
 
 export interface BooleanSchema extends Common {
   type: "boolean";
+  /** The one value of the schema. */
+  const?: boolean;
 }
 
 export interface ArraySchema extends Common {
@@ -82,13 +97,25 @@ export interface ObjectSchema extends Common {
   required: string[];
   /** `false` refuses a property outside `properties`, and a schema judges it. Without the key such a property is ignored. */
   additionalProperties?: false | Schema;
+  /**
+   * A schema for the properties outside `properties` whose name matches `pattern`, in file order. `sample` is a name
+   * that matches, which the test values use. `additionalProperties` covers the names that no pattern matches.
+   */
+  patternProperties?: Array<{ pattern: string; schema: Schema; sample: string }>;
+  /** The fewest and the most properties of a value, counted with the ones outside `properties`. */
+  minProperties?: number;
+  maxProperties?: number;
   /** The members of a schema written as `allOf`, in file order. `properties` and `required` hold theirs together. */
   allOf?: ObjectSchema[];
 }
 
-/** A JSON value of any type, `null` included. It takes the keys for the documents alone. */
+/**
+ * A JSON value of any type, `null` included. It takes the keys for the documents, and `not` for a schema written
+ * as `not`: a value that meets that schema is rejected.
+ */
 export interface AnySchema extends Common {
   type: "any";
+  not?: Schema;
 }
 
 /**
@@ -127,11 +154,20 @@ export interface Item {
   style?: Style;
 }
 
-export type Scalar = string | number | boolean;
+/** The name of the item under `body` whose schema judges the whole body. It is the one item of its location. */
+export const ROOT = "$root";
+
+/** The item whose value is the whole body, where the spec has one. */
+export const rootItem = (spec: Spec): Item | undefined => spec.items.find((item) => item.location === "body" && item.name === ROOT);
+
+export type Scalar = string | Num | boolean;
+
+/** One condition of a rule: the item has `value`, or the input holds the item (`present` true) or lacks it (false). */
+export type When = { item: string; value: Scalar; present?: undefined } | { item: string; present: boolean; value?: undefined };
 
 export interface Rule {
   id: string;
-  when: Array<{ item: string; value: Scalar }>;
+  when: When[];
   require: string[];
   forbid: string[];
   response?: OutputDef;
@@ -195,8 +231,10 @@ export interface Spec {
   deprecated?: boolean;
   /** The security schemes that grant access to the endpoint, any one of them, in file order. */
   security?: SecurityScheme[];
+  /** The URLs of the servers that offer the endpoint, in file order. Present only when the spec file has the key. */
+  servers?: string[];
   /** Present for a spec whose body is form text in place of JSON. */
-  requestContentType?: typeof FORM_TYPE;
+  requestContentType?: typeof FORM_TYPE | typeof MULTIPART_TYPE | typeof BINARY_TYPE;
   /** The definitions of the spec file, in file order, each with its schema on the sides that refer to it. */
   definitions?: Definition[];
 }
@@ -218,7 +256,13 @@ export const hasStyles = (spec: Spec): boolean => spec.items.some((item) => item
 export const styleElement = (item: Item): Schema => (item.schema.type === "array" ? item.schema.items : item.schema);
 
 /** Whether the body of a request is form text. */
-export const hasFormBody = (spec: Spec): boolean => spec.locations.includes("body") && spec.requestContentType !== undefined;
+export const hasFormBody = (spec: Spec): boolean => spec.locations.includes("body") && spec.requestContentType === FORM_TYPE;
+
+/** Whether a value of `schema` is the Base64 text of bytes, where the schema stands for a part of a multipart body or for a body of bytes. */
+export const isBinary = (schema: Schema): boolean => schema.type === "string" && schema.formatHint === "binary";
+
+/** The schema of one part of the item of a multipart body: the elements of an array, else the schema of the item. */
+export const partSchema = (item: Item): Schema => (item.schema.type === "array" ? item.schema.items : item.schema);
 
 /** The items whose value the decoding rule builds from pairs of a name and a text: the items of the style deepObject and the fields of a form body. */
 export function decodedItems(spec: Spec): Item[] {
@@ -281,6 +325,21 @@ export function targetParts(target: string): { kind: "accepted" | "rejected" | "
 
 /** The content type that a response with a body is written with. */
 export const contentTypeOf = (def: ResponseDef): string => def.contentType ?? JSON_TYPE;
+
+export const MULTIPART_TYPE = "multipart/form-data";
+export const TEXT_TYPE = "text/plain";
+export const BINARY_TYPE = "application/octet-stream";
+
+/** How a handler writes the body of a response: its value as JSON, the text itself, or bytes. */
+export function bodyForm(def: ResponseDef): "json" | "text" | "binary" {
+  return def.contentType === TEXT_TYPE ? "text" : def.contentType === BINARY_TYPE ? "binary" : "json";
+}
+
+/** The value of the header `content-type` of a response with a body. A text is written as UTF-8, and the header says so. */
+export const headerTypeOf = (def: ResponseDef): string => (bodyForm(def) === "text" ? `${TEXT_TYPE}; charset=utf-8` : contentTypeOf(def));
+
+/** The sample of bytes in the test values and in the request case file: the Base64 text of the bytes 00 FF 61, which are no UTF-8 text. */
+export const BINARY_SAMPLE = "AP9h";
 
 /** The response of the status `default`, where the spec has one. */
 export const defaultResponse = (spec: Spec): NamedOutput | undefined => spec.output.others.find((other) => other.status === "default");

@@ -69,6 +69,16 @@ export function removeMember(schema: SchemaDraft, index: number): SchemaDraft {
   return { ...schema, members: schema.members.filter((_, i) => i !== index) }
 }
 
+/** The schema with one more, empty entry in `patternProperties`. */
+export function addPattern(schema: SchemaDraft): SchemaDraft {
+  return { ...schema, patternProperties: [...schema.patternProperties, { pattern: '', schema: emptySchema() }] }
+}
+
+/** The schema without the `patternProperties` entry at `index`. */
+export function removePattern(schema: SchemaDraft, index: number): SchemaDraft {
+  return { ...schema, patternProperties: schema.patternProperties.filter((_, i) => i !== index) }
+}
+
 /** The `discriminator` is null while it holds no property name and no mapping row, which the file then leaves out. */
 function withDiscriminator(schema: SchemaDraft, discriminator: DiscriminatorDraft): SchemaDraft {
   return { ...schema, discriminator: discriminator.propertyName === '' && discriminator.mapping.length === 0 ? null : discriminator }
@@ -139,6 +149,11 @@ export function withTags(draft: SpecDraft, tags: string[]): SpecDraft {
   return withList(draft, 'tags', tags)
 }
 
+/** The draft with `servers`, and without the key for an empty list. */
+export function withServers(draft: SpecDraft, servers: string[]): SpecDraft {
+  return withList(draft, 'servers', servers)
+}
+
 /** The draft with the mark `deprecated`, and without the key once the mark is taken away. */
 export function withEndpointDeprecated(draft: SpecDraft, deprecated: boolean): SpecDraft {
   return withMark(draft, 'deprecated', deprecated)
@@ -200,7 +215,8 @@ const KIND_TYPE: Record<Kind, TypeName | FormName> = {
   $ref: '$ref',
   allOf: 'allOf',
   anyOf: 'anyOf',
-  oneOf: 'oneOf'
+  oneOf: 'oneOf',
+  not: 'not'
 }
 const KIND_FORMAT: Record<Kind, SchemaDraft['format']> = {
   integer: '',
@@ -216,7 +232,8 @@ const KIND_FORMAT: Record<Kind, SchemaDraft['format']> = {
   $ref: '',
   allOf: '',
   anyOf: '',
-  oneOf: ''
+  oneOf: '',
+  not: ''
 }
 
 /** The choice of the data type pull-down that shows a schema, and '' for a schema without a type. */
@@ -239,7 +256,7 @@ export function changeKind(schema: SchemaDraft, kind: Kind | ''): SchemaDraft {
   if (kind === '') return kept
   const type = KIND_TYPE[kind]
   const members = type === 'allOf' || type === 'anyOf' || type === 'oneOf' ? [emptySchema(), emptySchema()] : []
-  return { ...kept, type, format: KIND_FORMAT[kind], items: type === 'array' ? emptySchema() : null, members }
+  return { ...kept, type, format: KIND_FORMAT[kind], items: type === 'array' ? emptySchema() : null, members, not: type === 'not' ? emptySchema() : null }
 }
 
 /** The most digits a number holds in all, which is the limit of the significant digits of a bound. */
@@ -370,7 +387,7 @@ export function withInput(draft: SpecDraft, input: LocationDraft[]): SpecDraft {
   if (changed.size === 0) return { ...draft, input }
   const rules = draft.rules.map((rule) => ({
     ...rule,
-    when: rule.when.map((row) => (changed.has(row.item) ? { ...row, kind: whenKind(changed.get(row.item) as TypeName | FormName | '', row.value) } : row))
+    when: rule.when.map((row) => (changed.has(row.item) && row.kind !== 'present' ? { ...row, kind: whenKind(changed.get(row.item) as TypeName | FormName | '', row.value) } : row))
   }))
   return { ...draft, input, rules }
 }
@@ -389,10 +406,10 @@ export function itemTitleOf(draft: SpecDraft, name: string): string {
   return itemSchemaOf(draft, name)?.title ?? ''
 }
 
-/** The names a `when` row can choose: items of type string, integer, number or boolean, and the row's own item. */
-export function whenItemNames(draft: SpecDraft, current: string): string[] {
+/** The names a `when` row can choose: items of type string, integer, number or boolean, and the row's own item. A `present` row takes an item of any type. */
+export function whenItemNames(draft: SpecDraft, current: string, present = false): string[] {
   const names = itemsOf(draft)
-    .filter((item) => item.name !== '' && WHEN_TYPES.includes(item.schema.type))
+    .filter((item) => item.name !== '' && (present || WHEN_TYPES.includes(item.schema.type)))
     .map((item) => item.name)
   const unique = names.filter((name, i) => names.indexOf(name) === i)
   return current !== '' && !unique.includes(current) ? [...unique, current] : unique

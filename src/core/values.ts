@@ -11,7 +11,23 @@ import {
   nextDouble,
 } from "./decimal.js";
 import { findViolation } from "./judge.js";
-import type { ArraySchema, Discriminator, Json, NumericSchema, ObjectSchema, Schema, StringSchema, UnionSchema } from "./schema.js";
+import { compilePattern } from "./regex.js";
+import { numOf, toText } from "./json.js";
+import {
+  type ArraySchema,
+  BINARY_SAMPLE,
+  type Discriminator,
+  INT64_MAX,
+  INT64_MIN,
+  isInt64,
+  type Json,
+  type Num,
+  type NumericSchema,
+  type ObjectSchema,
+  type Schema,
+  type StringSchema,
+  type UnionSchema,
+} from "./schema.js";
 import { enter, fits, holds, levelsOf, NO_WAY, type Way } from "./depth.js";
 
 /** One value a pattern-table row tries for an item. */
@@ -31,35 +47,38 @@ const WRONG_TYPE_FOR_OTHERS = "x";
 
 function selectable(schema: NumericSchema, value: Dec): boolean {
   if (schema.type === "integer") {
-    const magnitude = value.m < 0n ? -value.m : value.m;
-    return value.s === 0 && magnitude <= BigInt(MAX_SAFE);
+    const [low, high] = isInt64(schema) ? [INT64_MIN, INT64_MAX] : [-BigInt(MAX_SAFE), BigInt(MAX_SAFE)];
+    return value.s === 0 && value.m >= low && value.m <= high;
   }
   return decSignificantDigits(value) <= 15;
 }
 
-function lowerBound(schema: NumericSchema): number | undefined {
+/** The number that the decimal `value` stands for under `schema`. */
+const numberOf = (schema: NumericSchema, value: Dec): Num => (schema.type === "integer" ? numOf(value.m) : decToNumber(value));
+
+function lowerBound(schema: NumericSchema): Num | undefined {
   return schema.minimum ?? schema.exclusiveMinimum;
 }
 
-function upperBound(schema: NumericSchema): number | undefined {
+function upperBound(schema: NumericSchema): Num | undefined {
   return schema.maximum ?? schema.exclusiveMaximum;
 }
 
-function neighbour(schema: NumericSchema, bound: number, up: boolean): number | undefined {
+function neighbour(schema: NumericSchema, bound: Num, up: boolean): Num | undefined {
   if (schema.type === "number" && schema.multipleOf === undefined) {
-    const next = nextDouble(bound, up);
+    const next = nextDouble(bound as number, up);
     return Number.isFinite(next) ? next : undefined;
   }
   const step = decOf(schema.multipleOf ?? 1);
   const next = up ? decAdd(decOf(bound), step) : decSub(decOf(bound), step);
-  return selectable(schema, next) ? decToNumber(next) : undefined;
+  return selectable(schema, next) ? numberOf(schema, next) : undefined;
 }
 
-function boundaryValues(
+function boundaryValues<Bound extends Num>(
   kindPrefix: "min" | "max",
-  bound: number | undefined,
-  step: (bound: number, up: boolean) => Json | undefined,
-  at: (bound: number) => Json,
+  bound: Bound | undefined,
+  step: (bound: Bound, up: boolean) => Json | undefined,
+  at: (bound: Bound) => Json,
 ): Array<[string, Json]> {
   if (bound === undefined) {
     return [];
@@ -74,7 +93,7 @@ function boundaryValues(
 }
 
 function numericRangeValues(schema: NumericSchema): Array<[string, Json]> {
-  const step = (bound: number, up: boolean) => neighbour(schema, bound, up);
+  const step = (bound: Num, up: boolean) => neighbour(schema, bound, up);
   return [
     ...boundaryValues("min", lowerBound(schema), step, (bound) => bound),
     ...boundaryValues("max", upperBound(schema), step, (bound) => bound),
@@ -94,35 +113,47 @@ function hasLengthConstraint(schema: StringSchema): boolean {
 }
 
 /** A number outside `enum` that meets the other keywords, or one past the largest member where the range leaves none. */
-export function nonMember(schema: NumericSchema): number {
-  const members = schema.enum as number[];
+export function nonMember(schema: NumericSchema): Num {
+  const members = schema.enum as Num[];
   const open: NumericSchema = { ...schema, enum: undefined };
   const base = numericBase(open) ?? 0;
   const step = schema.multipleOf ?? 1;
-  const near = [...numericRangeValues(open).map(([, value]) => value as number), base, base + step, base - step, ...members.flatMap((member) => [member + step, member - step])];
-  return near.find((value) => !members.includes(value) && findViolation(open, value) === null) ?? Math.max(...members) + step;
+  // An integer steps as an exact integer, which reaches past the integers a double holds.
+  const moved = (value: Num, by: number): Num => (schema.type === "integer" ? numOf(BigInt(value) + BigInt(by)) : (value as number) + by);
+  const near = [...numericRangeValues(open).map(([, value]) => value as Num), base, moved(base, step), moved(base, -step), ...members.flatMap((member) => [moved(member, step), moved(member, -step)])];
+  const largest = members.reduce((most, member) => (member > most ? member : most));
+  return near.find((value) => !members.includes(value) && findViolation(open, value) === null) ?? moved(largest, step);
 }
 
-function numericBase(schema: NumericSchema): number | undefined {
+function numericBase(schema: NumericSchema): Num | undefined {
+  if (schema.const !== undefined) return schema.const;
   if (schema.enum !== undefined) return schema.enum[0];
   const anchor = lowerBound(schema) ?? upperBound(schema);
   if (anchor === undefined) {
     return 0;
   }
-  let best: number | undefined;
+  let best: Num | undefined;
   let bestDistance: Dec | undefined;
   for (const [, value] of numericRangeValues(schema)) {
     if (findViolation(schema, value) !== null) {
       continue;
     }
-    const diff = decSub(decOf(value as number), decOf(anchor));
+    const diff = decSub(decOf(value as Num), decOf(anchor));
     const distance = diff.m < 0n ? { m: -diff.m, s: diff.s } : diff;
     if (bestDistance === undefined || decCmp(distance, bestDistance) < 0) {
-      best = value as number;
+      best = value as Num;
       bestDistance = distance;
     }
   }
   return best;
+}
+
+/** A value other than `const` that meets the other keywords, or one that differs from `const` alone where the test values hold none. */
+export function otherThanConst(schema: StringSchema | NumericSchema): string | Num {
+  if (schema.type !== "string") return nonMember({ ...schema, const: undefined, enum: [schema.const as Num] });
+  const open: StringSchema = { ...schema, const: undefined };
+  const near = [baseValue(open), ...choices(open).map((choice) => choice.value)];
+  return (near.find((value) => value !== schema.const && findViolation(open, value) === null) as string | undefined) ?? `${schema.const}_`;
 }
 
 /** A date-time of `length` characters, for the lengths 20 and 22 to 35: a fraction of 1 to 9 digits, then an offset in place of `Z`. */
@@ -141,7 +172,7 @@ function distinctValues(schema: Schema, count: number): Json[] {
   const out: Json[] = [];
   const seen = new Set<string>();
   const add = (value: Json): void => {
-    const key = JSON.stringify(value);
+    const key = toText(value);
     if (out.length < count && !seen.has(key) && findViolation(schema, value) === null) {
       seen.add(key);
       out.push(value);
@@ -154,13 +185,13 @@ function distinctValues(schema: Schema, count: number): Json[] {
   }
   if (schema.type === "integer" || schema.type === "number") {
     const step = decOf(schema.multipleOf ?? 1);
-    let above = decOf(baseValue(schema) as number);
+    let above = decOf(baseValue(schema) as Num);
     let below = above;
     for (let tries = 0; tries < count && out.length < count; tries += 1) {
       above = decAdd(above, step);
       below = decSub(below, step);
-      if (selectable(schema, above)) add(decToNumber(above));
-      if (selectable(schema, below)) add(decToNumber(below));
+      if (selectable(schema, above)) add(numberOf(schema, above));
+      if (selectable(schema, below)) add(numberOf(schema, below));
     }
   }
   return out;
@@ -180,7 +211,7 @@ export function withHead(schema: ArraySchema, head: Json): Json[] {
     base[0] = head;
     return base;
   }
-  const others = distinctValues(schema.items, base.length + 1).filter((value) => JSON.stringify(value) !== JSON.stringify(head));
+  const others = distinctValues(schema.items, base.length + 1).filter((value) => toText(value) !== toText(head));
   return [head, ...others.slice(0, Math.max(base.length - 1, 0))];
 }
 
@@ -212,11 +243,13 @@ export function baseValue(schema: Schema, way: Way = NO_WAY): Json {
   const here = enter(way, schema);
   switch (schema.type) {
     case "any":
-      return "a";
+      // The first test value that fails the schema under `not`.
+      return schema.not === undefined ? "a" : (notValues(schema, schema.not, way).find(([, value]) => findViolation(schema, value) === null)?.[1] ?? "a");
     case "integer":
     case "number":
-      return numericBase(schema) as number;
+      return numericBase(schema) as Num;
     case "string":
+      if (schema.const !== undefined) return schema.const;
       if (schema.enum !== undefined) return schema.enum[0] as string;
       if (schema.pattern !== undefined) return schema.examples?.valid ?? "";
       if (schema.format === "date") return "2000-01-01";
@@ -226,18 +259,17 @@ export function baseValue(schema: Schema, way: Way = NO_WAY): Json {
         return dateTimeOf(length ?? 20) as string;
       }
       if (schema.format === "uuid") return "00000000-0000-4000-8000-000000000000";
+      // A request carries bytes, which a handler gives as Base64 text.
+      if (schema.formatHint === "binary" && schema.minLength === undefined && schema.maxLength === undefined) return BINARY_SAMPLE;
       return "a".repeat(schema.minLength ?? 1);
     case "boolean":
-      return true;
+      return schema.const ?? true;
     case "array":
       if (!fits(schema.items, here, 1)) return [];
       return arrayOf(schema, schema.minItems === undefined || schema.minItems === 0 ? 1 : schema.minItems, here);
     case "object": {
-      const value: { [key: string]: Json } = {};
-      for (const { name, schema: property } of schema.properties) {
-        if (schema.required.includes(name)) value[name] = baseValue(property, here);
-      }
-      return value;
+      const needed = schema.required.length;
+      return objectOf(schema, Math.max(needed, schema.minProperties ?? 0), way) ?? (objectOf(schema, needed, way) as { [key: string]: Json });
     }
     case "anyOf":
     case "oneOf": {
@@ -253,6 +285,45 @@ export function baseValue(schema: Schema, way: Way = NO_WAY): Json {
       return first === undefined ? null : { ...(baseValue(schema.members[first.member] as Schema, here) as object), [schema.discriminator.propertyName]: first.key };
     }
   }
+}
+
+/**
+ * `value` with properties of `schema` added until it holds `size` of them: the optional ones in file order, then
+ * properties outside `properties`. The value keeps its size where the schema has no further property to add.
+ */
+function grown(schema: ObjectSchema, value: { [key: string]: Json }, size: number, way: Way): { [key: string]: Json } {
+  const here = enter(way, schema);
+  const out = { ...value };
+  const count = (): number => Object.keys(out).length;
+  for (const property of schema.properties) {
+    if (count() >= size) return out;
+    if (!Object.hasOwn(out, property.name) && !schema.required.includes(property.name) && fits(property.schema, here, 1)) out[property.name] = baseValue(property.schema, here);
+  }
+  const judged = schema.additionalProperties;
+  if (judged === false || (judged !== undefined && !fits(judged, here, 1))) return out;
+  const first = undeclaredName(schema);
+  // A schema whose patterns match the numbered names has no further property to add.
+  for (let n = 1; count() < size && n <= size + schema.properties.length + NUMBERED_TRIES; n += 1) {
+    const name = n === 1 ? first : `${first}${n}`;
+    if (!isNamed(schema, name)) out[name] = judged === undefined ? "a" : baseValue(judged, here);
+  }
+  return out;
+}
+
+/**
+ * An object of `size` properties: the required ones of `schema` in file order, the first of them where `size` is
+ * below their count, then the properties that `grown` adds. `undefined` where the schema has no object of that size.
+ */
+export function objectOf(schema: ObjectSchema, size: number, way: Way = NO_WAY): { [key: string]: Json } | undefined {
+  const here = enter(way, schema);
+  const required = schema.properties.filter((property) => schema.required.includes(property.name)).slice(0, size);
+  const value = grown(schema, Object.fromEntries(required.map((property) => [property.name, baseValue(property.schema, here)])), size, way);
+  return Object.keys(value).length === size ? value : undefined;
+}
+
+/** `value` with the properties that `minProperties` of `schema` asks for beyond its own. */
+export function padded(schema: ObjectSchema, value: { [key: string]: Json }, way: Way = NO_WAY): { [key: string]: Json } {
+  return schema.minProperties === undefined ? value : grown(schema, value, schema.minProperties, way);
 }
 
 /**
@@ -332,13 +403,13 @@ function notMultiple(schema: NumericSchema): Array<[string, Json]> {
   if (schema.multipleOf === undefined || (schema.type === "integer" && schema.multipleOf === 1)) {
     return [];
   }
-  const base = decOf(baseValue(schema) as number);
+  const base = decOf(baseValue(schema) as Num);
   const candidate = decAdd(base, schema.type === "integer" ? { m: 1n, s: 0 } : decHalf(decOf(schema.multipleOf)));
   if (!selectable(schema, candidate)) {
     return [];
   }
-  const value = decToNumber(candidate);
-  return findViolation({ ...schema, multipleOf: undefined }, value) === null ? [["not-multiple", value]] : [];
+  const value = numberOf(schema, candidate);
+  return findViolation({ ...schema, multipleOf: undefined, const: undefined }, value) === null ? [["not-multiple", value]] : [];
 }
 
 function candidateValues(schema: Schema, way: Way): Array<[string, Json]> {
@@ -347,14 +418,23 @@ function candidateValues(schema: Schema, way: Way): Array<[string, Json]> {
   return schema.nullable ? [...own.slice(0, -1), ["null", null], ...own.slice(-1)] : own;
 }
 
+/** The test values of a schema written as `not`: one value of each JSON type, then each choice of the schema under `not`. */
+function notValues(schema: Schema, inner: Schema, way: Way): Array<[string, Json]> {
+  const here = enter(way, schema);
+  return [...ANY_VALUES, ...(holds(inner, here) ? choices(inner, here) : []).map((choice): [string, Json] => [`not:${choice.kind}`, choice.value])];
+}
+
 function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
   switch (schema.type) {
     case "any":
-      return ANY_VALUES;
+      return schema.not === undefined ? ANY_VALUES : notValues(schema, schema.not, way);
     case "integer":
     case "number":
       if (schema.enum !== undefined) {
         return [...schema.enum.map((member, index) => [`member-${index + 1}`, member] as [string, Json]), ["not-member", nonMember(schema)], ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
+      }
+      if (schema.const !== undefined) {
+        return [...numericRangeValues(schema), ...notMultiple(schema), ["const", schema.const], ["not-const", otherThanConst(schema)], ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
       }
       return [...numericRangeValues(schema), ...notMultiple(schema), ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
     case "string": {
@@ -378,6 +458,7 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
         // Date-times at the length bounds: a text of the letter `a` at a bound breaks the format before it shows the bound.
         out.push(...sizeValues(schema.minLength, schema.maxLength, (size) => dateTimeOf(size) ?? null).flatMap(([kind, value]): Array<[string, Json]> => (value === null ? [] : [[`format-${kind}`, value]])));
       }
+      if (schema.const !== undefined) out.push(["const", schema.const], ["not-const", otherThanConst(schema)]);
       out.push(["wrong-type", WRONG_TYPE_FOR_STRING]);
       return out;
     }
@@ -396,18 +477,32 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
       ];
     }
     case "object": {
-      const with_ = (value: Json): Json => ({ ...(baseValue(schema) as object), [undeclaredName(schema)]: value });
+      const put = (name: string, value: Json): Json => withProperty(schema, name, value);
+      const with_ = (value: Json): Json => put(undeclaredName(schema), value);
       const judged = schema.additionalProperties;
-      if (judged === undefined) return [["wrong-type", WRONG_TYPE_FOR_OTHERS]];
-      if (judged === false) return [["additional-property", with_(WRONG_TYPE_FOR_OTHERS)], ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
       const here = enter(way, schema);
+      // The sizes that the schema has no object for are left out.
+      const sized = sizeValues(schema.minProperties, schema.maxProperties, (size) => objectOf(schema, size, way) ?? null).filter(([, value]) => value !== null);
+      const matched = (schema.patternProperties ?? []).flatMap((entry, index): Array<[string, Json]> => {
+        if (!holds(entry.schema, here)) return [];
+        const inner = choices(entry.schema, here);
+        const rows: Array<[string, Json]> = [[`pattern-${index + 1}:base`, put(entry.sample, baseValue(entry.schema, here))]];
+        for (const choice of inner) rows.push([`pattern-${index + 1}:${choice.kind}`, put(entry.sample, choice.value)]);
+        // The key `__proto__` matches no pattern, so a value that the schema rejects is judged as a property outside the patterns.
+        const refused = inner.find((choice) => !choice.valid);
+        if (refused && compilePattern(entry.pattern).test("__proto__")) rows.push([`pattern-${index + 1}:proto`, put("__proto__", refused.value)]);
+        return rows;
+      });
+      sized.push(...matched);
+      if (judged === undefined) return [...sized, ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
+      if (judged === false) return [...sized, ["additional-property", with_(WRONG_TYPE_FOR_OTHERS)], ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
       // The values of a property that would hold a definition above the bound are left out.
       const inner = holds(judged, here) ? choices(judged, here) : [];
       const extra = inner.map((choice): [string, Json] => [`additional:${choice.kind}`, with_(choice.value)]);
       // The key `__proto__` is left out of the judged properties, so a value that the schema rejects is accepted under it.
       const refused = inner.find((choice) => !choice.valid);
       if (refused) extra.push(["additional:proto", { ...(baseValue(schema) as object), ["__proto__"]: refused.value }]);
-      return [...extra, ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
+      return [...sized, ...extra, ["wrong-type", WRONG_TYPE_FOR_OTHERS]];
     }
     case "anyOf":
     case "oneOf":
@@ -415,11 +510,43 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
   }
 }
 
-/** A property name that `schema` leaves out of `properties`. */
+/**
+ * The patterns of `schema` whose sample name no second pattern matches. A value of the schema of one of these stands under its
+ * sample name, and a value under a name that 2 patterns match has to meet both schemas.
+ */
+export function lonePatterns(schema: ObjectSchema): NonNullable<ObjectSchema["patternProperties"]> {
+  const patterns = schema.patternProperties ?? [];
+  return patterns.filter((entry) => !patterns.some((other) => other !== entry && compilePattern(other.pattern).test(entry.sample)));
+}
+
+/** The base value of `schema` with the property `name` set to `value`. */
+export function withProperty(schema: ObjectSchema, name: string, value: Json): Json {
+  const own = baseValue(schema) as { [key: string]: Json };
+  // Under `maxProperties`, the last properties outside `required` make room for the one that the value adds.
+  for (const held of Object.keys(own).reverse()) {
+    if (schema.maxProperties === undefined || Object.keys(own).length < schema.maxProperties) break;
+    if (!schema.required.includes(held)) delete own[held];
+  }
+  return { ...own, [name]: value };
+}
+
+/** Whether `schema` judges a property of this name by `properties` or by a pattern. */
+function isNamed(schema: ObjectSchema, name: string): boolean {
+  return schema.properties.some((property) => property.name === name) || (schema.patternProperties ?? []).some(({ pattern }) => compilePattern(pattern).test(name));
+}
+
+const NUMBERED_TRIES = 20;
+const OUTSIDE_NAMES = ["0", "A", "-", "x y", "#", "@", "~"];
+
+/** A property name that `schema` leaves out of `properties` and that no pattern matches, or `undefined` where each name tried has a schema. */
+export function outsideName(schema: ObjectSchema): string | undefined {
+  const lengthened = Array.from({ length: schema.properties.length + 4 }, (_, extra) => `additional${"_".repeat(extra)}`);
+  return [...lengthened, ...OUTSIDE_NAMES].find((name) => !isNamed(schema, name));
+}
+
+/** A property name that `schema` leaves out of `properties` and that no pattern matches. The loader refuses a schema without one. */
 export function undeclaredName(schema: ObjectSchema): string {
-  let name = "additional";
-  while (schema.properties.some((property) => property.name === name)) name += "_";
-  return name;
+  return outsideName(schema) ?? "additional";
 }
 
 /** Without duplicates: the first kind keeps a value that a later kind repeats. `way` holds the definitions above `schema`. */
@@ -427,7 +554,7 @@ export function choices(schema: Schema, way: Way = NO_WAY): Choice[] {
   const seen = new Set<string>();
   const out: Choice[] = [];
   for (const [kind, value] of candidateValues(schema, way)) {
-    const key = JSON.stringify(value);
+    const key = toText(value);
     if (seen.has(key)) {
       continue;
     }
@@ -468,7 +595,11 @@ export function levelValue(schema: Schema, levels: number): Json | undefined {
     const base = baseValue(part);
     if (part.type === "object" && left > 0) {
       const judged = part.additionalProperties;
-      const holders = [...part.properties, ...(typeof judged === "object" ? [{ name: undeclaredName(part), schema: judged }] : [])];
+      const holders = [
+        ...part.properties,
+        ...(part.patternProperties ?? []).map((entry) => ({ name: entry.sample, schema: entry.schema })),
+        ...(typeof judged === "object" ? [{ name: undeclaredName(part), schema: judged }] : []),
+      ];
       const deeper = (holder: { name: string; schema: Schema }): Json | undefined => {
         const inner = at(holder.schema, left - 1);
         return inner === undefined ? undefined : { ...(base as { [key: string]: Json }), [holder.name]: inner };

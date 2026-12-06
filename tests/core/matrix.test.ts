@@ -518,3 +518,71 @@ output:
     expect(row(name)).toMatchObject(expected);
   });
 });
+
+describe("buildMatrix for the item $root", () => {
+  const spec = fixtureSpec("root.body");
+  const row = (name: string) => matrix.buildMatrix(spec).find((entry) => entry.row === name)?.input;
+
+  it.each([
+    { name: "the value of the item as the body", row: "base", expected: { path: { group: "a" }, body: [{ name: "a" }] } },
+    { name: "an input without body for the missing item", row: "missing:$root", expected: { path: { group: "a" } } },
+    { name: "a value of another type as the body", row: "value:$root:wrong-type", expected: { path: { group: "a" }, body: "x" } },
+  ])("returns $name", ({ row: name, expected }) => {
+    expect(row(name)).toEqual(expected);
+  });
+
+  it("returns no edge row for the location of the item", () => {
+    expect(matrix.edgeRows(spec).filter((edge) => edge.row.startsWith("location:body"))).toEqual([]);
+  });
+});
+
+describe("buildMatrix for a rule with present in when", () => {
+  const spec = fixtureSpec("request.cookies");
+  const row = (name: string) => matrix.buildMatrix(spec).find((entry) => entry.row === name)?.input;
+
+  it.each([
+    { name: "an input without the item of present false as the satisfied row", row: "rule:limit-for-visits:satisfied", expected: { query: {}, cookie: { session: "a" } } },
+    { name: "the forbidden item without the item of present false as the violated row", row: "rule:limit-for-visits:violated:visits", expected: { query: {}, cookie: { session: "a", visits: 0 } } },
+    { name: "the item of present false with its base value as the row where the rule stays out of force", row: "rule:limit-for-visits:not-applied", expected: { query: { limit: 1 }, cookie: { session: "a", visits: 0 } } },
+    { name: "an input without the item of present true as the row where the rule stays out of force", row: "rule:theme-with-visits:not-applied", expected: { query: {}, cookie: { session: "a", beta: false } } },
+  ])("returns $name", ({ row: name, expected }) => {
+    expect(row(name)).toEqual(expected);
+  });
+});
+
+describe("outputRows of responses with text and bytes", () => {
+  const targets = (name: string) => [...new Set(matrix.outputRows(fixtureSpec(name)).map((row) => row.target))];
+
+  it.each([
+    { name: "rows of the text response and none of the response of bytes", fixture: "response.media", expected: ["rejected"] },
+    { name: "rows of each response with a JSON value or a text", fixture: "response.mixed", expected: ["accepted", "rejected", "rule:no-note-for-raw", "table"] },
+  ])("returns $name", ({ fixture, expected }) => {
+    expect(targets(fixture)).toEqual(expected);
+  });
+});
+
+describe("buildMatrix and edgeRows for integers with the format int64", () => {
+  const spec = fixtureSpec("numbers.int64");
+  const body = (name: string) => (matrix.buildMatrix(spec).find((entry) => entry.row === name)?.input as { body: object }).body;
+  const edge = (name: string) => matrix.edgeRows(spec).find((entry) => entry.row === name);
+
+  it.each([
+    { name: "the upper bound of 64 bits as a bigint", row: "value:amount:max", expected: { amount: 9223372036854775807n } },
+    { name: "the integer below it", row: "value:amount:max-1", expected: { amount: 9223372036854775806n } },
+    { name: "the integer above the lower bound of 64 bits", row: "value:amount:min+1", expected: { amount: -9223372036854775807n } },
+    { name: "the integer above a bound past the integers of a double", row: "value:limit:max+1", expected: { amount: -9223372036854775808n, limit: 9007199254740994 } },
+    { name: "the next multiple above an exclusive bound", row: "value:step:min+1", expected: { amount: -9223372036854775808n, step: 9007199254740995n } },
+    { name: "a member above the integers of a double", row: "value:kind:member-2", expected: { amount: -9223372036854775808n, kind: 9223372036854775807n } },
+  ])("returns $name", ({ row, expected }) => {
+    expect(body(row)).toEqual(expected);
+  });
+
+  it.each([
+    { name: "the largest integer of 64 bits as an accepted edge", row: "edge:after:largest-integer", value: 9223372036854775807n, expected: "accept" },
+    { name: "the integer above it as a rejected edge", row: "edge:after:above-largest-integer", value: 9223372036854775808n, expected: "reject" },
+    { name: "the smallest integer of 64 bits as an accepted edge", row: "edge:after:smallest-integer", value: -9223372036854775808n, expected: "accept" },
+    { name: "the integer below it as a rejected edge", row: "edge:after:below-smallest-integer", value: -9223372036854775809n, expected: "reject" },
+  ])("returns $name", ({ row, value, expected }) => {
+    expect([(edge(row)?.input as { query: { after: unknown } }).query.after, edge(row)?.expected]).toEqual([value, expected]);
+  });
+});

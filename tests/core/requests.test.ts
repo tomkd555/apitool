@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { parseSpec } from "../../src/core/load.js";
-import type { Pattern } from "../../src/core/patterns.js";
+import { buildMatrix } from "../../src/core/matrix.js";
+import { buildPatterns, type Pattern } from "../../src/core/patterns.js";
 import * as requests from "../../src/core/requests.js";
 import type { Json, Platform } from "../../src/core/schema.js";
+import { fixtureSpec } from "../helpers.js";
 
 const OUTPUT = `
 output:
@@ -690,5 +692,286 @@ ${OUTPUT}`);
   it("returns a case with each place of the definition down to the second folder", () => {
     const body = "folder%5Bname%5D=a&folder%5Bchildren%5D%5B0%5D%5Bname%5D=a&folder%5Bchildren%5D%5B1%5D%5Bname%5D=a";
     expect(requests.requestCases(spec, [accepted]).find((entry) => entry.request.body === body)?.status).toBe(200);
+  });
+});
+
+describe("requestsJson for a response with patternProperties", () => {
+  it("returns a sample body with one key under the sample name of the pattern", () => {
+    const spec = parseSpec(`endpoint: sample.check
+method: GET
+path: /sample
+output:
+  accepted: { status: 200, schema: { type: object, patternProperties: { "^x-": { type: integer, minimum: 3 } } } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+
+    expect(JSON.parse(requests.requestsJson(spec, [])).responses.accepted).toEqual({ "x-": 3 });
+  });
+});
+
+const COOKIED = parseSpec(`endpoint: sample.check
+method: GET
+path: /sample
+input:
+  cookie:
+    count: { required: false, schema: { type: integer } }
+    name: { required: false, schema: { type: string } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+
+describe("decodeRequest for the location cookie", () => {
+  const cookie = (text: string, header = "Cookie"): requests.WireRequest => ({ path: {}, query: {}, header: { [header]: text }, body: null });
+
+  it.each<{ name: string; request: requests.WireRequest; expected: Json }>([
+    { name: "an integer cookie read as JSON and a string cookie as received", request: cookie("count=1; name=1"), expected: { count: 1, name: "1" } },
+    { name: "no item for a request without the header", request: { path: {}, query: {}, header: {}, body: null }, expected: {} },
+    { name: "the cookies of a header named in lower case", request: cookie("count=1", "cookie"), expected: { count: 1 } },
+    { name: "the cookies between semicolons without spaces", request: cookie("count=1;name=a"), expected: { count: 1, name: "a" } },
+    { name: "the cookies without the spaces and tabs around them", request: cookie(" count=1 ;\tname=a\t"), expected: { count: 1, name: "a" } },
+    { name: "a space inside a text as received", request: cookie("name=a b"), expected: { name: "a b" } },
+    { name: "the last text of a name written twice", request: cookie("count=1; count=2"), expected: { count: 2 } },
+    { name: "no item for a part without an equals sign", request: cookie("count; name"), expected: {} },
+    { name: "the empty text for a part that ends with its equals sign", request: cookie("name="), expected: { name: "" } },
+    { name: "the text after the first equals sign", request: cookie("name=a=b"), expected: { name: "a=b" } },
+    { name: "the quotes around a text as received", request: cookie('name="a"'), expected: { name: '"a"' } },
+    { name: "a percent sequence as received", request: cookie("name=%41"), expected: { name: "%41" } },
+    { name: "no item for a name in another case", request: cookie("COUNT=1; Name=a"), expected: {} },
+    { name: "an integer cookie that is no JSON as a string", request: cookie("count=abc"), expected: { count: "abc" } },
+  ])("returns $name", ({ request, expected }) => {
+    expect(requests.decodeRequest(COOKIED, request)).toEqual({ cookie: expected });
+  });
+});
+
+describe("requestCases for the location cookie", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: GET
+path: /sample
+input:
+  cookie:
+    a: { required: true, schema: { type: string, minLength: 1 } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const base: Pattern = { id: "sample.check/P1", row: "base", input: { cookie: { a: "a" } }, expected: "accept", response: { status: 200 } };
+  const cases = () => requests.requestCases(spec, [base]);
+
+  it("returns the cookies of a pattern as one Cookie header", () => {
+    const [first] = requests.requestCases(spec, [{ ...base, input: { cookie: { a: "a", b: 1 } } }]);
+
+    expect(first?.request.header).toEqual({ Cookie: "a=a; b=1" });
+  });
+
+  it.each([
+    { name: "a text with a semicolon", value: "a;b" },
+    { name: "a text that starts with a space", value: " a" },
+    { name: "a text with a character outside ASCII", value: "\u3042" },
+  ])("returns no case for a pattern with $name in a cookie", ({ value }) => {
+    expect(requests.requestCases(spec, [{ ...base, input: { cookie: { a: value } } }])).toEqual([]);
+  });
+
+  it.each([
+    { name: "spaces and tabs around the part", header: { Cookie: " a=a\t" }, status: 200 },
+    { name: "empty parts around the cookie", header: { Cookie: ";a=a;" }, status: 200 },
+    { name: "a part without an equals sign after the cookie", header: { Cookie: "a=a; apitool" }, status: 200 },
+    { name: "the name alone", header: { Cookie: "a" }, status: 422 },
+    { name: "another text before the text of the cookie", header: { Cookie: "a=apitool_x; a=a" }, status: 200 },
+    { name: "another text after the text of the cookie", header: { Cookie: "a=a; a=apitool_x" }, status: 200 },
+    { name: "an equals sign at the end of the text", header: { Cookie: "a=a=" }, status: 200 },
+    { name: "quotes around the text", header: { Cookie: 'a="a"' }, status: 200 },
+    { name: "a percent sequence after the text", header: { Cookie: "a=a%41" }, status: 200 },
+    { name: "the name in upper case", header: { Cookie: "A=a" }, status: 422 },
+    { name: "the header named in lower case", header: { cookie: "a=a" }, status: 200 },
+    { name: "the empty header", header: { Cookie: "" }, status: 422 },
+    { name: "no header", header: {}, status: 422 },
+  ])("returns a case with $name", ({ header, status }) => {
+    expect(cases().find((entry) => JSON.stringify(entry.request.header) === JSON.stringify(header))?.status).toBe(status);
+  });
+});
+
+describe("decodeRequest for the item $root", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+input:
+  body:
+    $root: { required: true, schema: { type: array, items: { type: integer } } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+
+  it.each<{ name: string; body: string | null; expected: Json }>([
+    { name: "the JSON value of the body as the value of the location", body: "[1]", expected: { body: [1] } },
+    { name: "an object as the value of the location", body: '{"a":1}', expected: { body: { a: 1 } } },
+    { name: "no body for a request without a body", body: null, expected: {} },
+    { name: "no body for an empty body text", body: "", expected: {} },
+    { name: "no body for a text that is no JSON", body: "[", expected: {} },
+  ])("returns $name", ({ body, expected }) => {
+    expect(requests.decodeRequest(spec, { path: {}, query: {}, header: {}, body })).toEqual(expected);
+  });
+});
+
+describe("requestsJson for responses with text and bytes", () => {
+  it.each([
+    { name: "the Base64 text of the sample bytes for a response of bytes and a text for a text response", fixture: "response.media", expected: { accepted: "AP9h", rejected: "a" } },
+    { name: "a sample of each kind in the order of the responses", fixture: "response.mixed", expected: { accepted: { id: 0 }, rejected: "a", "rule:no-note-for-raw": "a", table: "a", archive: "AP9h" } },
+  ])("returns $name", ({ fixture, expected }) => {
+    expect(JSON.parse(requests.requestsJson(fixtureSpec(fixture), [])).responses).toEqual(expected);
+  });
+});
+
+describe("boundaryOf", () => {
+  it.each([
+    { name: "the boundary of a multipart type", type: "multipart/form-data; boundary=abc", expected: "abc" },
+    { name: "the boundary without its quotes", type: 'multipart/form-data; boundary="a b"', expected: "a b" },
+    { name: "the boundary among other parameters, without the spaces and tabs around it", type: "multipart/form-data;charset=utf-8 ;\tboundary=abc ; x=y", expected: "abc" },
+    { name: "the boundary for a type and a parameter name in another case", type: "Multipart/Form-Data; BOUNDARY=aBc", expected: "aBc" },
+    { name: "one quote as a boundary", type: 'multipart/form-data; boundary="', expected: '"' },
+    { name: "undefined for a type without a boundary", type: "multipart/form-data", expected: undefined },
+    { name: "undefined for an empty boundary", type: "multipart/form-data; boundary=", expected: undefined },
+    { name: "undefined for an empty boundary in quotes", type: 'multipart/form-data; boundary=""', expected: undefined },
+    { name: "undefined for a parameter whose name ends in boundary", type: "multipart/form-data; xboundary=abc", expected: undefined },
+    { name: "undefined for another type", type: "multipart/mixed; boundary=abc", expected: undefined },
+    { name: "undefined for a longer type name", type: "multipart/form-datax; boundary=abc", expected: undefined },
+  ])("returns $name", ({ type, expected }) => {
+    expect(requests.boundaryOf(type)).toBe(expected);
+  });
+});
+
+describe("decodeRequest for a multipart body", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+requestContentType: multipart/form-data
+input:
+  body:
+    file: { required: false, schema: { type: string, format: binary } }
+    title: { required: false, schema: { type: string } }
+    size: { required: false, schema: { type: integer } }
+    tags: { required: false, schema: { type: array, items: { type: integer } } }
+    files: { required: false, schema: { type: array, items: { type: string, format: binary } } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const part = (name: string, content: string, head = `Content-Disposition: form-data; name="${name}"`): string => `--b\r\n${head}\r\n\r\n${content}\r\n`;
+  const END = "--b--\r\n";
+  const sent = (body: string | null, more: Partial<requests.WireRequest> = {}): requests.WireRequest => ({ path: {}, query: {}, header: { "Content-Type": "multipart/form-data; boundary=b" }, body, ...more });
+
+  it.each<{ name: string; request: requests.WireRequest; expected: Json }>([
+    { name: "the text of a string part", request: sent(part("title", "1") + END), expected: { title: "1" } },
+    { name: "the JSON value of a part of another type", request: sent(part("size", "5") + END), expected: { size: 5 } },
+    { name: "the text of a part of another type that is no JSON", request: sent(part("size", "abc") + END), expected: { size: "abc" } },
+    { name: "the Base64 text of the bytes of a part of bytes", request: sent(part("file", "aaa") + END), expected: { file: "YWFh" } },
+    { name: "one element for each part of an array item", request: sent(part("tags", "1") + part("tags", "2") + END), expected: { tags: [1, 2] } },
+    { name: "an array of one element for one part of an array item", request: sent(part("tags", "1") + END), expected: { tags: [1] } },
+    { name: "the Base64 text of each part of an array of bytes", request: sent(part("files", "a") + part("files", "b") + END), expected: { files: ["YQ==", "Yg=="] } },
+    { name: "no field for a part of another name", request: sent(part("other", "a") + part("title", "a") + END), expected: { title: "a" } },
+    { name: "no field for a body without a part", request: sent(END), expected: {} },
+    { name: "the content with the line end before a line that starts with two hyphens", request: sent(part("title", "a\r\n--x") + END), expected: { title: "a\r\n--x" } },
+    { name: "the parts after the text before the first boundary line", request: sent(`aaa\r\n${part("title", "a")}${END}aaa`), expected: { title: "a" } },
+    { name: "the part under the first header Content-Disposition, in any case", request: sent(part("", "a", 'X: y\r\ncontent-disposition: Form-Data; filename="x"; name="title"\r\nContent-Disposition: form-data; name="size"') + END), expected: { title: "a" } },
+    { name: "the bytes of a body given as Base64 text", request: sent(btoa(part("file", "\u00ff") + END), { bytes: true }), expected: { file: "/w==" } },
+    { name: "the header of the content type found without regard to case", request: sent(part("title", "a") + END, { header: { "CONTENT-TYPE": "multipart/form-data; boundary=b" } }), expected: { title: "a" } },
+  ])("returns $name", ({ request, expected }) => {
+    expect(requests.decodeRequest(spec, request)).toEqual({ body: expected });
+  });
+
+  it.each<{ name: string; request: requests.WireRequest }>([
+    { name: "a request without a body", request: sent(null) },
+    { name: "an empty body", request: sent("") },
+    { name: "a second part of an item that is no array", request: sent(part("title", "a") + part("title", "b") + END) },
+    { name: "a part of text whose bytes are no UTF-8 text", request: sent(btoa(part("title", "\u00ff") + END), { bytes: true }) },
+    { name: "a request without the header of the content type", request: sent(part("title", "a") + END, { header: {} }) },
+    { name: "a body with another boundary", request: sent((part("title", "a") + END).replaceAll("--b", "--c")) },
+    { name: "a body without the last boundary line", request: sent(part("title", "a")) },
+    { name: "a boundary line with a space after the boundary", request: sent(part("title", "a").replace("--b\r\n", "--b \r\n") + END) },
+    { name: "line ends of one character", request: sent((part("title", "a") + END).replaceAll("\r\n", "\n")) },
+    { name: "a part without headers", request: sent(part("", "a", "") + END) },
+    { name: "a part without the header Content-Disposition", request: sent(part("", "a", "Content-Type: text/plain") + END) },
+    { name: "a part of another disposition than form-data", request: sent(part("", "a", 'Content-Disposition: attachment; name="title"') + END) },
+    { name: "a part without a name", request: sent(part("", "a", "Content-Disposition: form-data") + END) },
+    { name: "a part with a name outside quotes", request: sent(part("", "a", "Content-Disposition: form-data; name=title") + END) },
+    { name: "a part with a name of one quote", request: sent(part("", "a", 'Content-Disposition: form-data; name="') + END) },
+    { name: "a part whose name is no UTF-8 text", request: sent(btoa(part("\u00ff", "a") + END), { bytes: true }) },
+  ])("returns no body for $name", ({ request }) => {
+    expect(requests.decodeRequest(spec, request)).toEqual({});
+  });
+});
+
+describe("decodeRequest for a body of bytes", () => {
+  const spec = fixtureSpec("request.binary");
+  const sent = (body: string | null, bytes = false): requests.WireRequest => ({ path: { name: "a" }, query: {}, header: {}, body, ...(bytes ? { bytes: true as const } : {}) });
+
+  it.each<{ name: string; request: requests.WireRequest; expected: Json }>([
+    { name: "the Base64 text of the bytes of a text body in UTF-8", request: sent("a\u00e9"), expected: { body: "YcOp" } },
+    { name: "the Base64 text of a body given as bytes", request: sent("AP9h", true), expected: { body: "AP9h" } },
+    { name: "no body for a request without a body", request: sent(null), expected: {} },
+    { name: "no body for an empty body", request: sent(""), expected: {} },
+  ])("returns $name", ({ request, expected }) => {
+    expect(requests.decodeRequest(spec, request)).toEqual({ path: { name: "a" }, header: {}, ...(expected as object) });
+  });
+});
+
+describe("requestCases for bodies of parts and of bytes", () => {
+  const casesOf = async (name: string): Promise<requests.RequestCase[]> => {
+    const spec = fixtureSpec(name);
+    return requests.requestCases(spec, await buildPatterns(spec, buildMatrix(spec)));
+  };
+
+  it.each([
+    { name: "the first request as bytes for a body of bytes", fixture: "request.binary", read: (cases: requests.RequestCase[]) => [cases[0]?.request.body, cases[0]?.request.bytes], expected: ["AP9h", true] },
+    {
+      name: "an accepted text body with the mark base64 for a body of bytes",
+      fixture: "request.binary",
+      read: (cases: requests.RequestCase[]) => cases.filter((entry) => entry.base64).map((entry) => [entry.request.body, entry.response, (entry.input as { body: Json }).body]),
+      expected: [["a\u00e9", "accepted", "YcOp"]],
+    },
+    { name: "the first request as bytes for a part of bytes", fixture: "request.multipart", read: (cases: requests.RequestCase[]) => cases[0]?.request.bytes, expected: true },
+    {
+      name: "an accepted and a rejected text body with the mark base64 for a multipart body",
+      fixture: "request.multipart",
+      read: (cases: requests.RequestCase[]) => cases.filter((entry) => entry.base64).map((entry) => entry.response),
+      expected: ["accepted", "rejected"],
+    },
+    { name: "no request of bytes with the mark base64", fixture: "request.multipart", read: (cases: requests.RequestCase[]) => cases.filter((entry) => entry.base64 && entry.request.bytes), expected: [] },
+    {
+      name: "the content type with the boundary on a built multipart request",
+      fixture: "request.multipart",
+      read: (cases: requests.RequestCase[]) => cases[0]?.request.header,
+      expected: { "Content-Type": "multipart/form-data; boundary=apitool" },
+    },
+  ])("returns $name", async ({ fixture, read, expected }) => {
+    expect(read(await casesOf(fixture))).toEqual(expected);
+  });
+});
+
+describe("decodeRequest and requestsJson for integers with the format int64", () => {
+  const spec = fixtureSpec("numbers.int64");
+  const sent = (after: string, body: string): requests.WireRequest => ({ path: { account: "1" }, query: { after }, header: {}, body });
+
+  it.each<{ name: string; request: requests.WireRequest; expected: Json }>([
+    { name: "every digit of an integer in the text of a query item", request: sent("9223372036854775807", "{}"), expected: { path: { account: 1 }, query: { after: 9223372036854775807n }, body: {} } },
+    { name: "every digit of an integer in a JSON body", request: sent("0", '{"amount":9007199254740993}'), expected: { path: { account: 1 }, query: { after: 0 }, body: { amount: 9007199254740993n } } },
+  ])("returns $name", ({ request, expected }) => {
+    expect(requests.decodeRequest(spec, request)).toEqual(expected);
+  });
+
+  it("writes every digit of the integers into the request case file", async () => {
+    const text = requests.requestsJson(spec, await buildPatterns(spec, buildMatrix(spec)));
+
+    expect(text).toContain('"amount": -9223372036854775808');
+  });
+});
+
+describe("requestCases for a number item beside an integer with the format int64", () => {
+  it("returns an accepted case whose number item carries an integer that no double holds", async () => {
+    const spec = fixtureSpec("numbers.int64");
+    const cases = requests.requestCases(spec, await buildPatterns(spec, buildMatrix(spec)));
+
+    expect(cases.filter((entry) => entry.request.query.ratio === "9007199254740993").map((entry) => [entry.response, (entry.input as { query: { ratio: unknown } }).query.ratio])).toEqual([["accepted", 9007199254740993n]]);
   });
 });

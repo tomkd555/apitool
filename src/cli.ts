@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { toText } from "./core/json.js";
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { ApitoolError, type ErrorItem } from "./core/errors.js";
@@ -87,7 +88,7 @@ async function main(argv: string[]): Promise<number> {
     throw argumentError(`There is no operation named "${command}". Run "apitool --help" to list the operations.`);
   }
   const result = await runOperation(name as OperationName, operationArgs(name as OperationName, rest));
-  process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  process.stdout.write(`${toText(result, 2)}\n`);
   return name === "verify" && result.match === false ? 1 : 0;
 }
 
@@ -97,7 +98,7 @@ main(process.argv.slice(2)).then(
   },
   (e: unknown) => {
     const errors: ErrorItem[] = e instanceof ApitoolError ? e.errors : [{ code: "argument", message: e instanceof Error ? e.message : String(e) }];
-    process.stderr.write(`${JSON.stringify({ errors }, null, 2)}\n`);
+    process.stderr.write(`${toText({ errors }, 2)}\n`);
     process.exitCode = 1;
   },
 );

@@ -158,4 +158,57 @@ describe("edgeChoices", () => {
 
     expect(expected.map(([text]) => [text, found.get(text)])).toEqual(expected);
   });
+
+  const open: Schema = { type: "object", properties: [], required: [], patternProperties: [{ pattern: "^x-", schema: { type: "string", minLength: 1 }, sample: "x-" }] };
+  const closed: Schema = {
+    type: "object",
+    properties: [],
+    required: [],
+    additionalProperties: false,
+    patternProperties: [{ pattern: "^[a-z]+_at$", schema: { type: "string", minLength: 2 }, sample: "a_at" }],
+  };
+  const judged: Schema = {
+    type: "object",
+    properties: [],
+    required: [],
+    additionalProperties: { type: "boolean" },
+    patternProperties: [{ pattern: "^n[0-9]$", schema: { type: "number", nullable: true }, sample: "n0" }],
+  };
+
+  it.each<{ name: string; schema: Schema; expected: { value: unknown; valid: boolean; keyword?: string; at?: string } }>([
+    { name: "a name with a letter before the match as a name outside the patterns", schema: open, expected: { value: { "xx-": "" }, valid: true } },
+    { name: "a name with a letter after the match as a name of the pattern", schema: open, expected: { value: { "x-x": "" }, valid: false, keyword: "minLength", at: ".x-x" } },
+    { name: "a name with a repetition one above its lower bound as a name of the pattern", schema: closed, expected: { value: { aa_at: "aa" }, valid: true } },
+    { name: "a name with a letter after the end of the pattern as a name that no schema allows", schema: closed, expected: { value: { a_atx: "aa" }, valid: false, keyword: "additionalProperties" } },
+    { name: "a name at the end of a character range as a name of the pattern", schema: judged, expected: { value: { n9: null }, valid: true } },
+    { name: "a name with a letter before the start of the pattern under the schema of the other properties", schema: judged, expected: { value: { xn0: null }, valid: false, keyword: "type", at: ".xn0" } },
+  ])("returns an object with $name", ({ schema, expected }) => {
+    expect(edges.edgeChoices(schema).map(({ kind: _kind, ...rest }) => rest)).toContainEqual(expected);
+  });
+
+  it.each<{ name: string; schema: Schema; left: string }>([
+    {
+      name: "a name that a second pattern matches",
+      schema: {
+        type: "object",
+        properties: [],
+        required: [],
+        patternProperties: [
+          { pattern: "^a", schema: { type: "string" }, sample: "a" },
+          { pattern: "^ab", schema: { type: "integer" }, sample: "ab" },
+        ],
+      },
+      left: "abx",
+    },
+    {
+      name: "a name that properties declares",
+      schema: { type: "object", properties: [{ name: "xa", schema: { type: "boolean" } }], required: [], patternProperties: [{ pattern: "^a", schema: { type: "string" }, sample: "a" }] },
+      left: "xa",
+    },
+  ])("leaves out $name", ({ schema, left }) => {
+    const names = edges.edgeChoices(schema).flatMap((choice) => Object.keys(Object(choice.value)));
+
+    expect(names).toContain("ax");
+    expect(names).not.toContain(left);
+  });
 });

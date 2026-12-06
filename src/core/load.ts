@@ -1,5 +1,6 @@
 import { type Document, isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 import { decCmp, decIsMultiple, decOf, decParse, decSignificantDigits, MAX_SAFE } from "./decimal.js";
+import { numOf } from "./json.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, isWellFormed } from "./judge.js";
 import { asciiLower, handlerProblems, HEADER_NAME } from "./requests.js";
@@ -7,6 +8,7 @@ import { compilePattern, parsePattern, PatternSyntaxError } from "./regex.js";
 import {
   ANNOTATION_KEYS,
   API_KEY_PLACES,
+  type AnySchema,
   type ArraySchema,
   type Common,
   type Definition,
@@ -26,15 +28,25 @@ import {
   OAUTH_FLOWS,
   type OAuthFlow,
   type ObjectSchema,
+  INT64_MAX,
+  INT64_MIN,
+  isInt64,
   JSON_TYPE,
+  MULTIPART_TYPE,
+  type Num,
+  isBinary,
+  partSchema,
+  TEXT_TYPE,
+  BINARY_TYPE,
   type NamedOutput,
   type OutputDef,
   type ResponseDef,
   type ResponseHeader,
   type Platform,
   PLATFORMS,
+  ROOT,
+  rootItem,
   type Rule,
-  type Scalar,
   isScalarSchema,
   type Schema,
   type SecurityScheme,
@@ -47,7 +59,8 @@ import {
   decodedItems,
 } from "./schema.js";
 import { fits, NO_WAY, schemasOf } from "./depth.js";
-import { baseValue, hasValidBase, validValues } from "./values.js";
+import { baseValue, hasValidBase, outsideName, validValues } from "./values.js";
+import { patternCandidates } from "./edges.js";
 
 /** A key of a mapping, or the index of a sequence element. */
 type Segment = string | number;
@@ -80,16 +93,18 @@ const DEFINITION_NAME = /^[A-Z][A-Za-z0-9]*$/;
 const DECIMAL = /^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/;
 
 const SCHEMA_KEYS: Record<(typeof TYPES)[number], string[]> = {
-  string: ["type", "minLength", "maxLength", "enum", "pattern", "format"],
-  integer: ["type", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "enum", "format"],
-  number: ["type", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "enum", "format"],
-  boolean: ["type"],
+  string: ["type", "minLength", "maxLength", "enum", "pattern", "format", "const"],
+  integer: ["type", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "enum", "format", "const"],
+  number: ["type", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "enum", "format", "const"],
+  boolean: ["type", "const"],
   array: ["type", "minItems", "maxItems", "uniqueItems", "items"],
-  object: ["type", "properties", "required", "additionalProperties"],
+  object: ["type", "properties", "required", "additionalProperties", "patternProperties", "minProperties", "maxProperties"],
   any: ["type"],
 };
 const TEXT_MESSAGE = (key: string): string => `Write "${key}" as a string of at least one character.`;
 const FLAG_MESSAGE = (key: string): string => `Write true or false for "${key}".`;
+const CONST_MESSAGE = 'Write a "const" that meets the other keywords of the schema.';
+const ONE_OF_TWO_MESSAGE = 'Write either "enum" or "const" in one schema.';
 
 function formatLocation(path: Path): string {
   let out = "";
@@ -289,7 +304,8 @@ class Loader {
     const schema: NumericSchema = { type };
     const before = this.errors.length;
     this.formatHint(schema, lookup(map, "format"), path);
-    const keys = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"] as const;
+    const keys = ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "const"] as const;
+    const wide = isInt64(schema);
     for (const key of keys) {
       const value = lookup(map, key);
       if (value === undefined) continue;
@@ -298,6 +314,10 @@ class Loader {
       const exact = text !== undefined && DECIMAL.test(text) ? written(text) : undefined;
       if (typeof value !== "number" || !Number.isFinite(value)) {
         this.error([...path, key], `Write a number for "${key}".`);
+      } else if (wide && key !== "multipleOf") {
+        // The text gives the integer itself, where the double of YAML holds the nearest one.
+        if (exact === undefined || exact.s !== 0 || exact.m < INT64_MIN || exact.m > INT64_MAX) this.error([...path, key], `Write "${key}" of an integer of the format int64 as a decimal integer from ${INT64_MIN} to ${INT64_MAX}.`);
+        else schema[key] = numOf(exact.m);
       } else if (type === "integer" && (!Number.isInteger(value) || Math.abs(value) > MAX_SAFE || exact === undefined || decCmp(exact, decOf(value)) !== 0)) {
         this.error([...path, key], `Write "${key}" of an integer as a decimal integer with an absolute value of at most ${MAX_SAFE}.`);
       } else if (type === "number" && (exact === undefined || decCmp(exact, decOf(value)) !== 0 || decSignificantDigits(exact) > 15)) {
@@ -331,16 +351,30 @@ class Loader {
     }
     const lower = schema.minimum ?? schema.exclusiveMinimum;
     const upper = schema.maximum ?? schema.exclusiveMaximum;
-    const members = lookup(map, "enum");
+    const listed = lookup(map, "enum");
+    // A member of an integer of the format int64 is the integer that the file writes.
+    const members =
+      wide && Array.isArray(listed)
+        ? listed.map((member: unknown, index): unknown => {
+            const text = this.source([...path, "enum", index]);
+            const exact = typeof member === "number" && text !== undefined && DECIMAL.test(text) ? written(text) : undefined;
+            return exact !== undefined && exact.s === 0 ? numOf(exact.m) : member;
+          })
+        : listed;
     if (members !== undefined) {
-      if (!Array.isArray(members) || members.length === 0 || members.some((member) => typeof member !== "number") || new Set(members).size !== members.length) {
+      if (!Array.isArray(members) || members.length === 0 || members.some((member) => typeof member !== "number" && typeof member !== "bigint") || new Set(members).size !== members.length) {
         this.error([...path, "enum"], `Write "enum" as a list of one or more distinct ${type === "integer" ? "integers" : "numbers"}.`);
-      } else if (this.errors.length === before && !(lower !== undefined && upper !== undefined && lower > upper)) {
-        (members as number[]).forEach((member, index) => {
+      } else if (this.errors.length === before && schema.const === undefined && !(lower !== undefined && upper !== undefined && lower > upper)) {
+        (members as Num[]).forEach((member, index) => {
           if (findViolation(schema, member) !== null) this.error([...path, "enum", index], 'Write members of "enum" that meet the other keywords of the schema.');
         });
-        schema.enum = members as number[];
+        schema.enum = members as Num[];
       }
+    }
+    if (schema.const !== undefined && members !== undefined) {
+      this.error([...path, "const"], ONE_OF_TWO_MESSAGE);
+    } else if (schema.const !== undefined && this.errors.length === before && findViolation({ ...schema, const: undefined }, schema.const) !== null) {
+      this.error([...path, "const"], CONST_MESSAGE);
     }
     if (lower !== undefined && upper !== undefined && lower > upper) {
       this.error(path, "Write an upper bound that is at least the lower bound.");
@@ -416,6 +450,14 @@ class Loader {
     if (FORMATS.includes(format as never)) schema.format = format as StringSchema["format"];
     else this.formatHint(schema, format, path);
 
+    const fixed = lookup(map, "const");
+    if (fixed !== undefined) {
+      if (typeof fixed !== "string") this.error([...path, "const"], 'Write a string for "const" of a string.');
+      else if (members !== undefined) this.error([...path, "const"], ONE_OF_TWO_MESSAGE);
+      else if (this.errors.length === before && findViolation(schema, fixed) !== null) this.error([...path, "const"], CONST_MESSAGE);
+      else schema.const = fixed;
+    }
+
     const read = this.errors.length === before;
     (schema.enum ?? []).forEach((member, index) => {
       if (read && findViolation({ ...schema, enum: [member] }, member) !== null) {
@@ -441,6 +483,12 @@ class Loader {
       }
     }
     return schema;
+  }
+
+  private booleanSchema(map: YamlMap, path: Path): Schema {
+    const fixed = lookup(map, "const");
+    if (fixed !== undefined && typeof fixed !== "boolean") this.error([...path, "const"], FLAG_MESSAGE("const"));
+    return typeof fixed === "boolean" ? { type: "boolean", const: fixed } : { type: "boolean" };
   }
 
   /** The context of a schema inside the schema of `ctx`. */
@@ -519,7 +567,66 @@ class Loader {
     } else if (additional === false) {
       schema.additionalProperties = false;
     }
+    const rawPatterns = lookup(map, "patternProperties");
+    if (rawPatterns !== undefined) {
+      const patterns = this.patternProperties(rawPatterns, [...path, "patternProperties"], schema, ctx);
+      if (patterns) schema.patternProperties = patterns;
+      else complete = false;
+    }
+    const minProperties = this.integer(map, "minProperties", path, 0, MAX_SAFE);
+    const maxProperties = this.integer(map, "maxProperties", path, 0, MAX_SAFE);
+    if (minProperties !== undefined) schema.minProperties = minProperties;
+    if (maxProperties !== undefined) schema.maxProperties = maxProperties;
+    if (minProperties !== undefined && maxProperties !== undefined && minProperties > maxProperties) {
+      this.error([...path, "maxProperties"], 'Write a value of at least minProperties for "maxProperties".');
+    } else if (complete && ctx.input && (minProperties !== undefined || maxProperties !== undefined)) {
+      // The test values hold each optional property beside the required ones, and the base value needs its properties read.
+      this.later(() => {
+        const optional = schema.properties.length > schema.required.length ? 1 : 0;
+        const held = schema.required.length + optional;
+        if (maxProperties !== undefined && held > maxProperties) {
+          this.error([...path, "maxProperties"], `Write a value of at least ${held} for "maxProperties": the required properties${optional === 1 ? " and one optional property" : ""} of the schema.`);
+        } else if (!hasValidBase(schema)) {
+          this.error(path, "No object meets the keywords of the schema together.");
+        }
+      });
+    }
     return complete ? schema : undefined;
+  }
+
+  /** Reads `patternProperties` of the object `holder`: a pattern maps to the schema of the properties whose name matches it. */
+  private patternProperties(raw: unknown, path: Path, holder: ObjectSchema, ctx: SchemaContext): ObjectSchema["patternProperties"] | undefined {
+    const before = this.errors.length;
+    const map = this.map(raw, path);
+    if (map?.size === 0) this.error(path, 'Write one or more patterns in "patternProperties".');
+    const out: NonNullable<ObjectSchema["patternProperties"]> = [];
+    for (const [pattern, rawSchema] of map ? entries(map) : []) {
+      const at = [...path, pattern];
+      const schema = this.schema(rawSchema, at, this.inner(ctx));
+      let compiled: RegExp;
+      try {
+        parsePattern(pattern);
+        compiled = compilePattern(pattern);
+      } catch (e) {
+        const detail = e instanceof PatternSyntaxError ? `At character ${e.index + 1}: ${e.message}` : String(e);
+        this.error(at, `A pattern of "patternProperties" uses syntax outside the supported subset. ${detail}`);
+        continue;
+      }
+      const declared = holder.properties.find((property) => compiled.test(property.name));
+      // The name stands for the pattern in the test values: the key `__proto__` matches no pattern for the validators.
+      const sample = patternCandidates(pattern).map(([, text]) => text as string).find((text) => text !== "" && text !== "__proto__" && isWellFormed(text) && compiled.test(text));
+      if (declared !== undefined) {
+        this.error(at, `Write patterns that match no name of "properties". This one matches "${declared.name}".`);
+      } else if (sample === undefined) {
+        this.error(at, "apitool finds no property name that matches this pattern. Write a pattern that a name of one or more characters matches.");
+      } else if (schema) {
+        out.push({ pattern, schema, sample });
+      }
+    }
+    if (this.errors.length === before && outsideName({ ...holder, patternProperties: out }) === undefined) {
+      this.error(path, 'The patterns match every property name that apitool tries. Write the schema of every other property under "additionalProperties".');
+    }
+    return this.errors.length === before ? out : undefined;
   }
 
   /** Runs `step`, which judges a value by a schema, once no definition is under way and every schema has its keys. */
@@ -572,6 +679,11 @@ class Loader {
       for (const done of [...this.sources.keys()].filter((known) => batch.includes(known))) {
         const read = side.get(done);
         if (read && !fits(read, NO_WAY, 1)) this.error(["definitions", done], "No value of finite size meets the definition. Take a property that leads back to it out of \"required\", or write 0 for \"minItems\".");
+        // A value would meet such a schema exactly when it fails it.
+        const circular = read && schemasOf(read).some((part) => part.type === "any" && part.not !== undefined && schemasOf(part.not).includes(part));
+        if (circular) this.error(["definitions", done], 'A schema under "not" leads back to itself. Write the schema under "not" without the "$ref" that leads back.');
+        // No step may judge a value by such a schema: the verdict would never end.
+        if (circular) this.pending.splice(0);
       }
       this.pending.splice(0).forEach((step) => step());
     }
@@ -629,6 +741,8 @@ class Loader {
         if (member.type !== "object") this.error(at, 'Write an object schema, or a "$ref" to one, for a member of "allOf".');
         else if (member.nullable) this.error(at, 'Write "nullable" beside "allOf". A member of "allOf" takes none.');
         else if (member.additionalProperties !== undefined) this.error(at, 'Leave "additionalProperties" out of a member of "allOf".');
+        else if (member.minProperties !== undefined || member.maxProperties !== undefined) this.error(at, 'Leave "minProperties" and "maxProperties" out of a member of "allOf".');
+        else if (member.patternProperties !== undefined) this.error(at, 'Leave "patternProperties" out of a member of "allOf".');
         else joined.push(member);
       });
       for (const member of joined) {
@@ -720,6 +834,23 @@ class Loader {
     }
   }
 
+  /** Reads a schema written as `not`: a value of any type that fails the schema under the key. */
+  private not(raw: YamlMap, path: Path, ctx: SchemaContext): Schema | undefined {
+    const before = this.errors.length;
+    this.map(raw, path, ["not", ...ANNOTATION_KEYS]);
+    if (ctx.itemExamples?.value !== undefined) this.error(ctx.itemExamples.path, 'Write "examples" for an item that has a pattern.');
+    const inner = this.schema(lookup(raw, "not"), [...path, "not"], this.inner(ctx));
+    const schema: AnySchema = { type: "any" };
+    this.annotations(raw, path, schema);
+    if (!inner || this.errors.length > before) return undefined;
+    schema.not = inner;
+    this.later(() => {
+      if (ctx.input && !hasValidBase(schema)) this.error(path, 'Each value that apitool tries meets the schema under "not", so the schema has no test value.');
+      else this.values(raw, path, schema);
+    });
+    return schema;
+  }
+
   /** Reads `title`, `description`, the marks and `nullable` of `raw`, and returns the ones the file holds. */
   private annotations(raw: YamlMap, path: Path, schema: Schema): Partial<Common> {
     const own: Partial<Common> = {};
@@ -764,6 +895,7 @@ class Loader {
     if (lookup(raw, "allOf") !== undefined) return this.allOf(raw, path, ctx);
     const union = (["anyOf", "oneOf"] as const).find((key) => lookup(raw, key) !== undefined);
     if (union !== undefined) return this.union(raw, union, path, ctx);
+    if (lookup(raw, "not") !== undefined) return this.not(raw, path, ctx);
     const type = lookup(raw, "type");
     if (!TYPES.includes(type as never)) {
       this.error(
@@ -785,7 +917,7 @@ class Loader {
     let schema: Schema | undefined;
     if (typeName === "string") schema = this.stringSchema(raw, path, ctx);
     else if (typeName === "integer" || typeName === "number") schema = this.numericSchema(raw, typeName, path, ctx);
-    else if (typeName === "boolean") schema = { type: "boolean" };
+    else if (typeName === "boolean") schema = this.booleanSchema(raw, path);
     else if (typeName === "array") schema = this.arraySchema(raw, path, ctx);
     else if (typeName === "any") schema = { type: "any" };
     else schema = this.objectSchema(raw, path, ctx);
@@ -846,12 +978,21 @@ class Loader {
     if (headers.length > 0) def.headers = headers;
     const contentType = lookup(map, "contentType");
     if (contentType !== undefined) {
-      if (typeof contentType !== "string" || !(contentType === JSON_TYPE || JSON_SUFFIX_TYPE.test(contentType))) {
-        this.error([...path, "contentType"], `Write ${JSON_TYPE} or a media type that ends in +json for "contentType".`);
+      const plain = contentType === TEXT_TYPE || contentType === BINARY_TYPE;
+      if (typeof contentType !== "string" || !(contentType === JSON_TYPE || JSON_SUFFIX_TYPE.test(contentType) || plain)) {
+        this.error([...path, "contentType"], `Write ${JSON_TYPE}, a media type that ends in +json, ${TEXT_TYPE} or ${BINARY_TYPE} for "contentType".`);
       } else if (rawSchema === undefined) {
         this.error([...path, "contentType"], 'Write "contentType" for a response with a "schema".');
       } else {
         def.contentType = contentType;
+        const body = def.schema;
+        // The callback returns the text or the bytes themselves, so the schema holds nothing that JSON alone can write.
+        const keywords = body?.type === "string" && (body.minLength ?? body.maxLength ?? body.enum ?? body.pattern ?? body.format ?? body.const) !== undefined;
+        if (contentType === TEXT_TYPE && body && (body.type !== "string" || body.nullable)) {
+          this.error([...path, "schema"], `Write a schema of the type string without "nullable" for a response of the content type ${TEXT_TYPE}.`);
+        } else if (contentType === BINARY_TYPE && body && (body.type !== "string" || body.nullable || keywords || (body.formatHint ?? "binary") !== "binary")) {
+          this.error([...path, "schema"], `Write "{ type: string }" or "{ type: string, format: binary }" as the schema of a response of the content type ${BINARY_TYPE}.`);
+        }
       }
     }
     return this.errors.length === before ? def : undefined;
@@ -1027,7 +1168,14 @@ class Loader {
           input: true,
           itemExamples: { value: lookup(itemDef, "examples"), path: [...path, "examples"] },
         });
-        if (schema && typeof required === "boolean") {
+        if (name === ROOT && location !== "body") {
+          this.error(path, 'Write the item "$root" under body: its schema is the schema of the whole body.');
+        } else if (name === ROOT && required === false) {
+          this.error([...path, "required"], 'Write true for "required" of the item "$root".');
+        }
+        if (schema && location === "cookie" && !isScalarSchema(schema)) {
+          this.error([...path, "schema"], "Write a schema of the type string, integer, number or boolean for an item under cookie.");
+        } else if (schema && typeof required === "boolean") {
           const item: Item = { name, location: location as Location, required, schema };
           if (typeof description === "string") item.description = description;
           if (typeof deprecated === "boolean") item.deprecated = deprecated;
@@ -1048,6 +1196,13 @@ class Loader {
         }
       }
     }
+    const beside = items.filter((item) => item.location === "body" && item.name !== ROOT);
+    if (beside.length > 0 && items.some((item) => item.location === "body" && item.name === ROOT)) {
+      this.error(["input", "body", (beside[0] as Item).name], 'Write the item "$root" as the one item under body.');
+    }
+    // The handlers read the items of the location cookie from that header.
+    const cookieHeader = locations.includes("cookie") ? items.find((item) => item.location === "header" && asciiLower(item.name) === "cookie") : undefined;
+    if (cookieHeader) this.error(["input", "header", cookieHeader.name], 'Write the cookies of the header "Cookie" as items under "cookie".');
     if (pathTemplate !== undefined && this.errors.length === 0) {
       for (const match of pathTemplate.matchAll(/\{([^{}]*)\}/g)) {
         if (!items.some((item) => item.location === "path" && item.name === match[1])) {
@@ -1098,16 +1253,34 @@ class Loader {
         const item = items.find((candidate) => candidate.name === name);
         if (!item) {
           this.error(at, `"${name}" in "when" matches no item directly under a location.`);
+        } else if (name === ROOT) {
+          this.error(at, 'Write items other than "$root" in "when".');
+        } else if (isMapValue(value)) {
+          this.map(value, at, ["present"]);
+          const present = lookup(value, "present");
+          if (typeof present !== "boolean") {
+            this.error([...at, "present"], FLAG_MESSAGE("present"));
+          } else if (item.required) {
+            this.error(at, `Write an optional item with "present" in "when". "${name}" is a required item.`);
+          } else if (findViolation(item.schema, null) === null) {
+            this.error(at, `Write an item whose schema rejects null with "present" in "when". "${name}" takes null.`);
+          } else {
+            use(name, at);
+            when.push({ item: name, present });
+          }
         } else if (!isScalarSchema(item.schema)) {
           this.error(at, 'Write an item of type string, integer, number or boolean in "when".');
-        } else if (
-          (typeof value !== "string" && typeof value !== "number" && typeof value !== "boolean") ||
-          findViolation(item.schema, value) !== null
-        ) {
-          this.error(at, `Write a valid value of the item "${name}" in "when".`);
         } else {
-          use(name, at);
-          when.push({ item: name, value: value as Scalar });
+          // The value of an integer of the format int64 is the integer that the file writes.
+          const text = isInt64(item.schema) && typeof value === "number" ? this.source(at) : undefined;
+          const exact = text !== undefined && DECIMAL.test(text) ? written(text) : undefined;
+          const read: unknown = exact !== undefined && exact.s === 0 ? numOf(exact.m) : value;
+          if ((typeof read !== "string" && typeof read !== "number" && typeof read !== "bigint" && typeof read !== "boolean") || findViolation(item.schema, read) !== null) {
+            this.error(at, `Write a valid value of the item "${name}" in "when".`);
+          } else {
+            use(name, at);
+            when.push({ item: name, value: read });
+          }
         }
       }
 
@@ -1128,6 +1301,9 @@ class Loader {
             this.error(at, `Write optional items in "${key}". "${name}" is a required item.`);
           } else if (item.schema.nullable) {
             this.error(at, `Write items without "nullable" in "${key}". "${name}" is a nullable item.`);
+          } else if (findViolation(item.schema, null) === null) {
+            // A validator cannot tell null from a missing item, so the item of a rule has a schema that rejects null.
+            this.error(at, `Write items whose schema rejects null in "${key}". "${name}" takes null.`);
           } else {
             use(name, at);
             names.push(name);
@@ -1166,6 +1342,7 @@ class Loader {
       "tags",
       "deprecated",
       "security",
+      "servers",
       "requestContentType",
       "combination",
       "language",
@@ -1213,7 +1390,12 @@ class Loader {
     const deprecated = lookup(root, "deprecated");
     if (deprecated !== undefined && typeof deprecated !== "boolean") this.error(["deprecated"], FLAG_MESSAGE("deprecated"));
     const security = this.security(root);
-    const requestContentType = lookup(root, "requestContentType") === undefined ? JSON_TYPE : this.member(root, "requestContentType", [], [JSON_TYPE, FORM_TYPE]);
+    const servers = this.texts(root, "servers", []);
+    if (servers?.length === 0) this.error(["servers"], 'Write one or more URLs in "servers".');
+    servers?.forEach((url, index) => {
+      if (/[\s{}]/.test(url)) this.error(["servers", index], 'Write a URL without white space, "{" and "}" in "servers".');
+    });
+    const requestContentType = lookup(root, "requestContentType") === undefined ? JSON_TYPE : this.member(root, "requestContentType", [], [JSON_TYPE, FORM_TYPE, MULTIPART_TYPE, BINARY_TYPE]);
 
     const rawDefinitions = lookup(root, "definitions");
     const written = rawDefinitions === undefined ? undefined : this.map(rawDefinitions, ["definitions"]);
@@ -1302,15 +1484,39 @@ class Loader {
     if (tags !== undefined) spec.tags = tags;
     if (typeof deprecated === "boolean") spec.deprecated = deprecated;
     if (security !== undefined) spec.security = security;
+    if (servers !== undefined) spec.servers = servers;
     if (definitions.length > 0) spec.definitions = definitions;
     if (requestContentType === FORM_TYPE) {
-      if (locations.includes("body")) spec.requestContentType = FORM_TYPE;
+      if (rootItem(spec)) this.error(["input", "body", ROOT], 'Write the item "$root" for a body of JSON. A form body has its fields as items.');
+      else if (locations.includes("body")) spec.requestContentType = FORM_TYPE;
       else this.error(["requestContentType"], 'Write "requestContentType" for a spec with "body" under "input".');
+    }
+    const bodyItems = items.filter((item) => item.location === "body");
+    // A handler gives the bytes of a part or of a body as Base64 text, which the keywords of a string cannot judge.
+    const bytes = (schema: Schema): boolean =>
+      isBinary(schema) && schema.type === "string" && !schema.nullable && (schema.minLength ?? schema.maxLength ?? schema.enum ?? schema.pattern ?? schema.format ?? schema.const) === undefined;
+    const BYTES_MESSAGE = 'Write "{ type: string, format: binary }" without other keywords for bytes.';
+    if (requestContentType === MULTIPART_TYPE) {
+      const typed = items.find((item) => item.location === "header" && asciiLower(item.name) === "content-type");
+      if (rootItem(spec)) this.error(["input", "body", ROOT], 'Write the parts of a multipart body as items. The item "$root" stands for a body of JSON or of bytes.');
+      else if (!locations.includes("body")) this.error(["requestContentType"], 'Write "requestContentType" for a spec with "body" under "input".');
+      else if (typed) this.error(["input", "header", typed.name], 'Leave the header "Content-Type" out of the items of a spec with a multipart body. The handler reads the boundary from it.');
+      else spec.requestContentType = MULTIPART_TYPE;
+      for (const item of bodyItems) {
+        if (isBinary(partSchema(item)) && !bytes(partSchema(item))) this.error(["input", "body", item.name, "schema"], BYTES_MESSAGE);
+      }
+    }
+    if (requestContentType === BINARY_TYPE) {
+      const whole = rootItem(spec);
+      if (!whole) this.error(["requestContentType"], `Write the item "$root" under "body" for the "requestContentType" ${BINARY_TYPE}.`);
+      else if (!bytes(whole.schema)) this.error(["input", "body", ROOT, "schema"], BYTES_MESSAGE);
+      else spec.requestContentType = BINARY_TYPE;
     }
     // The decoding rule reads the text of a place by the one type of its schema.
     for (const item of decodedItems(spec)) {
-      if (schemasOf(item.schema).some((part) => part.type === "anyOf" || part.type === "oneOf")) {
-        this.error(["input", item.location, item.name, "schema"], 'Write the schema of a form field and of an item of the style deepObject without "anyOf" and "oneOf".');
+      const read = (part: Schema): boolean => part.type === "anyOf" || part.type === "oneOf" || (part.type === "any" && part.not !== undefined) || (part.type === "object" && part.patternProperties !== undefined);
+      if (schemasOf(item.schema).some(read)) {
+        this.error(["input", item.location, item.name, "schema"], 'Write the schema of a form field and of an item of the style deepObject without "anyOf", "oneOf", "not" and "patternProperties".');
       }
     }
     if (this.errors.length > 0) return undefined;

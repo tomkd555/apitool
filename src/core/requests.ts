@@ -1,11 +1,30 @@
+import { fromText, toText } from "./json.js";
 import type { ErrorItem } from "./errors.js";
-import { fieldText, formPairs, formSteps, formText, INDEX, type Pair, readFields, readText, writePairs } from "./forms.js";
+import { fieldText, formPairs, formSteps, formText, INDEX, type Pair, type Read, readFields, readText, writePairs } from "./forms.js";
 import { findViolation, isWellFormed, judgeInput } from "./judge.js";
 import { outputRows, validBase } from "./matrix.js";
 import type { Pattern } from "./patterns.js";
-import { hasReplies, type Item, type Json, type Platform, responsesOf, type Schema, type Spec, styleElement } from "./schema.js";
-import { baseValue, undeclaredName } from "./values.js";
-import { enter, holds, NO_WAY, type Way } from "./depth.js";
+import {
+  BINARY_SAMPLE,
+  BINARY_TYPE,
+  bodyForm,
+  FORM_TYPE,
+  hasReplies,
+  isBinary,
+  isInt64,
+  type Item,
+  type Json,
+  MULTIPART_TYPE,
+  partSchema,
+  type Platform,
+  responsesOf,
+  rootItem,
+  type Schema,
+  type Spec,
+  styleElement,
+} from "./schema.js";
+import { baseValue, lonePatterns, undeclaredName } from "./values.js";
+import { enter, holds, NO_WAY, schemasOf, type Way } from "./depth.js";
 
 /**
  * The text a request carries, by location. A query name that the request repeats has its texts as a list.
@@ -16,6 +35,8 @@ export interface WireRequest {
   query: { [name: string]: string | string[] };
   header: { [name: string]: string };
   body: string | null;
+  /** Present (true) when `body` is the Base64 text of the bytes of the body, which are no UTF-8 text. */
+  bytes?: true;
 }
 
 export interface RequestCase {
@@ -34,6 +55,10 @@ export interface RequestCase {
 }
 
 const PATH_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** The header that carries the items of the location `cookie`. */
+const COOKIE = "Cookie";
+/** A text that a pair of the `Cookie` header carries as it is: visible ASCII without ";", and spaces inside. */
+const COOKIE_TEXT = /^(?:[!-:<-~](?:[ !-:<-~]*[!-:<-~])?)?$/;
 export const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const HEADER_TEXT = /^[!-~](?:[!-~ ]*[!-~])?$/;
 
@@ -48,8 +73,9 @@ function isObject(value: unknown): value is { [key: string]: Json } {
 export function handlerProblems(spec: Spec, platform: Platform): ErrorItem[] {
   const problems: ErrorItem[] = [];
   if (platform === "azure-functions") {
-    if (spec.method === "TRACE") {
-      problems.push({ code: "spec_format", message: "Write a method other than TRACE for an Azure Functions handler.", location: "method" });
+    // The HTTP trigger of the Azure Functions libraries lists its methods, and these two are outside the list of one language or more.
+    if (spec.method === "TRACE" || spec.method === "QUERY") {
+      problems.push({ code: "spec_format", message: `Write a method other than ${spec.method} for an Azure Functions handler.`, location: "method" });
     }
     if ((spec.method === "GET" || spec.method === "HEAD") && spec.locations.includes("body")) {
       problems.push({ code: "spec_format", message: 'Leave "body" out of a GET or HEAD endpoint for an Azure Functions handler.', location: "input.body" });
@@ -62,6 +88,9 @@ export function handlerProblems(spec: Spec, platform: Platform): ErrorItem[] {
   for (const item of spec.items) {
     if (item.location === "path" && !PATH_NAME.test(item.name)) {
       add(item, `Name a path item with letters, digits and "_" for a handler: ${item.name}`);
+    }
+    if (item.location === "cookie" && !HEADER_NAME.test(item.name)) {
+      add(item, `Name a cookie item with the characters of a cookie name for a handler: ${item.name}`);
     }
     if (item.location !== "header") continue;
     if (!HEADER_NAME.test(item.name)) {
@@ -76,10 +105,150 @@ export function handlerProblems(spec: Spec, platform: Platform): ErrorItem[] {
 
 function parseJson(text: string): { ok: true; value: Json } | { ok: false } {
   try {
-    return { ok: true, value: JSON.parse(text) as Json };
+    return { ok: true, value: fromText(text) as Json };
   } catch {
     return { ok: false };
   }
+}
+
+const trimmed = (text: string): string => text.replace(/^[ \t]+|[ \t]+$/g, "");
+
+/** The bytes of `text` in UTF-8, as a text with one character for each byte. */
+const toBytes = (text: string): string => Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join("");
+
+/** The text that `bytes` hold in UTF-8, or `undefined` for bytes that are no UTF-8 text. */
+function fromBytes(bytes: string): string | undefined {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Uint8Array.from(bytes, (byte) => byte.charCodeAt(0)));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The bytes of the body of `request`, as a text with one character for each byte. */
+const bodyBytes = (request: WireRequest): string => (request.bytes ? atob(request.body as string) : toBytes(request.body as string));
+
+/** Puts `bytes` into `request` as its body: as text where they are UTF-8 text, else as Base64 text. */
+function putBytes(request: WireRequest, bytes: string): void {
+  const text = fromBytes(bytes);
+  delete request.bytes;
+  request.body = text ?? btoa(bytes);
+  if (text === undefined) request.bytes = true;
+}
+
+/** The bytes that the Base64 text `text` holds, or `undefined` unless `text` is the Base64 text a handler writes for them. */
+function fromBase64(text: string): string | undefined {
+  try {
+    const bytes = atob(text);
+    return btoa(bytes) === text ? bytes : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The header of the content type of a request. */
+const CONTENT_TYPE = "Content-Type";
+/** The boundary that the built requests use. */
+const BOUNDARY = "apitool";
+
+/** The boundary of a multipart body, from the text of the header `Content-Type`; `undefined` where the text names another type or no boundary. */
+export function boundaryOf(type: string): string | undefined {
+  const [media, ...parameters] = type.split(";").map(trimmed);
+  if (asciiLower(media as string) !== MULTIPART_TYPE) return undefined;
+  const found = parameters.find((parameter) => asciiLower(parameter).startsWith("boundary="));
+  if (found === undefined) return undefined;
+  const text = found.slice("boundary=".length);
+  const boundary = text.length >= 2 && text.startsWith('"') && text.endsWith('"') ? text.slice(1, -1) : text;
+  return boundary === "" ? undefined : boundary;
+}
+
+/** The name of a part, from the lines of its headers: the parameter `name` of the first header `Content-Disposition`, which names `form-data`. */
+function partName(head: string): string | undefined {
+  for (const line of head.split("\r\n")) {
+    const colon = line.indexOf(":");
+    if (colon < 0 || asciiLower(line.slice(0, colon)) !== "content-disposition") continue;
+    const [kind, ...parameters] = line
+      .slice(colon + 1)
+      .split(";")
+      .map(trimmed);
+    if (asciiLower(kind as string) !== "form-data") return undefined;
+    const named = parameters.find((parameter) => parameter.length > 'name="'.length && parameter.startsWith('name="') && parameter.endsWith('"'));
+    return named === undefined ? undefined : fromBytes(named.slice('name="'.length, -1));
+  }
+  return undefined;
+}
+
+/**
+ * The parts of the multipart body `body`, whose bytes are one character each: a part starts after a line that holds
+ * "--" and the boundary, its headers end at the first empty line, and its content ends before the next such line.
+ * The text before the first of these lines is left out, and so is the text after the line that ends with "--".
+ * `undefined` for a body without that last line, and for a part without a name.
+ */
+export function multipartParts(body: string, boundary: string): Array<{ name: string; content: string }> | undefined {
+  const parts: Array<{ name: string; content: string }> = [];
+  for (const piece of `\r\n${body}`.split(`\r\n--${toBytes(boundary)}`).slice(1)) {
+    if (piece.startsWith("--")) return parts;
+    const end = piece.indexOf("\r\n\r\n");
+    const name = piece.startsWith("\r\n") && end >= 0 ? partName(piece.slice(2, end)) : undefined;
+    if (name === undefined) return undefined;
+    parts.push({ name, content: piece.slice(end + 4) });
+  }
+  return undefined;
+}
+
+/**
+ * The fields that the parts of a multipart body hold. A part belongs to the body item of its name, and a part of
+ * another name is left out. The bytes of a part become Base64 text for an item of bytes, and are read as UTF-8 text
+ * by the schema of the item otherwise. An array item takes one element from each of its parts. The rule cannot read
+ * a second part of another item, and a part whose bytes are no UTF-8 text.
+ */
+function multipartFields(spec: Spec, parts: Array<{ name: string; content: string }>): Read {
+  const fields = new Map<string, Json>();
+  for (const { name, content } of parts) {
+    const item = spec.items.find((candidate) => candidate.location === "body" && candidate.name === name);
+    if (!item) continue;
+    const schema = partSchema(item);
+    const text = isBinary(schema) ? btoa(content) : fromBytes(content);
+    if (text === undefined) return { ok: false };
+    const value = isBinary(schema) ? text : readText(text, schema);
+    if (item.schema.type === "array") fields.set(name, [...((fields.get(name) as Json[] | undefined) ?? []), value]);
+    else if (fields.has(name)) return { ok: false };
+    else fields.set(name, value);
+  }
+  return { ok: true, value: Object.fromEntries(fields) };
+}
+
+/** One part of a multipart body: the lines of its headers and its content, with one character for each byte. */
+interface Part {
+  head: string;
+  content: string;
+}
+
+/** The bytes of a multipart body with `parts`, one character each. */
+const multipartBody = (parts: Part[], boundary = BOUNDARY): string => `${parts.map((part) => `--${boundary}\r\n${part.head}\r\n\r\n${part.content}\r\n`).join("")}--${boundary}--\r\n`;
+
+/** The lines of the headers of a part named `name`; a part of bytes is written as a file. */
+const partHead = (name: string, file = false): string =>
+  `Content-Disposition: form-data; name="${toBytes(name)}"${file ? `; filename="${toBytes(name)}"\r\nContent-Type: ${BINARY_TYPE}` : ""}`;
+
+/** The parts that carry the fields `body` of a multipart body, or `undefined` where no part can carry a name or a value. */
+function fieldParts(spec: Spec, body: Json): Part[] | undefined {
+  if (!isObject(body)) return undefined;
+  const parts: Part[] = [];
+  for (const [name, value] of Object.entries(body)) {
+    const item = spec.items.find((candidate) => candidate.location === "body" && candidate.name === name);
+    const schema = item && partSchema(item);
+    if (!isWellFormed(name) || /["\r\n;]/.test(name)) return undefined;
+    for (const element of item?.schema.type === "array" && Array.isArray(value) ? value : [value]) {
+      const bytes = schema && isBinary(schema) && typeof element === "string" ? fromBase64(element) : undefined;
+      const text = schema?.type === "string" && typeof element === "string" ? element : toText(element);
+      if (bytes === undefined && !isWellFormed(text)) return undefined;
+      const content = bytes ?? toBytes(text);
+      if (`\r\n${content}`.includes(`\r\n--${BOUNDARY}`)) return undefined;
+      parts.push({ head: partHead(name, schema !== undefined && isBinary(schema)), content });
+    }
+  }
+  return parts;
 }
 
 /** The pairs of the query of `request`, in order. */
@@ -96,6 +265,36 @@ function addQuery(query: WireRequest["query"], name: string, text: string, liste
 /** Removes the pairs of the item `item` from `query`. */
 function dropItem(query: WireRequest["query"], item: string): void {
   for (const name of Object.keys(query)) if (formSteps(name)[0] === item) delete query[name];
+}
+
+/**
+ * The pairs of the text of a `Cookie` header: the parts between ";" without the spaces and tabs around them, each
+ * split at its first "=". A part without "=" holds no pair.
+ */
+export function cookiePairs(text: string): Pair[] {
+  return text.split(";").flatMap((part): Pair[] => {
+    const pair = part.replace(/^[ \t]+|[ \t]+$/g, "");
+    const at = pair.indexOf("=");
+    return at < 0 ? [] : [[pair.slice(0, at), pair.slice(at + 1)]];
+  });
+}
+
+/** The text of each cookie of `request` by name. A name that the header repeats has its last text. */
+function cookieTexts(request: WireRequest): Map<string, string> {
+  const key = Object.keys(request.header).find((name) => asciiLower(name) === asciiLower(COOKIE));
+  return new Map(key === undefined ? [] : cookiePairs(request.header[key] as string));
+}
+
+/** `request` with `text` as the text of the item `item`, which stands outside the body. */
+function withText(request: WireRequest, item: Item, text: string): WireRequest {
+  const out = structuredClone(request);
+  if (item.location === "cookie") {
+    const pairs = [...cookieTexts(request)].filter(([name]) => name !== item.name);
+    out.header[COOKIE] = [...pairs, [item.name, text]].map((pair) => pair.join("=")).join("; ");
+  } else {
+    out[item.location as "path" | "query" | "header"][item.name] = text;
+  }
+  return out;
 }
 
 /** The value of a query item with a style, or `undefined` when the query has no text for the item. */
@@ -126,7 +325,16 @@ export function decodeRequest(spec: Spec, request: WireRequest): Json {
   for (const location of spec.locations) {
     if (location === "body") {
       if (request.body === null || request.body === "") {
-        input.body = {};
+        // A request without a body holds no value for the item `$root`, and no last boundary line of a multipart body.
+        if (rootItem(spec) === undefined && spec.requestContentType !== MULTIPART_TYPE) input.body = {};
+      } else if (spec.requestContentType === BINARY_TYPE) {
+        input.body = btoa(bodyBytes(request));
+      } else if (spec.requestContentType === MULTIPART_TYPE) {
+        const header = Object.keys(request.header).find((name) => asciiLower(name) === asciiLower(CONTENT_TYPE));
+        const boundary = header === undefined ? undefined : boundaryOf(request.header[header] as string);
+        const parts = boundary === undefined ? undefined : multipartParts(bodyBytes(request), boundary);
+        const read = parts && multipartFields(spec, parts);
+        if (read?.ok) input.body = read.value;
       } else if (spec.requestContentType === undefined) {
         const parsed = parseJson(request.body);
         if (parsed.ok) input.body = parsed.value;
@@ -145,7 +353,7 @@ export function decodeRequest(spec: Spec, request: WireRequest): Json {
         if (value !== undefined) container[item.name] = value;
         continue;
       }
-      const received = request[location];
+      const received = location === "cookie" ? Object.fromEntries(cookieTexts(request)) : request[location];
       const key = location === "header" ? Object.keys(received).find((name) => asciiLower(name) === asciiLower(item.name)) : item.name;
       if (key === undefined || !Object.hasOwn(received, key)) continue;
       const texts = received[key] as string | string[];
@@ -184,15 +392,33 @@ function buildRequest(spec: Spec, input: Json): WireRequest | undefined {
         for (const [pairName, text] of pairs) addQuery(request.query, pairName, text, item.style === "form");
         continue;
       }
-      const text = item?.schema.type === "string" && typeof value === "string" ? value : JSON.stringify(value);
+      const text = item?.schema.type === "string" && typeof value === "string" ? value : toText(value);
       if (!isWellFormed(name) || !isWellFormed(text)) return undefined;
       if (location === "header" && !(HEADER_NAME.test(name) && HEADER_TEXT.test(text))) return undefined;
       request[location][name] = text;
     }
   }
+  if (spec.locations.includes("cookie") && input.cookie !== undefined) {
+    if (!isObject(input.cookie)) return undefined;
+    const pairs = Object.entries(input.cookie).map(([name, value]): Pair => {
+      const item = spec.items.find((candidate) => candidate.location === "cookie" && candidate.name === name);
+      return [name, item?.schema.type === "string" && typeof value === "string" ? value : toText(value)];
+    });
+    if (pairs.some(([name, text]) => !HEADER_NAME.test(name) || !COOKIE_TEXT.test(text))) return undefined;
+    if (pairs.length > 0) request.header[COOKIE] = pairs.map((pair) => pair.join("=")).join("; ");
+  }
   if (spec.locations.includes("body") && Object.hasOwn(input, "body")) {
-    if (spec.requestContentType === undefined) {
-      request.body = JSON.stringify(input.body);
+    if (spec.requestContentType === BINARY_TYPE) {
+      const text = typeof input.body === "string" ? input.body : toText(input.body);
+      if (!isWellFormed(text)) return undefined;
+      putBytes(request, (typeof input.body === "string" ? fromBase64(input.body) : undefined) ?? toBytes(text));
+    } else if (spec.requestContentType === MULTIPART_TYPE) {
+      const parts = fieldParts(spec, input.body as Json);
+      if (parts === undefined) return undefined;
+      putBytes(request, multipartBody(parts));
+      request.header[CONTENT_TYPE] = `${MULTIPART_TYPE}; boundary=${BOUNDARY}`;
+    } else if (spec.requestContentType === undefined) {
+      request.body = toText(input.body);
     } else {
       const text = formBody(input.body as Json);
       if (text === undefined) return undefined;
@@ -235,6 +461,7 @@ function fullValue(schema: Schema, way: Way = NO_WAY): Json {
     const held = schema.properties.filter((property) => schema.required.includes(property.name) || stands(property.schema));
     value = Object.fromEntries([
       ...held.map((property): [string, Json] => [property.name, fullValue(property.schema, here)]),
+      ...lonePatterns(schema).filter((entry) => stands(entry.schema)).map((entry): [string, Json] => [entry.sample, fullValue(entry.schema, here)]),
       ...(judged === undefined || judged === false || !stands(judged) ? [] : [[undeclaredName(schema), fullValue(judged, here)] as [string, Json]]),
     ]);
   } else if (schema.type === "array" && !schema.uniqueItems && holds(schema.items, here)) {
@@ -291,7 +518,7 @@ function ruleVariants(pairs: Pair[], indexed: Pair[], root: boolean, values: { [
       value = (value as { [step: string]: Json })[steps[at] as string] as Json;
     }
   }
-  for (const [name, value] of whole) out.push([...indexed.filter(([other]) => !other.startsWith(`${name}[`)), [name, JSON.stringify(value)]]);
+  for (const [name, value] of whole) out.push([...indexed.filter(([other]) => !other.startsWith(`${name}[`)), [name, toText(value)]]);
   if (arrayPlace !== undefined) {
     // Under an array, a property asks for an object, and an index after a gap has no element before it.
     more([`${arrayPlace}[apitool_x]`, "1"]);
@@ -303,7 +530,7 @@ function ruleVariants(pairs: Pair[], indexed: Pair[], root: boolean, values: { [
     if (last === undefined && Array.isArray(elements)) {
       // The last element of an array of objects or arrays takes `[]` as one JSON text.
       const own = `${arrayPlace}[${elements.length - 1}][`;
-      out.push([...indexed.filter(([name]) => !name.startsWith(own)), [`${arrayPlace}[]`, JSON.stringify(elements.at(-1))]]);
+      out.push([...indexed.filter(([name]) => !name.startsWith(own)), [`${arrayPlace}[]`, toText(elements.at(-1))]]);
     }
   }
   if (root) {
@@ -329,7 +556,7 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
   const cases: RequestCase[] = [];
   const seen = new Set<string>();
   const add = (request: WireRequest, base64 = false): void => {
-    const key = JSON.stringify([request, base64]);
+    const key = toText([request, base64]);
     if (seen.has(key)) return;
     seen.add(key);
     const input = decodeRequest(spec, request);
@@ -384,12 +611,20 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
       }
     }
 
-    const wire = (item: Item, text: string): WireRequest => derive(base, (request) => void (request[item.location as "path" | "query" | "header"][item.name] = text));
+    const wire = (item: Item, text: string): WireRequest => withText(base, item, text);
     const outsideBody = spec.items.filter((item) => item.location !== "body");
     const typed = outsideBody.find((item) => item.schema.type !== "string");
     if (typed) {
       add(wire(typed, "abc"));
       add(wire(typed, '"1"'));
+    }
+    // An integer that no double holds, as the text of a number item: a reader that keeps every digit for the integers of 64 bits hands it over as such an integer.
+    const wide = spec.items.some((item) => schemasOf(item.schema).some(isInt64));
+    const float = wide ? outsideBody.find((item) => item.schema.type === "number") : undefined;
+    if (float) {
+      add(wire(float, "9007199254740993"));
+      // A number with a fraction is no integer text, so a reader that keeps every digit leaves it as a number.
+      add(wire(float, "1.5"));
     }
     // When the first typed item is required, its missing text and its text that is no JSON both give a rejected response, so an optional typed item carries the text `abc` too.
     const optionalTyped = typed?.required ? outsideBody.find((item) => item.schema.type !== "string" && !item.required) : undefined;
@@ -399,15 +634,16 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
     // The text of a string item that a reader of JSON would turn into another value: kept only where that gives another response.
     for (const item of outsideBody) {
       if (item.schema.type !== "string") continue;
-      const location = item.location as "path" | "query" | "header";
-      const accepted = cases.find((entry) => entry.response === "accepted" && Object.hasOwn(entry.request[location], item.name));
-      const sample = accepted?.request[location][item.name];
-      for (const candidate of [sample === undefined ? undefined : JSON.stringify(sample), "1"]) {
+      const location = item.location as "path" | "query" | "header" | "cookie";
+      const carried = (request: WireRequest): string | string[] | undefined =>
+        location === "cookie" ? cookieTexts(request).get(item.name) : Object.hasOwn(request[location], item.name) ? request[location][item.name] : undefined;
+      const sample = cases.map((entry) => (entry.response === "accepted" ? carried(entry.request) : undefined)).find((text) => text !== undefined);
+      for (const candidate of [sample === undefined ? undefined : toText(sample), "1"]) {
         if (candidate === undefined) continue;
         const request = wire(item, candidate);
         const input = decodeRequest(spec, request) as { [location: string]: { [name: string]: Json } };
         const asJson = structuredClone(input);
-        (asJson[location] as { [name: string]: Json })[item.name] = JSON.parse(candidate) as Json;
+        (asJson[location] as { [name: string]: Json })[item.name] = fromText(candidate) as Json;
         if (responseOf(spec, asJson).response !== responseOf(spec, input).response) add(request);
       }
     }
@@ -417,9 +653,67 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
     if (spec.locations.includes("header")) {
       add(derive(base, (request) => void (request.header[unusedName(spec, "header", "X-Apitool-Unknown")] = "abc")));
     }
+    // The forms of the `Cookie` header, on the first of the accepted requests that carry the most cookies.
+    const sent = cases.filter((entry) => entry.response === "accepted").map((entry) => entry.request);
+    const most = Math.max(...sent.map((request) => cookieTexts(request).size));
+    const cookied = spec.locations.includes("cookie") ? sent.find((request) => cookieTexts(request).size === most) : undefined;
+    if (cookied) {
+      const put = (text: string | undefined, name = COOKIE): WireRequest =>
+        derive(cookied, (request) => {
+          delete request.header[COOKIE];
+          if (text !== undefined) request.header[name] = text;
+        });
+      const parts = [...cookieTexts(cookied)].map((pair) => pair.join("="));
+      const [first] = [...cookieTexts(cookied)];
+      if (first !== undefined) {
+        const [name, text] = first;
+        const others = parts.slice(1);
+        add(put(parts.join("; "), asciiLower(COOKIE)));
+        // No space after ";", spaces and tabs around the parts, and empty parts.
+        add(put(parts.join(";")));
+        add(put(` ${parts.join(" ;\t")}\t`));
+        add(put(`;${parts.join(";;")};`));
+        // More than one space or tab around a part, and spaces inside a text.
+        add(put(`  \t ${parts.join(" \t ; \t ")} \t  `));
+        add(put([`${name}=${text} ${text}`, ...others].join("; ")));
+        // A part without "=" holds no cookie, and leaves the cookie of its name as it is.
+        add(put([...parts, "apitool"].join("; ")));
+        add(put([name, ...others].join("; ")));
+        add(put([...parts, name].join("; ")));
+        // Another header before the one that holds the cookies.
+        add(derive(put(parts.join("; ")), (request) => void (request.header = { [unusedName(spec, "header", "X-Apitool-Unknown")]: "abc", ...request.header })));
+        // The last text of a name that the header repeats.
+        add(put([`${name}=apitool_x`, ...parts].join("; ")));
+        add(put([...parts, `${name}=apitool_x`].join("; ")));
+        // The text after the first "=", with quotes and a percent sequence as they are.
+        add(put([`${name}=${text}=`, ...others].join("; ")));
+        add(put([`${name}="${text}"`, ...others].join("; ")));
+        add(put([`${name}=${text}%41`, ...others].join("; ")));
+        // A header name of the length of `Cookie` that is another name holds no cookie.
+        add(put(parts.join("; "), `${COOKIE.slice(0, -1)}z`));
+        // A name in another case is another cookie.
+        const recased = [asciiUpper(name), asciiLower(name)].find((other) => other !== name);
+        if (recased !== undefined) add(put([`${recased}=${text}`, ...others].join("; ")));
+        // A vertical tab or a letter before the name of the first part.
+        add(put([`\u000b${name}=${text}`, ...others].join("; ")));
+        add(put([`X${name}=${text}`, ...others].join("; ")));
+      }
+      add(put(undefined));
+      add(put(""));
+      // A text that is no JSON for a cookie of another type than string.
+      const typedCookie = spec.items.find((item) => item.location === "cookie" && item.schema.type !== "string");
+      if (typedCookie) add(withText(cookied, typedCookie, "abc"));
+    }
     if (spec.locations.includes("body")) {
-      for (const body of [null, "", "{", "[]"]) add(derive(base, (request) => void (request.body = body)));
-      if (base.body !== null) add(base, true);
+      for (const body of [null, "", "{", "[]"]) {
+        add(
+          derive(base, (request) => {
+            delete request.bytes;
+            request.body = body;
+          }),
+        );
+      }
+      if (base.body !== null && !base.bytes) add(base, true);
     }
     for (const item of spec.items) {
       // An empty text, which the style csv reads as an empty array.
@@ -453,7 +747,7 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
       for (const pairs of ruleVariants(writePairs(item.name, value) as Pair[], writePairs(item.name, value, true) as Pair[], false, { [item.name]: value })) add(put(pairs));
     }
     const fields = (decodeRequest(spec, base) as { body?: Json }).body;
-    if (spec.requestContentType !== undefined && typeof base.body === "string" && isObject(fields)) {
+    if (spec.requestContentType === FORM_TYPE && typeof base.body === "string" && isObject(fields)) {
       const full = Object.fromEntries(spec.items.filter((item) => item.location === "body").map((item): [string, Json] => [item.name, fullValue(item.schema)]));
       const written = (body: Json, indexed: boolean): Pair[] | undefined => {
         const text = formBody(body, indexed);
@@ -486,6 +780,27 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
         add(derive(base, (request) => void (request.body = `${base.body}&${broken}`)));
       }
     }
+  }
+
+  if (base && spec.requestContentType === BINARY_TYPE) {
+    // A body sent as text, whose bytes are those of the text in UTF-8.
+    const text = derive(base, (request) => putBytes(request, toBytes("aé")));
+    add(text);
+    add(text, true);
+    // A header whose name has the length of a declared name and another letter at the end is no declared header.
+    const declared = spec.items.filter((item) => item.location === "header").map((item) => asciiLower(item.name));
+    for (const item of spec.items.filter((entry) => entry.location === "header")) {
+      const other = ["x", "y", "z"].map((letter) => item.name.slice(0, -1) + letter).find((candidate) => !declared.includes(asciiLower(candidate)));
+      if (other !== undefined) add(derive(base, (request) => void (request.header[other] = "abc")));
+    }
+  }
+  if (base && spec.requestContentType === MULTIPART_TYPE) {
+    const sent = multipartCases(spec, base);
+    for (const request of sent) add(request);
+    // Bodies of text, which a platform may deliver as they are or as Base64 text: the last of the requests where it is text, and a body without a part.
+    const text = sent.at(-1);
+    if (text && !text.bytes) add(text, true);
+    add(derive(base, (request) => putBytes(request, multipartBody([]))), true);
   }
 
   for (const rule of spec.rules) {
@@ -526,7 +841,7 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
     }
   }
   const baseBody = base?.body;
-  if (base && typeof baseBody === "string") {
+  if (base && typeof baseBody === "string" && !base.bytes) {
     // U+FEFF before the body lies outside the white space of JSON, so the text fails to parse.
     last.push(derive(base, (request) => void (request.body = `﻿${baseBody}`)));
   }
@@ -546,6 +861,207 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
     }
   }
   return cases;
+}
+
+/** The requests that show each row of the reading of a multipart body, on the accepted request `base`. */
+function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
+  const send = (parts: Part[], from = base): WireRequest => {
+    const request = structuredClone(from);
+    putBytes(request, multipartBody(parts));
+    return request;
+  };
+  const accepts = (request: WireRequest): boolean => responseOf(spec, decodeRequest(spec, request)).response === "accepted";
+  const fields = (decodeRequest(spec, base) as { body?: Json }).body as Json;
+  const full = Object.fromEntries(spec.items.filter((item) => item.location === "body").map((item): [string, Json] => [item.name, fullValue(item.schema)]));
+  // A body that holds a part of each item, where the request stays accepted with it.
+  const parts = [full, fields].map((body) => fieldParts(spec, body)).find((candidate) => candidate !== undefined && candidate.length > 0 && accepts(send(candidate)));
+  if (parts === undefined) return [];
+  const isFile = (part: Part): boolean => part.head.includes("filename=");
+  const whole = send(parts);
+  const out: WireRequest[] = [whole];
+
+  // The header of the content type: its name and its type without regard to case, the parameters around the boundary, and texts without a boundary of the body.
+  const typed = (text: string | undefined, name = CONTENT_TYPE): WireRequest => {
+    const request = structuredClone(whole);
+    delete request.header[CONTENT_TYPE];
+    if (text !== undefined) request.header[name] = text;
+    return request;
+  };
+  out.push(typed(`${MULTIPART_TYPE}; boundary=${BOUNDARY}`, asciiLower(CONTENT_TYPE)), typed(undefined));
+  const crowded = structuredClone(whole);
+  crowded.header = { [unusedName(spec, "header", "X-Apitool-Unknown")]: "abc", ...crowded.header };
+  out.push(crowded);
+  for (const text of [
+    `Multipart/Form-Data; Boundary=${BOUNDARY}`,
+    `${MULTIPART_TYPE}; boundary="${BOUNDARY}"`,
+    `${MULTIPART_TYPE};charset=utf-8;boundary=${BOUNDARY} ; apitool=x`,
+    `${MULTIPART_TYPE} ;\tboundary=${BOUNDARY}`,
+    MULTIPART_TYPE,
+    `${MULTIPART_TYPE}; boundary=`,
+    `${MULTIPART_TYPE}; boundary=""`,
+    `${MULTIPART_TYPE}; boundary="`,
+    `${MULTIPART_TYPE}; xboundary=${BOUNDARY}`,
+    `${MULTIPART_TYPE}x; boundary=${BOUNDARY}`,
+    `application/json; boundary=${BOUNDARY}`,
+    `${MULTIPART_TYPE}; boundary=${BOUNDARY.slice(0, -1)}`,
+    `${MULTIPART_TYPE}; boundary=${BOUNDARY}x`,
+    `  \t ${MULTIPART_TYPE} \t ;  \t boundary=${BOUNDARY} \t  `,
+    // A vertical tab or a letter at an end of a piece of the value.
+    `${MULTIPART_TYPE};\u000bboundary=${BOUNDARY}`,
+    `X${MULTIPART_TYPE}; boundary=${BOUNDARY}`,
+    `${MULTIPART_TYPE}; Xboundary=${BOUNDARY}`,
+    `${MULTIPART_TYPE}; boundary=${BOUNDARY}X`,
+  ]) {
+    out.push(typed(text));
+  }
+  // A header of the name of the content type with another letter at the end is no content type, and a header text with another letter at the end of the type or of the parameter holds no boundary.
+  out.push(typed(`${MULTIPART_TYPE}; boundary=${BOUNDARY}`, `${CONTENT_TYPE.slice(0, -1)}f`));
+  for (const text of [`${MULTIPART_TYPE.slice(0, -1)}b; boundary=${BOUNDARY}`, `${MULTIPART_TYPE}; boundarx=${BOUNDARY}`, `MULTIPART/FORM-DATA; BOUNDARY=${BOUNDARY}`, `${MULTIPART_TYPE}; boundary=; boundary=${BOUNDARY}`]) {
+    out.push(typed(text));
+  }
+  // A body of an empty boundary under a header that names no boundary reads as no body.
+  for (const text of [undefined, "application/json", MULTIPART_TYPE]) {
+    const request = typed(text);
+    putBytes(request, multipartBody(parts, ""));
+    out.push(request);
+  }
+  // Boundaries with quotes and spaces: the quotes come off a boundary that starts and ends with one, and the boundary is empty only if its text is.
+  for (const [text, boundary] of [['"a b"', "a b"], ['x"', 'x"'], ['"x', '"x'], ['""', '""'], ["", ""], ['x"y"', 'x"y"'], ['"a"b', '"a"b']] as const) {
+    const request = structuredClone(whole);
+    putBytes(request, multipartBody(parts, boundary));
+    request.header[CONTENT_TYPE] = `${MULTIPART_TYPE}; boundary=${text}`;
+    out.push(request);
+  }
+
+  // The lines of the boundary: text before the first and after the last, a body that ends without the last, and line ends of another kind.
+  const raw = multipartBody(parts);
+  const last = `--${BOUNDARY}--\r\n`;
+  const body = (bytes: string): WireRequest => {
+    const request = structuredClone(whole);
+    putBytes(request, bytes);
+    return request;
+  };
+  for (const bytes of [
+    `apitool\r\n${raw}`,
+    `apitool${raw}`,
+    `${raw}apitool`,
+    raw.slice(0, -2),
+    raw.slice(0, -last.length),
+    `${raw.slice(0, -last.length)}--${BOUNDARY}\r\n`,
+    raw.replaceAll("\r\n", "\n"),
+    raw.replace(`--${BOUNDARY}\r\n`, `--${BOUNDARY} \r\n`),
+    // Two characters in place of the line end after the boundary line.
+    raw.replace(`--${BOUNDARY}\r\n`, `--${BOUNDARY}xx`),
+  ]) {
+    out.push(body(bytes));
+  }
+
+  // The headers and the content of one part: the first part of text, else the first part.
+  const at = Math.max(0, parts.findIndex((part) => !isFile(part)));
+  const chosen = parts[at] as Part;
+  const swapped = (part: Part): WireRequest => send(parts.map((other, index) => (index === at ? part : other)));
+  const lines = chosen.head.split("\r\n");
+  const line = lines[0] as string;
+  const value = line.slice(line.indexOf(":") + 2);
+  const quoted = value.split("; ")[1] as string;
+  const name = quoted.slice('name="'.length, -1);
+  for (const head of [
+    [`content-disposition: ${value}`, ...lines.slice(1)],
+    [`CONTENT-DISPOSITION:${value.replaceAll("; ", ";")}`, ...lines.slice(1)],
+    [`Content-Disposition:\t${value.replaceAll("; ", " ;\t")} `, ...lines.slice(1)],
+    ["Content-Type: text/plain", line],
+    [line, "X-Apitool: x"],
+    ["apitool", line],
+    [`Content-Disposition: Form-Data; ${quoted}`],
+    [`Content-Disposition: form-data; filename="apitool"; ${quoted}`],
+    [`Content-Disposition: form-data; ${quoted}; filename="apitool"`],
+    [`X-Content-Disposition: form-data; name="apitool_x"`, line],
+    [`Content-Disposition: form-data; name="apitool_x"`, line],
+    [`Content-Disposition: attachment; ${quoted}`],
+    [`Content-Disposition: \t form-data \t ;  \t ${quoted} \t  `],
+    [`Content-Disposition:\u000bform-data; ${quoted}`],
+    [`Content-Disposition: Xform-data; ${quoted}`],
+    [`Content-Disposition: form-dataX; ${quoted}`],
+    [`Content-Disposition: form-data;\u000b${quoted}`],
+    [`Content-Disposition: form-data; X${quoted}`],
+    [`Content-Disposition: form-data; ${quoted}X`],
+    ["Content-Disposition", line],
+    [`Content-Disposition: form-data; name="${name}x`],
+    [`Content-Disposition: form-data; name=x${name}"`],
+    ["Content-Disposition: form-data"],
+    [`Content-Disposition: form-data; name=${name}`],
+    [`Content-Disposition: form-data; name="${name}`],
+    ['Content-Disposition: form-data; name="'],
+    [`Content-Disposition: form-data; NAME="${name}"`],
+    [`Content-Disposition: form-data; x${quoted}`],
+    ['Content-Disposition: form-data; name="ÿ"'],
+    ["Content-Type: text/plain"],
+    [`Content-Dispositiom: ${value}`],
+    [`Content-Disposition: form-datb; ${quoted}`],
+    [`CONTENT-DISPOSITION: FORM-DATA; ${quoted}`],
+    [""],
+  ]) {
+    out.push(swapped({ head: head.join("\r\n"), content: chosen.content }));
+  }
+  // One more piece in four forms: a part without a disposition whose content is the head of a part, a piece without an empty line after its head, with and without a letter at its end, and a part whose name starts with a colon.
+  const extra = partHead("apitool_x");
+  out.push(
+    send([...parts, { head: "Content-Type: text/plain", content: extra }]),
+    body(`${raw.slice(0, -last.length)}--${BOUNDARY}\r\n${extra}Z\r\n${last}`),
+    body(`${raw.slice(0, -last.length)}--${BOUNDARY}\r\n${extra}\r\n${last}`),
+    send([...parts, { head: `Content-Disposition: form-data; name=":${name}"`, content: "a" }]),
+  );
+  // A part that names no item, for each way a part can lack a name: the reading refuses the body whatever the other parts hold.
+  for (const head of ['Content-Disposition: attachment; name="apitool_x"', "Content-Disposition: form-data", "Content-Disposition: form-data; apitool=x", 'Content-Disposition: form-data; name="apitool_x', 'Content-Disposition: form-data; name=apitool_x"']) {
+    out.push(send([...parts, { head, content: "a" }]));
+  }
+  // Content that is no UTF-8 text, in each part of text.
+  for (const part of parts) {
+    if (!isFile(part)) out.push(send(parts.map((other) => (other === part ? { head: part.head, content: "ÿ" } : other))));
+  }
+  for (const content of ["", `${chosen.content}\r\n`, `${chosen.content}\r\n--`, `a--${BOUNDARY}`, "ÿ", toBytes("aé"), toBytes("﻿a"), "abc", '"1"', "1", "a\r\n\r\na"]) {
+    out.push(swapped({ head: chosen.head, content }));
+  }
+
+  // A text that is no JSON in the part of an item of another type than string.
+  const typedPart = parts.find((part) => {
+    const item = spec.items.find((candidate) => candidate.location === "body" && candidate.name === partName(part.head));
+    return item !== undefined && partSchema(item).type !== "string";
+  });
+  if (typedPart) {
+    out.push(send(parts.map((other) => (other === typedPart ? { head: other.head, content: "abc" } : other))));
+    // A second empty line, inside the content of the part.
+    out.push(send(parts.map((other) => (other === typedPart ? { head: other.head, content: `${other.content}\r\n\r\n${other.content}` } : other))));
+  }
+
+  // A constant that JSON lacks, in a key of an object part that the schema leaves out.
+  const objectPart = parts.find((part) => {
+    const item = spec.items.find((candidate) => candidate.location === "body" && candidate.name === partName(part.head));
+    return item !== undefined && partSchema(item).type === "object" && part.content.startsWith("{");
+  });
+  if (objectPart) {
+    const rest = objectPart.content.slice(1);
+    const content = `{"apitool_extra":NaN${rest.trimStart().startsWith("}") ? "" : ","}${rest}`;
+    out.push(send(parts.map((other) => (other === objectPart ? { head: other.head, content } : other))));
+  }
+
+  // Parts of other names, which the reading leaves out, and a second part of each item.
+  out.push(send([...parts, { head: partHead("apitool_x"), content: "ÿ" }]), send([{ head: partHead(""), content: "a" }, ...parts]));
+  const recased = [asciiUpper(name), asciiLower(name)].find((other) => other !== name);
+  if (recased !== undefined) out.push(swapped({ head: chosen.head.replace(quoted, `name="${recased}"`), content: chosen.content }));
+  for (const part of parts) {
+    if (parts.find((other) => other.head === part.head) === part) out.push(send([...parts, part]));
+  }
+  // A part beside the others whose name is one quote, and a boundary of one quote.
+  out.push(send([...parts, { head: 'Content-Disposition: form-data; name="', content: "a" }]));
+  const marked = structuredClone(whole);
+  putBytes(marked, multipartBody(parts, '"'));
+  marked.header[CONTENT_TYPE] = `${MULTIPART_TYPE}; boundary="`;
+  out.push(marked);
+  // Each file with a content of text, so that the body is text.
+  const texts = send(parts.map((part) => (isFile(part) ? { head: part.head, content: "a" } : part)));
+  out.push(texts);
+  return out;
 }
 
 /** The status a case gives for the response with the status `default`: the first from 500 on that no response of `output` has. */
@@ -576,7 +1092,7 @@ function typeSample(schema: Schema): Json {
   }
 }
 
-/** Whether a handler writes a value of `schema` in a form of its own: null under a required key, or the keys of a map. */
+/** Whether a handler writes a value of `schema` in a form of its own: null under a required key, or the keys of a map or of a pattern. */
 function hasWrittenForm(schema: Schema, required = false, seen: ReadonlySet<Schema> = new Set()): boolean {
   if (required && (schema.nullable === true || schema.type === "any")) return true;
   // A schema above itself adds no form to the ones its first visit finds.
@@ -584,7 +1100,7 @@ function hasWrittenForm(schema: Schema, required = false, seen: ReadonlySet<Sche
   const here = new Set([...seen, schema]);
   if (schema.type === "array") return hasWrittenForm(schema.items, false, here);
   if (schema.type !== "object") return false;
-  if (schema.additionalProperties !== undefined && schema.additionalProperties !== false) return true;
+  if ((schema.additionalProperties !== undefined && schema.additionalProperties !== false) || schema.patternProperties !== undefined) return true;
   return schema.properties.some((property) => hasWrittenForm(property.schema, schema.required.includes(property.name), here));
 }
 
@@ -609,21 +1125,30 @@ function writtenSample(schema: Schema, required = false, way: Way = NO_WAY): Jso
     value[property.name] = inner;
   }
   const judged = schema.additionalProperties;
-  if (judged !== undefined && judged !== false && holds(judged, here)) {
-    const inner = writtenSample(judged, false, here);
+  const keyed = [
+    ...lonePatterns(schema).map((entry): [string, Schema] => [entry.sample, entry.schema]),
+    ...(judged === undefined || judged === false ? [] : [[undeclaredName(schema), judged] as [string, Schema]]),
+  ];
+  for (const [name, judging] of keyed) {
+    if (!holds(judging, here)) continue;
+    const inner = writtenSample(judging, false, here);
     if (inner === undefined) return undefined;
-    value[undeclaredName(schema)] = inner;
+    value[name] = inner;
   }
   return value;
 }
 
-/** One sample body for each response the spec defines with a body. */
+/** One sample body for each response the spec defines with a body: a JSON value, the text of a text response, or the Base64 text of the bytes of a binary one. */
 function sampleResponses(spec: Spec): { [name: string]: Json } {
   const rows = outputRows(spec);
   const out: { [name: string]: Json } = {};
   for (const { target, def } of responsesOf(spec)) {
     const schema = def.schema;
     if (schema === undefined) continue;
+    if (bodyForm(def) === "binary") {
+      out[target] = BINARY_SAMPLE;
+      continue;
+    }
     const written = hasWrittenForm(schema) ? writtenSample(schema) : undefined;
     const first = rows.find((row) => row.target === target && row.expected === "accept")?.value;
     out[target] = written !== undefined && findViolation(schema, written) === null ? written : (first ?? typeSample(schema));
@@ -645,5 +1170,5 @@ function sampleHeaders(spec: Spec): { [name: string]: { [header: string]: Json }
 export function requestsJson(spec: Spec, patterns: Pattern[]): string {
   const headers = sampleHeaders(spec);
   const file = { responses: sampleResponses(spec), ...(Object.keys(headers).length > 0 ? { headers } : {}), cases: requestCases(spec, patterns) };
-  return `${JSON.stringify(file, null, 2)}\n`;
+  return `${toText(file, 2)}\n`;
 }

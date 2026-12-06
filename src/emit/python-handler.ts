@@ -1,39 +1,96 @@
-import { shapedDefinitions } from "../core/depth.js";
+import { schemasOf, shapedDefinitions } from "../core/depth.js";
+import { fromText } from "../core/json.js";
 import { findViolation } from "../core/judge.js";
-import { contentTypeOf, defaultResponse, hasReplies, hasStyles, type Item, type Json, type Location, type OutputDef, type Platform, type ResponseDef, responsesOf, type Schema, type Spec, snakeName, styleElement, targetParts } from "../core/schema.js";
+import { BINARY_TYPE, bodyForm, defaultResponse, hasFormBody, hasReplies, hasStyles, headerTypeOf, isBinary, type Item, type Json, type Location, MULTIPART_TYPE, type OutputDef, partSchema, type Platform, type ResponseDef, responsesOf, rootItem, type Schema, type Spec, snakeName, styleElement, targetParts, TEXT_TYPE } from "../core/schema.js";
 import { CodeWriter, featuresOf, type GeneratedFile, replyHolds, stylesOf } from "./code.js";
 import { header, modelExpression, Names, quote, responseModelNames } from "./python.js";
 
 const SUFFIX: { [platform in Platform]: string } = { "aws-lambda": "aws_lambda", "azure-functions": "azure_functions" };
 const TITLE: { [platform in Platform]: string } = { "aws-lambda": "AWS Lambda", "azure-functions": "Azure Functions" };
-const ITEMS_NAME = { path: "PATH_ITEMS", query: "QUERY_ITEMS", header: "HEADER_ITEMS" } as const;
+const ITEMS_NAME = { path: "PATH_ITEMS", query: "QUERY_ITEMS", header: "HEADER_ITEMS", cookie: "COOKIE_ITEMS" } as const;
 
 const bool = (value: boolean): string => (value ? "True" : "False");
 
 /** The callbacks that answer with their own response: the rules that carry a `response`. */
 const responseRules = (spec: Spec) => spec.rules.filter((rule) => rule.response !== undefined);
 
+/** Whether the body of a request is read as bytes: a multipart body or a body of bytes. */
+const hasByteBody = (spec: Spec): boolean => spec.locations.includes("body") && (spec.requestContentType === MULTIPART_TYPE || spec.requestContentType === BINARY_TYPE);
+
+/** Whether the body of a request is JSON: the one case in which `_read` serves the whole body. */
+const hasJsonBody = (spec: Spec): boolean => spec.locations.includes("body") && spec.requestContentType === undefined;
+
+type Form = ReturnType<typeof bodyForm>;
+
+/** The forms of the response bodies of the spec, in the order of the checks of `_encode`. */
+function bodyForms(spec: Spec): Form[] {
+  const present = new Set(responsesOf(spec).flatMap(({ def }) => (def.schema ? [bodyForm(def)] : [])));
+  return (["binary", "text", "json"] as const).filter((form) => present.has(form));
+}
+
+/** Whether a response body is text or bytes. */
+const hasMedia = (spec: Spec): boolean => bodyForms(spec).some((form) => form !== "json");
+
+/** Whether a response body is bytes. */
+const hasBinaryResponse = (spec: Spec): boolean => bodyForms(spec).includes("binary");
+
+/** Whether the handler module writes a JSON body: it does for a spec without a body, whose reply code stays the same. */
+const writesJson = (spec: Spec): boolean => bodyForms(spec).length === 0 || bodyForms(spec).includes("json");
+
+/** The Python expression of the bytes of the response body `value` of the content type `type`. */
+function encoded(spec: Spec, type: string, value: string): string {
+  const forms = bodyForms(spec);
+  if (forms.length > 1) return `_encode(${type}, ${value})`;
+  return forms[0] === "binary" ? value : forms[0] === "text" ? `${value}.encode()` : `to_json(${value}, exclude_none=True)`;
+}
+
+/** The function that writes a response body as bytes, for a spec whose response bodies take more than one form. */
+function encodeLines(spec: Spec): string[] {
+  const forms = bodyForms(spec);
+  if (forms.length < 2) return [];
+  const bodies = { binary: "value", text: "value.encode()", json: "to_json(value, exclude_none=True)" };
+  const types = { binary: quote(BINARY_TYPE), text: quote(`${TEXT_TYPE}; charset=utf-8`) };
+  return [
+    "def _encode(content_type: str, value: Any) -> bytes:",
+    '    """Return the bytes of the response body ``value``, as the content type ``content_type`` writes them."""',
+    ...forms.slice(0, -1).flatMap((form) => [`    if content_type == ${types[form as "binary" | "text"]}:`, `        return ${bodies[form]}`]),
+    `    return ${bodies[forms[forms.length - 1] as Form]}`,
+  ];
+}
+
+/** `blocks` with the block `read` cut down to what the other blocks call: `_item` goes when no block calls it, and the whole block when none reads JSON. */
+function trimmedRead(blocks: string[][], read: string[]): string[][] {
+  const others = blocks.filter((block) => block !== read).map((block) => block.join("\n")).join("\n");
+  const item = read.findIndex((line) => line.startsWith("def _item("));
+  const calledItem = others.includes("_item(");
+  const kept = calledItem ? read : read.slice(0, item - 2);
+  return blocks.flatMap((block) => (block !== read ? [block] : calledItem || /_read\(|_NOT_JSON/.test(others) ? [kept] : []));
+}
+
 /** Joins top-level blocks of Python with two blank lines between them. */
 function join(blocks: string[][]): string[] {
   return blocks.flatMap((block, index) => (index === 0 ? block : ["", "", ...block]));
 }
 
-const READ = [
+/**
+ * Whether the JSON that the handler reads can hold NaN or an infinity where the validator takes no notice of it: a JSON
+ * body, a free value, or an object, whose keys outside its properties are left out.
+ */
+const readsConstants = (spec: Spec): boolean =>
+  hasJsonBody(spec) || spec.items.some((item) => schemasOf(item.schema).some((schema) => schema.type === "any" || (schema.type === "object" && schema.additionalProperties === undefined)));
+
+const readLinesOf = (refuse: boolean): string[] => [
   "_NOT_JSON = object()",
   "",
   "",
-  "def _refuse_constant(name: str) -> Any:",
-  '    """Raise ValueError for NaN and the infinities, which JSON cannot hold."""',
-  "    raise ValueError",
-  "",
-  "",
+  ...(refuse ? ["def _refuse_constant(name: str) -> Any:", '    """Raise ValueError for NaN and the infinities, which JSON cannot hold."""', "    raise ValueError", "", ""] : []),
   "def _read(text: str) -> Any:",
   '    """Return the JSON value of ``text``, or ``_NOT_JSON``.',
   "",
   "    ``_NOT_JSON`` stands for text that fails to parse as JSON or nests too deeply.",
   '    """',
   "    try:",
-  "        return json.loads(text, parse_constant=_refuse_constant)",
+  refuse ? "        return json.loads(text, parse_constant=_refuse_constant)" : "        return json.loads(text)",
   "    except (ValueError, RecursionError):",
   "        return _NOT_JSON",
   "",
@@ -43,8 +100,21 @@ const READ = [
 /** The name of the parameter that tells `_item` how to read a text, and the type of the entries of the item tables: whether the item is a string, or for a spec with a union item the mode of the item. */
 const readerOf = (spec: Spec): { parameter: string; entry: string } => (hasUnionItem(spec) ? { parameter: "mode", entry: "tuple[str, str]" } : { parameter: "is_string", entry: "tuple[str, bool]" });
 
+/** How the handler reads the texts of the items without a style: every one as JSON or as received, so that the tables hold the names alone, else by the table of each item. */
+const readsOf = (spec: Spec): "json" | "text" | "table" => {
+  if (hasUnionItem(spec)) return "table";
+  const kinds = new Set(spec.items.filter((item) => item.location !== "body" && item.style === undefined).map((item) => item.schema.type === "string"));
+  return kinds.size === 2 ? "table" : kinds.has(true) ? "text" : "json";
+};
+const readsJson = (spec: Spec): boolean => readsOf(spec) !== "table";
+/** The Python expression that reads `text` for a spec whose tables hold the names alone. */
+const readNamed = (spec: Spec, text: string): string => (readsOf(spec) === "json" ? `_read(${text})` : text);
+
 const pickLines = (spec: Spec): string[] => {
   const { parameter, entry } = readerOf(spec);
+  if (readsJson(spec)) {
+    return ["def _pick(received: Any, items: list[str]) -> dict[str, Any]:", '    """Return the declared ``items`` that ``received`` holds."""', `    return {name: ${readNamed(spec, "received[name]")} for name in items if name in received}`];
+  }
   return [
     `def _pick(received: Any, items: list[${entry}]) -> dict[str, Any]:`,
     '    """Return the declared ``items`` that ``received`` holds."""',
@@ -250,7 +320,7 @@ function roots(spec: Spec): string[] {
   const roots: string[] = [];
   const of = (location: Location, keep: (item: Item) => boolean) => rootShape(spec.items.filter((item) => item.location === location && keep(item)));
   if (stylesOf(spec).deep) roots.push(`DEEP = ${of("query", (item) => item.style === "deepObject")}`);
-  if (spec.requestContentType !== undefined) roots.push(`BODY = ${of("body", () => true)}`);
+  if (hasFormBody(spec)) roots.push(`BODY = ${of("body", () => true)}`);
   return roots;
 }
 
@@ -260,17 +330,20 @@ const plainItems = (spec: Spec, location: Location): Item[] => spec.items.filter
 /** Whether the handler of `spec` reads a table of the items of `location`: the location has an item without a style, or has no item. */
 const hasTable = (spec: Spec, location: Location): boolean => spec.locations.includes(location) && (plainItems(spec, location).length > 0 || !spec.items.some((item) => item.location === location));
 
-/** Whether an item that the handler reads without a style has a union for its schema. */
-const hasUnionItem = (spec: Spec): boolean => spec.items.some((item) => item.location !== "body" && item.style === undefined && (item.schema.type === "anyOf" || item.schema.type === "oneOf"));
+/** Whether the text of a value of `schema` stays text where it is not JSON: a union takes it for a member, and the type `any` takes any value. */
+const readsEither = (schema: Schema): boolean => schema.type === "anyOf" || schema.type === "oneOf" || schema.type === "any";
+
+/** Whether an item that the handler reads without a style has a union or the type `any` for its schema. */
+const hasUnionItem = (spec: Spec): boolean => spec.items.some((item) => item.location !== "body" && item.style === undefined && readsEither(item.schema));
 
 /** How the handler reads the text of an item without a style: `text` as received, `json` as JSON, `either` as JSON where the text parses and as received otherwise. */
-const modeOf = (item: Item): "text" | "json" | "either" => (item.schema.type === "string" ? "text" : item.schema.type === "anyOf" || item.schema.type === "oneOf" ? "either" : "json");
+const modeOf = (item: Item): "text" | "json" | "either" => (item.schema.type === "string" ? "text" : readsEither(item.schema) ? "either" : "json");
 
-/** The lines of `READ` and `_item`; for a spec with a union item, `_item` takes the mode of the item in place of whether it is a string, with the branches that the modes of the items need. */
+/** The lines of `readLinesOf` and `_item`; for a spec with a union item, `_item` takes the mode of the item in place of whether it is a string, with the branches that the modes of the items need. */
 function readLines(spec: Spec): string[] {
   if (!hasUnionItem(spec)) {
     return [
-      ...READ,
+      ...readLinesOf(readsConstants(spec)),
       "def _item(text: str, is_string: bool) -> Any:",
       '    """Return ``text`` for a string item, else its JSON value.',
       "",
@@ -281,7 +354,7 @@ function readLines(spec: Spec): string[] {
   }
   const modes = new Set(spec.items.filter((item) => item.location !== "body" && item.style === undefined).map(modeOf));
   return [
-    ...READ,
+    ...readLinesOf(readsConstants(spec)),
     "def _item(text: str, mode: str) -> Any:",
     '    """Return the value that the text of an item holds, as the ``mode`` of the item reads it.',
     "",
@@ -389,24 +462,25 @@ function answerLines(spec: Spec): string[] {
 
 function constantLines(spec: Spec): string[] {
   const union = hasUnionItem(spec);
-  const lines = ["_Callback = Callable[..., Any]", "", `# The declared items of each location: the name the spec writes and ${union ? "how its text is read: text, json or either" : "whether the schema type is string"}.`];
+  const lines = ["_Callback = Callable[..., Any]", "", `# The declared items of each location: the name the spec writes${readsJson(spec) ? "" : ` and ${union ? "how its text is read: text, json or either" : "whether the schema type is string"}`}.`];
   const isText = (item: Item): string => (union ? quote(modeOf(item)) : bool(item.schema.type === "string"));
-  for (const location of ["path", "query", "header"] as const) {
+  for (const location of ["path", "query", "header", "cookie"] as const) {
     if (!hasTable(spec, location)) continue;
     const items = plainItems(spec, location);
-    lines.push(`${ITEMS_NAME[location]}: list[${readerOf(spec).entry}] = [${items.map((item) => `(${quote(item.name)}, ${isText(item)})`).join(", ")}]`);
+    if (readsJson(spec)) lines.push(`${ITEMS_NAME[location]}: list[str] = [${items.map((item) => quote(item.name)).join(", ")}]`);
+    else lines.push(`${ITEMS_NAME[location]}: list[${readerOf(spec).entry}] = [${items.map((item) => `(${quote(item.name)}, ${isText(item)})`).join(", ")}]`);
   }
   if (hasReplies(spec)) return lines;
   const typed = featuresOf(spec).typed;
   lines.push("", `ACCEPTED_STATUS = ${spec.output.accepted.status}`, `REJECTED_STATUS = ${spec.output.rejected.status}`);
-  if (typed) lines.push(`ACCEPTED_TYPE = ${quote(contentTypeOf(spec.output.accepted))}`, `REJECTED_TYPE = ${quote(contentTypeOf(spec.output.rejected))}`);
+  if (typed) lines.push(`ACCEPTED_TYPE = ${quote(headerTypeOf(spec.output.accepted))}`, `REJECTED_TYPE = ${quote(headerTypeOf(spec.output.rejected))}`);
   const rules = responseRules(spec);
   if (rules.length > 0) {
     lines.push("", "# The status of each rule that answers with its own response, keyed by rule id.");
     lines.push(`RULE_STATUSES = {${rules.map((rule) => `${quote(rule.id)}: ${rule.response?.status}`).join(", ")}}`);
     if (typed) {
       lines.push("", "# The content type of each rule that answers with its own response, keyed by rule id.");
-      lines.push(`RULE_TYPES = {${rules.map((rule) => `${quote(rule.id)}: ${quote(contentTypeOf(rule.response as ResponseDef))}`).join(", ")}}`);
+      lines.push(`RULE_TYPES = {${rules.map((rule) => `${quote(rule.id)}: ${quote(headerTypeOf(rule.response as ResponseDef))}`).join(", ")}}`);
     }
   }
   return lines;
@@ -428,7 +502,7 @@ function replyLines(spec: Spec): string[] {
     return ["@dataclass(frozen=True)", `class ${entry.cls}:`, `    """The reply of ${named}${replyHolds(entry.status, def.schema !== undefined, def.headers !== undefined)}."""`, ...(fields.length > 0 ? ["", ...fields] : [])];
   };
   const plan = (entry: Reply): string => {
-    const parts = [entry.status === "default" ? "None" : String(entry.status), entry.def.schema ? quote(contentTypeOf(entry.def)) : "None"];
+    const parts = [entry.status === "default" ? "None" : String(entry.status), entry.def.schema ? quote(headerTypeOf(entry.def)) : "None"];
     if (features.headers) parts.push(`[${(entry.def.headers ?? []).map((header) => (features.mixed ? `(${quote(header.name)}, ${bool(header.required)})` : quote(header.name))).join(", ")}]`);
     return `    ${entry.cls}: (${parts.join(", ")}),`;
   };
@@ -470,7 +544,7 @@ function sendLines(spec: Spec): string[] {
               : ["        if value is not None:", `            headers[name] = ${text}`]),
         ]
       : []),
-    features.bodiless ? '    body = b"" if content_type is None else to_json(reply.body, exclude_none=True)' : "    body = to_json(reply.body, exclude_none=True)",
+    features.bodiless ? `    body = b"" if content_type is None else ${encoded(spec, "content_type", "reply.body")}` : `    body = ${encoded(spec, "content_type", "reply.body")}`,
     "    return status, headers, body",
   ];
 }
@@ -499,43 +573,163 @@ function decodingBlocks(spec: Spec): string[][] {
   return [FIELDS, ...(shapes.length > 0 ? [shapes] : []), roots(spec), ...(form ? [FORM] : [])];
 }
 
+const UTF8 = [
+  "def _utf8(raw: bytes) -> str | None:",
+  '    """Return the UTF-8 text that ``raw`` holds, else None."""',
+  "    try:",
+  "        return raw.decode()",
+  "    except UnicodeDecodeError:",
+  "        return None",
+];
+
+/** The table of the body items of a multipart body and the functions that read its parts. */
+function multipartLines(spec: Spec): string[] {
+  const items = spec.items.filter((item) => item.location === "body");
+  const mode = (item: Item): string => (isBinary(partSchema(item)) ? "bytes" : modeOf({ ...item, schema: partSchema(item) }));
+  const modes = new Set(items.map(mode));
+  const arrays = items.some((item) => item.schema.type === "array");
+  const entry = (item: Item): string => (arrays ? `(${quote(mode(item))}, ${bool(item.schema.type === "array")})` : quote(mode(item)));
+  const readings = { text: ["value = text"], json: ["value = _read(text)"], either: ["value = _read(text)", "if value is _NOT_JSON:", "    value = text"] };
+  const used = (["text", "json", "either"] as const).filter((name) => modes.has(name));
+  const decoded = used.length > 0;
+  const read = used.flatMap((name, index) => (index === used.length - 1 ? (used.length === 1 ? readings[name] : ["else:", ...readings[name].map((line) => `    ${line}`)]) : [`${index === 0 ? "if" : "elif"} mode == ${quote(name)}:`, ...readings[name].map((line) => `    ${line}`)]));
+  const textLines = ["text = _utf8(content)", "if text is None:", "    return None", ...read];
+  const reading = modes.has("bytes")
+    ? ['if mode == "bytes":', "    value = base64.b64encode(content).decode()", ...(decoded ? ["else:", ...textLines.map((line) => `    ${line}`)] : [])]
+    : textLines;
+  return [
+    `# The body items: how the content of a part is read${arrays ? " and whether the item is an array" : ""}.`,
+    `PARTS: dict[str, ${arrays ? "tuple[str, bool]" : "str"}] = {${items.map((item) => `${quote(item.name)}: ${entry(item)}`).join(", ")}}`,
+    "",
+    "",
+    "def _boundary(content_type: str) -> bytes | None:",
+    '    """Return the boundary that the text ``content_type`` of the header Content-Type gives a multipart body, else None."""',
+    '    media, *parameters = [piece.strip(" \\t") for piece in content_type.split(";")]',
+    '    if media.lower() != "multipart/form-data":',
+    "        return None",
+    '    found = next((piece for piece in parameters if piece.lower().startswith("boundary=")), None)',
+    "    if found is None:",
+    "        return None",
+    '    boundary = found[len("boundary=") :]',
+    "    if len(boundary) >= 2 and boundary[0] == boundary[-1] == '\"':",
+    "        boundary = boundary[1:-1]",
+    "    return boundary.encode() or None",
+    "",
+    "",
+    "def _name(head: bytes) -> str | None:",
+    '    """Return the name that the header lines ``head`` of a part give it, else None."""',
+    '    for line in head.split(b"\\r\\n"):',
+    '        key, colon, value = line.partition(b":")',
+    '        if colon and key.lower() == b"content-disposition":',
+    '            kind, *parameters = [piece.strip(b" \\t") for piece in value.split(b";")]',
+    '            if kind.lower() != b"form-data":',
+    "                return None",
+    "            named = next((piece for piece in parameters if len(piece) > 6 and piece.startswith(b'name=\"') and piece.endswith(b'\"')), None)",
+    "            return None if named is None else _utf8(named[6:-1])",
+    "    return None",
+    "",
+    "",
+    "def _parts(body: bytes, boundary: bytes) -> list[tuple[str, bytes]] | None:",
+    '    """Return the name and the content of each part of ``body``, or None for a body that cannot be read."""',
+    "    parts: list[tuple[str, bytes]] = []",
+    '    for piece in (b"\\r\\n" + body).split(b"\\r\\n--" + boundary)[1:]:',
+    '        if piece.startswith(b"--"):',
+    "            return parts",
+    '        head, blank, content = piece.partition(b"\\r\\n\\r\\n")',
+    '        name = _name(head[2:]) if blank and head.startswith(b"\\r\\n") else None',
+    "        if name is None:",
+    "            return None",
+    "        parts.append((name, content))",
+    "    return None",
+    "",
+    "",
+    "def _multipart(body: bytes, content_type: str) -> dict[str, Any] | None:",
+    '    """Return the value of each body item that the multipart ``body`` holds, or None for a body that cannot be read."""',
+    "    boundary = _boundary(content_type)",
+    "    parts = None if boundary is None else _parts(body, boundary)",
+    "    if parts is None:",
+    "        return None",
+    "    fields: dict[str, Any] = {}",
+    "    for name, content in parts:",
+    "        if name not in PARTS:",
+    "            continue",
+    `        ${arrays ? "mode, array" : "mode"} = PARTS[name]`,
+    ...reading.map((line) => `        ${line}`),
+    ...(arrays
+      ? ["        if array:", "            fields.setdefault(name, []).append(value)", "        elif name in fields:", "            return None", "        else:", "            fields[name] = value"]
+      : ["        if name in fields:", "            return None", "        fields[name] = value"]),
+    "    return fields",
+  ];
+}
+
 function lambdaModule(spec: Spec): string[] {
   const hasBody = spec.locations.includes("body");
+  const root = rootItem(spec) !== undefined;
+  const required = spec.items.some((item) => item.location === "body" && item.required);
+  const bytes = hasByteBody(spec);
   const { items: styled, paired, form } = stylesOf(spec);
   const imports = [
-    ...(hasBody ? ["import base64"] : []),
+    ...(hasBody || hasBinaryResponse(spec) ? ["import base64"] : []),
     "import json",
     ...decodingImports(spec),
     "from typing import Any, Callable",
     "",
     "from pydantic import ValidationError",
-    "from pydantic_core import to_json",
+    ...(writesJson(spec) ? ["from pydantic_core import to_json"] : []),
     "",
     `from ${snakeName(spec.endpoint)}_validator import Input`,
   ];
   const { parameter } = readerOf(spec);
-  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), readLines(spec)];
-  if (hasTable(spec, "path") || hasTable(spec, "query")) blocks.push(pickLines(spec));
+  const read = readLines(spec);
+  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), read];
+  if (hasTable(spec, "path") || hasTable(spec, "query") || hasTable(spec, "cookie")) blocks.push(pickLines(spec));
+  if (spec.locations.includes("header") || spec.locations.includes("cookie")) blocks.push(['_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")']);
   if (spec.locations.includes("header")) {
     blocks.push([
-      '_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")',
-      "",
-      "",
       "def _headers(received: dict[str, str]) -> dict[str, Any]:",
       '    """Return the declared headers that ``received`` holds.',
       "",
       "    Each is the first header whose name equals the item name, ignoring ASCII case.",
       '    """',
       "    found: dict[str, Any] = {}",
-      `    for name, ${parameter} in HEADER_ITEMS:`,
+      readsJson(spec) ? "    for name in HEADER_ITEMS:" : `    for name, ${parameter} in HEADER_ITEMS:`,
       "        for key, text in received.items():",
       "            if key.translate(_LOWER) == name.translate(_LOWER):",
-      `                found[name] = _item(text, ${parameter})`,
+      readsJson(spec) ? `                found[name] = ${readNamed(spec, "text")}` : `                found[name] = _item(text, ${parameter})`,
       "                break",
       "    return found",
     ]);
   }
-  if (hasBody) {
+  if (spec.locations.includes("cookie")) {
+    blocks.push([
+      "def _cookies(event: dict[str, Any]) -> dict[str, str]:",
+      '    """Return the text of each cookie that ``event`` holds, by name.',
+      "",
+      "    Payload format 2.0 lists the parts of the header in ``cookies``, and format 1.0 holds the header.",
+      '    """',
+      '    header = next((text for key, text in (event.get("headers") or {}).items() if key.translate(_LOWER) == "cookie"), None)',
+      "    texts: dict[str, str] = {}",
+      '    for part in event.get("cookies") or ([] if header is None else header.split(";")):',
+      '        name, equals, text = part.strip(" \\t").partition("=")',
+      "        if equals:",
+      "            texts[name] = text",
+      "    return texts",
+    ]);
+  }
+  if (bytes) {
+    blocks.push([
+      "def _bytes(event: dict[str, Any]) -> bytes | None:",
+      '    """Return the bytes of the body of ``event``, or None for a Base64 body that cannot be decoded."""',
+      '    text = event["body"]',
+      '    if event.get("isBase64Encoded") is not True:',
+      "        return text.encode()",
+      "    try:",
+      "        return base64.b64decode(text, validate=True)",
+      "    except ValueError:",
+      "        return None",
+    ]);
+    if (spec.requestContentType === MULTIPART_TYPE) blocks.push(UTF8, multipartLines(spec));
+  } else if (hasBody) {
     blocks.push([
       "def _decode(text: str) -> str | None:",
       '    """Return the UTF-8 text that the Base64 ``text`` holds, else None."""',
@@ -554,9 +748,20 @@ function lambdaModule(spec: Spec): string[] {
     else input.push(...queryLines(spec, 'event.get("queryStringParameters") or {}', "_pairs(event)"));
   }
   if (spec.locations.includes("header")) input.push(`    value["header"] = _headers(event.get("headers") or {})`);
+  if (spec.locations.includes("cookie")) input.push('    value["cookie"] = _pick(_cookies(event), COOKIE_ITEMS)');
   if (hasBody) {
     input.push(
-      ...(form
+      ...(bytes
+        ? spec.requestContentType === BINARY_TYPE
+          ? ['    if event.get("body"):', "        raw = _bytes(event)", "        if raw is not None:", '            value["body"] = base64.b64encode(raw).decode()']
+          : [
+              '    raw = _bytes(event) if event.get("body") else None',
+              '    content_type = next((text for key, text in (event.get("headers") or {}).items() if key.lower() == "content-type"), None)',
+              "    fields = None if raw is None or content_type is None else _multipart(raw, content_type)",
+              "    if fields is not None:",
+              '        value["body"] = fields',
+            ]
+        : form
         ? [
             "    # A missing body is the empty text, which holds no field.",
             '    text = event.get("body") or str()',
@@ -565,7 +770,16 @@ function lambdaModule(spec: Spec): string[] {
             "    if fields is not None:",
             '        value["body"] = fields',
           ]
-        : [
+        : root || required
+          ? [
+              // The empty text is no JSON, so a missing body takes its way and stays out of the input.
+              '    text = event.get("body") or str()',
+              '    decoded = _decode(text) if event.get("isBase64Encoded") is True else text',
+              "    parsed = _NOT_JSON if decoded is None else _read(decoded)",
+              "    if parsed is not _NOT_JSON:",
+              '        value["body"] = parsed',
+            ]
+          : [
             '    text = event.get("body")',
             "    if not text:",
             '        value["body"] = {}',
@@ -579,6 +793,7 @@ function lambdaModule(spec: Spec): string[] {
   }
   input.push("    return value");
   blocks.push(input);
+  if (encodeLines(spec).length > 0) blocks.push(encodeLines(spec));
   if (hasReplies(spec)) blocks.push(sendLines(spec));
   if (responseRules(spec).length > 0) blocks.push(BROKEN_RULE);
   blocks.push(answerLines(spec));
@@ -590,8 +805,26 @@ function lambdaModule(spec: Spec): string[] {
     ...(hasReplies(spec)
       ? [
           `        status, headers, body = _answer(_input(event), event, context, ${callbackArguments(spec)})`,
+          ...(hasBinaryResponse(spec)
+            ? [
+                `        if headers.get("content-type") == ${quote(BINARY_TYPE)}:`,
+                '            return {"statusCode": status, "headers": headers, "body": base64.b64encode(body).decode(), "isBase64Encoded": True}',
+              ]
+            : []),
           '        return {"statusCode": status, "headers": headers, "body": body.decode()}',
         ]
+      : hasMedia(spec)
+        ? [
+            `        status, content_type, value = _answer(_input(event), event, context, ${callbackArguments(spec)})`,
+            `        body = ${encoded(spec, "content_type", "value")}`,
+            ...(hasBinaryResponse(spec)
+              ? [
+                  `        if content_type == ${quote(BINARY_TYPE)}:`,
+                  '            return {"statusCode": status, "headers": {"content-type": content_type}, "body": base64.b64encode(body).decode(), "isBase64Encoded": True}',
+                ]
+              : []),
+            '        return {"statusCode": status, "headers": {"content-type": content_type}, "body": body.decode()}',
+          ]
       : writes(spec)
         ? [
             `        status, content_type, value = _answer(_input(event), event, context, ${callbackArguments(spec)})`,
@@ -612,7 +845,7 @@ function lambdaModule(spec: Spec): string[] {
     "",
     "    return handle",
   ]);
-  return [header(spec), `"""The ${TITLE["aws-lambda"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...join(blocks)];
+  return [header(spec), `"""The ${TITLE["aws-lambda"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...join(trimmedRead(blocks, read))];
 }
 
 /** The route of the endpoint: its path without the leading slash. */
@@ -620,30 +853,27 @@ const routeOf = (spec: Spec): string => spec.path.replace(/^\//, "");
 
 function azureModule(spec: Spec): string[] {
   const hasBody = spec.locations.includes("body");
+  const root = rootItem(spec) !== undefined;
+  const required = spec.items.some((item) => item.location === "body" && item.required);
+  const bytes = hasByteBody(spec);
   const { items: styled, form } = stylesOf(spec);
   const imports = [
+    ...(bytes ? ["import base64"] : []),
     "import json",
     ...decodingImports(spec),
     "from typing import Any, Callable",
     "",
     "import azure.functions as func",
     "from pydantic import ValidationError",
-    "from pydantic_core import to_json",
+    ...(writesJson(spec) ? ["from pydantic_core import to_json"] : []),
     "",
     `from ${snakeName(spec.endpoint)}_validator import Input`,
   ];
-  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), readLines(spec)];
-  if (hasTable(spec, "path") || hasTable(spec, "query")) blocks.push(pickLines(spec));
-  if (hasBody) {
-    blocks.push([
-      "def _utf8(raw: bytes) -> str | None:",
-      '    """Return the UTF-8 text that ``raw`` holds, else None."""',
-      "    try:",
-      "        return raw.decode()",
-      "    except UnicodeDecodeError:",
-      "        return None",
-    ]);
-  }
+  const read = readLines(spec);
+  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), read];
+  if (hasTable(spec, "path") || hasTable(spec, "query") || hasTable(spec, "cookie")) blocks.push(pickLines(spec));
+  if (hasBody && spec.requestContentType !== BINARY_TYPE) blocks.push(UTF8);
+  if (spec.requestContentType === MULTIPART_TYPE) blocks.push(multipartLines(spec));
   blocks.push(...decodingBlocks(spec));
   const input = ["def _input(req: func.HttpRequest) -> dict[str, Any]:", '    """Return the validator input that ``req`` carries."""', "    value: dict[str, Any] = {}"];
   if (spec.locations.includes("path")) input.push(`    value["path"] = _pick(req.route_params, PATH_ITEMS)`);
@@ -654,15 +884,36 @@ function azureModule(spec: Spec): string[] {
   if (spec.locations.includes("header")) {
     input.push(
       '    value["header"] = {',
-      `        name: _item(text, ${readerOf(spec).parameter})`,
-      `        for name, ${readerOf(spec).parameter} in HEADER_ITEMS`,
+      readsJson(spec) ? `        name: ${readNamed(spec, "text")}` : `        name: _item(text, ${readerOf(spec).parameter})`,
+      readsJson(spec) ? "        for name in HEADER_ITEMS" : `        for name, ${readerOf(spec).parameter} in HEADER_ITEMS`,
       "        if (text := req.headers.get(name)) is not None",
       "    }",
     );
   }
+  if (spec.locations.includes("cookie")) {
+    input.push(
+      '    header = req.headers.get("cookie")',
+      "    texts: dict[str, str] = {}",
+      '    for part in [] if header is None else header.split(";"):',
+      '        name, equals, text = part.strip(" \\t").partition("=")',
+      "        if equals:",
+      "            texts[name] = text",
+      '    value["cookie"] = _pick(texts, COOKIE_ITEMS)',
+    );
+  }
   if (hasBody) {
     input.push(
-      ...(form
+      ...(bytes
+        ? spec.requestContentType === BINARY_TYPE
+          ? ["    raw = req.get_body()", "    if raw:", '        value["body"] = base64.b64encode(raw).decode()']
+          : [
+              "    raw = req.get_body()",
+              '    content_type = req.headers.get("content-type")',
+              "    fields = None if not raw or content_type is None else _multipart(raw, content_type)",
+              "    if fields is not None:",
+              '        value["body"] = fields',
+            ]
+        : form
         ? [
             "    # A missing body is the empty text, which holds no field.",
             "    decoded = _utf8(req.get_body() or bytes())",
@@ -670,7 +921,15 @@ function azureModule(spec: Spec): string[] {
             "    if fields is not None:",
             '        value["body"] = fields',
           ]
-        : [
+        : root || required
+          ? [
+              // The empty text is no JSON, so the body stays out of the input as it does for a missing body.
+              "    decoded = _utf8(req.get_body() or bytes())",
+              "    parsed = _NOT_JSON if decoded is None else _read(decoded)",
+              "    if parsed is not _NOT_JSON:",
+              '        value["body"] = parsed',
+            ]
+          : [
             "    raw = req.get_body()",
             "    if not raw:",
             '        value["body"] = {}',
@@ -684,6 +943,7 @@ function azureModule(spec: Spec): string[] {
   }
   input.push("    return value");
   blocks.push(input);
+  if (encodeLines(spec).length > 0) blocks.push(encodeLines(spec));
   if (hasReplies(spec)) blocks.push(sendLines(spec));
   if (responseRules(spec).length > 0) blocks.push(BROKEN_RULE);
   blocks.push(answerLines(spec));
@@ -695,7 +955,7 @@ function azureModule(spec: Spec): string[] {
       : writes(spec)
         ? [
             `    status, content_type, value = _answer(_input(req), req, context, ${callbackArguments(spec)})`,
-            '    return func.HttpResponse(to_json(value, exclude_none=True), status_code=status, headers={"content-type": content_type})',
+            `    return func.HttpResponse(${encoded(spec, "content_type", "value")}, status_code=status, headers={"content-type": content_type})`,
           ]
         : [
           `    status, value = _answer(_input(req), req, context, ${callbackArguments(spec)})`,
@@ -719,12 +979,12 @@ function azureModule(spec: Spec): string[] {
     "",
     "    return bp",
   ]);
-  return [header(spec), `"""The ${TITLE["azure-functions"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...join(blocks)];
+  return [header(spec), `"""The ${TITLE["azure-functions"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...join(trimmedRead(blocks, read))];
 }
 
 /** The model class of each response whose schema is an object and accepts its sample in the request case file text `requests`, as the validator module names it. */
 export function modelEntries(spec: Spec, requests: string): Array<[string, string]> {
-  return modelEntriesOf(spec, JSON.parse(requests) as CaseFile);
+  return modelEntriesOf(spec, fromText(requests) as unknown as CaseFile);
 }
 
 function modelEntriesOf(spec: Spec, file: CaseFile): Array<[string, string]> {
@@ -792,6 +1052,11 @@ interface Flavor {
   contentType: string;
   headers: string;
   body: string;
+  /** The Python expression of the body of `response` as text, and of its body as bytes. */
+  textBody: string;
+  bytesBody: string;
+  /** The lines that check that `response` holds its body as bytes in the form of the platform. */
+  bytesChecks: string[];
   /** The tests that only this platform has, after the hand-built tests. */
   extra: (spec: Spec) => string[];
 }
@@ -804,6 +1069,8 @@ function caseTests(spec: Spec, flavor: Flavor, hasModels: boolean): string[] {
   const { versions } = flavor;
   const sent = sentOf(spec);
   const bodiless = featuresOf(spec).bodiless;
+  const media = hasMedia(spec);
+  const forms = bodyForms(spec);
   const stack = (withModel: boolean, cases = "CASES"): string[] => [
     ...(withModel && hasModels ? ['@pytest.mark.parametrize("as_model", [False, True], ids=["plain", "model"])'] : []),
     ...(versions ? ['@pytest.mark.parametrize("version", VERSIONS)'] : []),
@@ -822,12 +1089,37 @@ function caseTests(spec: Spec, flavor: Flavor, hasModels: boolean): string[] {
     ...(writes(spec)
       ? [`def test_handler_request_case_returns_headers_of_response(${params(true)}):`, `    response, _, _, _ = ${call(true)}`, `    assert ${flavor.headers} == _expected_headers(${sent})`]
       : [`def test_handler_request_case_returns_json_content_type(${params(true)}):`, `    response, _, _, _ = ${call(true)}`, `    assert ${flavor.contentType}`]),
-    "",
-    "",
-    ...stack(true, bodiless ? "BODY_CASES" : "CASES"),
-    `def test_handler_request_case_returns_sample_json_body(${params(true)}):`,
-    `    response, _, _, _ = ${call(true)}`,
-    `    assert json.loads(${flavor.body}) == RESPONSES[${sent}]`,
+    ...(!media || forms.includes("json")
+      ? [
+          "",
+          "",
+          ...stack(true, media ? "JSON_CASES" : bodiless ? "BODY_CASES" : "CASES"),
+          `def test_handler_request_case_returns_sample_json_body(${params(true)}):`,
+          `    response, _, _, _ = ${call(true)}`,
+          `    assert json.loads(${flavor.body}) == RESPONSES[${sent}]`,
+        ]
+      : []),
+    ...(forms.includes("text")
+      ? [
+          "",
+          "",
+          ...stack(false, "TEXT_CASES"),
+          `def test_handler_request_case_returns_sample_text_body(${params(false)}):`,
+          `    response, _, _, _ = ${call(false)}`,
+          `    assert ${flavor.textBody} == RESPONSES[${sent}]`,
+        ]
+      : []),
+    ...(forms.includes("binary")
+      ? [
+          "",
+          "",
+          ...stack(false, "BINARY_CASES"),
+          `def test_handler_request_case_returns_sample_bytes_body(${params(false)}):`,
+          `    response, _, _, _ = ${call(false)}`,
+          ...flavor.bytesChecks,
+          `    assert ${flavor.bytesBody} == _body(${sent})`,
+        ]
+      : []),
     ...(bodiless
       ? [
           "",
@@ -936,7 +1228,7 @@ function replyTests(spec: Spec, flavor: Flavor, file: CaseFile): string[] {
   return lines;
 }
 
-/** Requests that the case file cannot carry: bodies that fail to parse as JSON, and a body that a spec without `body` ignores. */
+/** Requests that the case file cannot carry: bodies that cannot be decoded or read, and a body that a spec without `body` ignores. */
 function handBuiltTests(spec: Spec, flavor: Flavor): string[] {
   const calls = ["    calls = []", `    response = ${flavor.send}`];
   const rejected = [...calls, `    assert ${flavor.status} == REJECTED_STATUS`, '    assert [call[0] for call in calls] == ["rejected"]'];
@@ -950,15 +1242,22 @@ function handBuiltTests(spec: Spec, flavor: Flavor): string[] {
       '    assert [call[0] for call in calls] == ["accepted"]',
     ];
   }
+  const undecodable =
+    flavor.undecodable.length === 0
+      ? []
+      : [
+          `@pytest.mark.parametrize("body", [${flavor.undecodable.map(([text]) => text).join(", ")}], ids=[${flavor.undecodable.map(([, id]) => quote(id)).join(", ")}])`,
+          ACCEPTED_PARAMETER,
+          "def test_handler_undecodable_body_returns_rejected(case, body):",
+          ...flavor.withUndecodable("body"),
+          ...rejected,
+        ];
+  // A body of bytes has no JSON or form text to fail on.
+  if (hasByteBody(spec)) return undecodable;
   return [
-    `@pytest.mark.parametrize("body", [${flavor.undecodable.map(([text]) => text).join(", ")}], ids=[${flavor.undecodable.map(([, id]) => quote(id)).join(", ")}])`,
-    ACCEPTED_PARAMETER,
-    "def test_handler_undecodable_body_returns_rejected(case, body):",
-    ...flavor.withUndecodable("body"),
-    ...rejected,
-    "",
-    "",
-    ...(spec.requestContentType !== undefined
+    ...undecodable,
+    ...(undecodable.length > 0 ? ["", ""] : []),
+    ...(hasFormBody(spec)
       ? [
           '@pytest.mark.parametrize("piece", ["%ff", "%c3%28", "%c3&apitool_other=%a9"], ids=["byte_ff", "bad_continuation", "sequence_split_by_ampersand"])',
           ACCEPTED_PARAMETER,
@@ -978,12 +1277,17 @@ function handBuiltTests(spec: Spec, flavor: Flavor): string[] {
           '@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])',
           ACCEPTED_PARAMETER,
           "def test_handler_body_with_non_json_constant_returns_rejected(case, constant):",
-          '    base = json.loads(case["request"]["body"] or "{}")',
-          '    body = json.dumps({**base, "apitool_extra": "marker"}).replace(\'"marker"\', constant)',
+          ...(rootItem(spec) === undefined
+            ? ['    base = json.loads(case["request"]["body"] or "{}")', '    body = json.dumps({**base, "apitool_extra": "marker"}).replace(\'"marker"\', constant)']
+            : ["    body = constant"]),
           ...flavor.withText("body"),
           ...rejected,
           "",
           "",
+          // The schema of a body that is no object rejects such a number as well, so the response alone cannot show that the reading refuses it.
+          ...(rootItem(spec) === undefined
+            ? []
+            : ['@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])', "def test_read_non_json_constant_returns_not_json(constant):", "    assert _read(constant) is _NOT_JSON", "", ""]),
           ACCEPTED_PARAMETER,
           "def test_handler_deeply_nested_body_returns_rejected(case):",
           '    body = "[" * 100000 + "]" * 100000',
@@ -998,7 +1302,7 @@ function noneTest(spec: Spec, flavor: Flavor): string[] {
   const replies = hasReplies(spec);
   // Where the callbacks return a reply, `accepted` answers with the first response of a fixed status that has a body.
   const choices = [{ name: "accepted", def: spec.output.accepted as ResponseDef, status: 0 as number | "default" }, { name: "rejected", def: spec.output.rejected, status: 0 }, ...spec.output.others.map((other) => ({ name: other.name, def: other as ResponseDef, status: other.status }))];
-  const target = choices.slice(0, replies ? choices.length : 1).find(({ def, status }) => def.schema !== undefined && status !== "default");
+  const target = choices.slice(0, replies ? choices.length : 1).find(({ def, status }) => def.schema !== undefined && bodyForm(def) === "json" && status !== "default");
   if (!target) return [];
   return [
     "",
@@ -1024,6 +1328,8 @@ const QUERY_LISTS = '    query = {name: [value] if isinstance(value, str) else v
 
 function lambdaFlavor(spec: Spec): Flavor {
   const styles = hasStyles(spec);
+  // Payload format 2.0 gives the parts of the `Cookie` header as the list `cookies`.
+  const COOKIES = spec.locations.includes("cookie") ? ["        if cookie is not None:", '            event["cookies"] = cookie.split(";")'] : [];
   return {
     platform: "aws-lambda",
     imports: ["import base64", "import json", ...(styles ? ["import urllib.parse"] : []), "from pathlib import Path", "", "import pytest", "from pydantic import BaseModel"],
@@ -1041,6 +1347,7 @@ function lambdaFlavor(spec: Spec): Flavor {
       '    headers = request["header"]',
       '    if version == "2.0":',
       "        headers = {name.lower(): text for name, text in headers.items()}",
+      ...(spec.locations.includes("cookie") ? ['        cookie = headers.pop("cookie", None)'] : []),
       ...(styles
         ? [
             QUERY_LISTS,
@@ -1056,6 +1363,7 @@ function lambdaFlavor(spec: Spec): Flavor {
             '        fields["queryStringParameters"] = {name: ",".join(texts) for name, texts in query.items()}',
             "        event = {key: value for key, value in fields.items() if value}",
             '        event["rawQueryString"] = urllib.parse.urlencode([(name, text) for name, texts in query.items() for text in texts])',
+            ...COOKIES,
             "        if body is not None:",
             '            event["body"] = body',
           ]
@@ -1066,10 +1374,11 @@ function lambdaFlavor(spec: Spec): Flavor {
             '        event["body"] = body',
             "    else:",
             "        event = {key: value for key, value in fields.items() if value}",
+            ...COOKIES,
             "        if body is not None:",
             '            event["body"] = body',
           ]),
-      '    event["isBase64Encoded"] = bool(case.get("base64"))',
+      hasByteBody(spec) ? '    event["isBase64Encoded"] = bool(case.get("base64") or request.get("bytes"))' : '    event["isBase64Encoded"] = bool(case.get("base64"))',
       "    return event",
       "",
       "",
@@ -1086,7 +1395,8 @@ function lambdaFlavor(spec: Spec): Flavor {
     withText: (body) => ['    request = _event(case, "2.0")', `    request.update(body=${body})`],
     undecodable: [
       ['"*"', "asterisk"],
-      ['"/w=="', "byte_ff"],
+      // Bytes that are no UTF-8 text are a valid body of bytes.
+      ...(hasByteBody(spec) ? [] : [['"/w=="', "byte_ff"] as [string, string]]),
       ['"AAA"', "length_3"],
       ['"AA=A"', "padding_inside"],
       ['"A"', "length_1"],
@@ -1099,6 +1409,9 @@ function lambdaFlavor(spec: Spec): Flavor {
     contentType: 'response["headers"] == {"content-type": "application/json"}',
     headers: 'response["headers"]',
     body: 'response["body"]',
+    textBody: 'response["body"]',
+    bytesBody: 'base64.b64decode(response["body"])',
+    bytesChecks: ['    assert response["isBase64Encoded"] is True'],
     extra: (spec) => [
       ...(spec.locations.includes("body")
         ? [
@@ -1107,14 +1420,33 @@ function lambdaFlavor(spec: Spec): Flavor {
             '@pytest.mark.parametrize("prefix, suffix", [("*", ""), ("", "\\n"), ("", " ")], ids=["asterisk_before", "newline_after", "space_after"])',
             ACCEPTED_PARAMETER,
             "def test_handler_base64_body_with_foreign_character_returns_rejected(case, prefix, suffix):",
-            '    text = base64.b64encode((case["request"]["body"] or "{}").encode("utf-8")).decode("ascii")',
-            '    request = _event(case, "2.0")',
+            ...(hasByteBody(spec)
+              ? [
+                  '    request = _event(case, "2.0")',
+                  '    text = request["body"] if request["isBase64Encoded"] else base64.b64encode(request["body"].encode("utf-8")).decode("ascii")',
+                ]
+              : ['    text = base64.b64encode((case["request"]["body"] or "{}").encode("utf-8")).decode("ascii")', '    request = _event(case, "2.0")']),
             "    request.update(body=prefix + text + suffix, isBase64Encoded=True)",
             "    calls = []",
             "    response = handler(**_callbacks(calls, False))(request, object())",
             '    assert response["statusCode"] == REJECTED_STATUS',
             '    assert [call[0] for call in calls] == ["rejected"]',
-            ...(spec.requestContentType !== undefined
+            // An event that marks Base64 and holds no body: the handler reads the missing body as the empty text.
+            ...(spec.requestContentType === undefined && (rootItem(spec) !== undefined || spec.items.some((item) => item.location === "body" && item.required))
+              ? [
+                  "",
+                  "",
+                  ACCEPTED_PARAMETER,
+                  "def test_handler_base64_event_without_body_returns_rejected(case):",
+                  '    request = _event(case, "2.0")',
+                  "    request.update(body=None, isBase64Encoded=True)",
+                  "    calls = []",
+                  "    response = handler(**_callbacks(calls, False))(request, object())",
+                  '    assert response["statusCode"] == REJECTED_STATUS',
+                  '    assert [call[0] for call in calls] == ["rejected"]',
+                ]
+              : []),
+            ...(hasFormBody(spec)
               ? [
                   "",
                   "",
@@ -1156,7 +1488,7 @@ function lambdaFlavor(spec: Spec): Flavor {
 function azureFlavor(spec: Spec): Flavor {
   return {
     platform: "azure-functions",
-    imports: ["import json", ...(hasStyles(spec) ? ["import urllib.parse"] : []), "from pathlib import Path", "", "import azure.functions as func", "import pytest", "from pydantic import BaseModel"],
+    imports: [...(hasBinaryResponse(spec) || hasByteBody(spec) ? ["import base64"] : []), "import json", ...(hasStyles(spec) ? ["import urllib.parse"] : []), "from pathlib import Path", "", "import azure.functions as func", "import pytest", "from pydantic import BaseModel"],
     versions: false,
     builders: [
       `METHOD = ${quote(spec.method)}`,
@@ -1194,8 +1526,9 @@ function azureFlavor(spec: Spec): Flavor {
       "",
       "def _body_of(case):",
       '    """Return the body of the request of ``case`` as bytes, or None for no body."""',
-      '    text = case["request"]["body"]',
-      '    return None if text is None else text.encode("utf-8")',
+      ...(hasByteBody(spec)
+        ? ['    request = case["request"]', '    text = request["body"]', '    return None if text is None else base64.b64decode(text) if request.get("bytes") else text.encode("utf-8")']
+        : ['    text = case["request"]["body"]', '    return None if text is None else text.encode("utf-8")']),
       "",
       "",
       `def _invoke(case, as_model${invokeParameters(spec)}):`,
@@ -1209,10 +1542,12 @@ function azureFlavor(spec: Spec): Flavor {
       "    return response, calls, request, context",
     ],
     withText: (body) => [`    request = _request(case, ${body}.encode("utf-8"))`],
-    undecodable: [
-      ['b"\\xff"', "byte_ff"],
-      ['b"\\xc3("', "bad_continuation"],
-    ],
+    undecodable: hasByteBody(spec)
+      ? []
+      : [
+          ['b"\\xff"', "byte_ff"],
+          ['b"\\xc3("', "bad_continuation"],
+        ],
     withUndecodable: (body) => [`    request = _request(case, ${body})`],
     build: "_request(case, _body_of(case))",
     sendWith: (callbacks) => `handle(request, object(), **${callbacks})`,
@@ -1221,13 +1556,16 @@ function azureFlavor(spec: Spec): Flavor {
     contentType: 'response.mimetype == "application/json" and dict(response.headers) == {"content-type": "application/json"}',
     headers: "dict(response.headers)",
     body: "response.get_body()",
+    textBody: 'response.get_body().decode("utf-8")',
+    bytesBody: "response.get_body()",
+    bytesChecks: [],
     extra: (spec) => [
-      ...(spec.locations.includes("body")
+      ...(spec.locations.includes("body") && rootItem(spec) === undefined && !hasByteBody(spec)
         ? [
             "",
             "",
             ACCEPTED_PARAMETER,
-            ...(spec.requestContentType !== undefined
+            ...(hasFormBody(spec)
               ? [
                   "def test_handler_body_with_invalid_utf8_in_field_returns_rejected(case):",
                   '    body = (case["request"]["body"] or "").encode("utf-8") + b"&apitool_extra=\\xff"',
@@ -1290,12 +1628,13 @@ function azureFlavor(spec: Spec): Flavor {
 
 function testModule(spec: Spec, flavor: Flavor, requests: string): string[] {
   const module = `${snakeName(spec.endpoint)}_${SUFFIX[flavor.platform]}`;
-  const file = JSON.parse(requests) as CaseFile;
+  const file = fromText(requests) as unknown as CaseFile;
   const models = modelEntriesOf(spec, file);
   const kinds = new Set(models.map(([target]) => targetParts(target).kind));
   const imported = [...(kinds.has("accepted") ? ["Accepted"] : []), "Input", ...(kinds.has("rejected") ? ["Rejected"] : []), ...(kinds.has("rule") ? ["RULE_RESPONSES"] : []), ...(kinds.has("other") ? ["OTHER_RESPONSES"] : [])];
   const entry = [flavor.platform === "aws-lambda" ? "handler" : "blueprint, handle", ...(hasReplies(spec) ? [...new Set(replyClasses(spec).map(({ cls }) => cls))].sort() : [])].join(", ");
   const none = noneTest(spec, flavor);
+  const handBuilt = handBuiltTests(spec, flavor);
   const imports = flavor.imports.filter((line) => none.length > 0 || line !== "from pydantic import BaseModel");
   if (none.length > 0 && hasReplies(spec)) imports.splice(imports.indexOf("from pathlib import Path"), 0, "from dataclasses import replace");
   return [
@@ -1304,7 +1643,7 @@ function testModule(spec: Spec, flavor: Flavor, requests: string): string[] {
     "",
     ...imports,
     "",
-    `from ${module} import ${entry}`,
+    `from ${module} import ${hasJsonBody(spec) && rootItem(spec) !== undefined ? "_NOT_JSON, _read, " : ""}${entry}`,
     `from ${snakeName(spec.endpoint)}_validator import ${imported.join(", ")}`,
     "",
     ...sharedTestLines(spec, models),
@@ -1315,17 +1654,19 @@ function testModule(spec: Spec, flavor: Flavor, requests: string): string[] {
     "",
     ...caseTests(spec, flavor, models.length > 0),
     ...replyTests(spec, flavor, file),
-    "",
-    "",
-    ...handBuiltTests(spec, flavor),
+    ...(handBuilt.length > 0 ? ["", "", ...handBuilt] : []),
     ...none,
     ...flavor.extra(spec),
   ];
 }
 
+/** The Python expression of the body that the callback of the response `name` returns, where it is no model. */
+const sampleOf = (spec: Spec): string => (hasBinaryResponse(spec) ? "_body(name)" : "RESPONSES[name]");
+
 /** The lines of `_reply`: the reply of one response with the sample body and the sample header values of the request case file. */
 function replyFunction(spec: Spec): string[] {
   const features = featuresOf(spec);
+  const body = sampleOf(spec);
   const given = defaultResponse(spec);
   return [
     `def _reply(name, as_model=False${features.given ? ", status=0" : ""}${features.headers ? ", leave=None" : ""}):`,
@@ -1337,7 +1678,7 @@ function replyFunction(spec: Spec): string[] {
     "    fields = {}",
     ...(given ? [`    if name == ${quote(given.name)}:`, '        fields["status"] = status'] : []),
     "    if name in RESPONSES:",
-    '        fields["body"] = MODELS[name].model_validate(RESPONSES[name]) if as_model and name in MODELS else RESPONSES[name]',
+    `        fields["body"] = MODELS[name].model_validate(RESPONSES[name]) if as_model and name in MODELS else ${body}`,
     ...(features.headers
       ? [
           "    if name in HEADERS:",
@@ -1361,15 +1702,29 @@ function sharedTestLines(spec: Spec, models: Array<[string, string]>): string[] 
   const features = featuresOf(spec);
   const sent = sentOf(spec);
   const callbackArgs = replies ? ["as_model", ...callbackFields(spec).flatMap(({ name }) => (name === "select" ? [] : [name]))] : [];
-  const types = responsesOf(spec).flatMap(({ target, def }) => (def.schema ? [`${quote(target)}: ${quote(contentTypeOf(def))}`] : []));
+  const forms = bodyForms(spec);
+  const body = sampleOf(spec);
+  const targetsOf = (form: Form): string[] => responsesOf(spec).flatMap(({ target, def }) => (def.schema && bodyForm(def) === form ? [quote(target)] : []));
+  const types = responsesOf(spec).flatMap(({ target, def }) => (def.schema ? [`${quote(target)}: ${quote(headerTypeOf(def))}`] : []));
   return [
     `REQUESTS = json.loads((Path(__file__).parent / ${quote(`${spec.endpoint}.requests.json`)}).read_text(encoding="utf-8"))`,
     'RESPONSES = REQUESTS["responses"]',
     ...(features.headers ? ['HEADERS = REQUESTS["headers"]'] : []),
     'CASES = REQUESTS["cases"]',
     'ACCEPTED_CASES = [case for case in CASES if case["response"] == "accepted"]',
+    ...(forms.includes("text") ? [`TEXTS = [${targetsOf("text").join(", ")}]`, `TEXT_CASES = [case for case in CASES if ${sent} in TEXTS]`] : []),
+    ...(forms.includes("binary")
+      ? [
+          "# The responses whose body is bytes. The request case file holds their Base64 text.",
+          `BINARIES = [${targetsOf("binary").join(", ")}]`,
+          `BINARY_CASES = [case for case in CASES if ${sent} in BINARIES]`,
+        ]
+      : []),
+    ...(hasMedia(spec) && forms.includes("json")
+      ? [`JSON_CASES = [case for case in CASES if ${sent} in RESPONSES and ${sent} not in ${[...(forms.includes("text") ? ["TEXTS"] : []), ...(forms.includes("binary") ? ["BINARIES"] : [])].join(" + ")}]`]
+      : []),
     ...(features.bodiless
-      ? [`BODY_CASES = [case for case in CASES if ${sent} in RESPONSES]`, `BODILESS_CASES = [case for case in CASES if ${sent} not in RESPONSES]`]
+      ? [...(hasMedia(spec) ? [] : [`BODY_CASES = [case for case in CASES if ${sent} in RESPONSES]`]), `BODILESS_CASES = [case for case in CASES if ${sent} not in RESPONSES]`]
       : []),
     `REJECTED_STATUS = ${spec.output.rejected.status}`,
     "",
@@ -1394,6 +1749,9 @@ function sharedTestLines(spec: Spec, models: Array<[string, string]>): string[] 
             : ['    return {"content-type": CONTENT_TYPES[name]} if name in CONTENT_TYPES else {}']),
         ]
       : []),
+    ...(forms.includes("binary")
+      ? ["", "", "def _body(name):", '    """Return the body that the callback of the response ``name`` returns: bytes for a response of bytes, else its sample."""', "    return base64.b64decode(RESPONSES[name]) if name in BINARIES else RESPONSES[name]"]
+      : []),
     ...(replies ? ["", "", ...replyFunction(spec)] : []),
     "",
     "",
@@ -1403,7 +1761,7 @@ function sharedTestLines(spec: Spec, models: Array<[string, string]>): string[] 
     replies ? "    Each callback returns the reply of its response, and accepted returns the reply of the response select." : "    Each callback returns the sample body of its response.",
     '    """',
     "",
-    ...(replies ? [] : ["    def sample(name):", "        if as_model and name in MODELS:", "            return MODELS[name].model_validate(RESPONSES[name])", "        return RESPONSES[name]", ""]),
+    ...(replies ? [] : ["    def sample(name):", "        if as_model and name in MODELS:", "            return MODELS[name].model_validate(RESPONSES[name])", `        return ${body}`, ""]),
     "    def accepted(value, request, context):",
     '        calls.append(("accepted", value, request, context))',
     replies ? `        return _reply(select, ${callbackArgs.join(", ")})` : '        return sample("accepted")',

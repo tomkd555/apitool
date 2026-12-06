@@ -1,8 +1,9 @@
+import { toText } from "./json.js";
 import { edgeChoices } from "./edges.js";
 import { ApitoolError, type ErrorItem } from "./errors.js";
 import { findViolation, ruleHolds, ruleSatisfied, type State, stateToInput } from "./judge.js";
-import { type Item, type Json, propertySuffix, responsesOf, type Rule, type Schema, type Spec } from "./schema.js";
-import { baseValue, choices, hasValidBase, levelValue, selected, selects, validValues, withHead } from "./values.js";
+import { bodyForm, type Item, type Json, propertySuffix, responsesOf, rootItem, type Rule, type Schema, type Spec } from "./schema.js";
+import { baseValue, choices, hasValidBase, levelValue, padded, selected, selects, validValues, withHead } from "./values.js";
 import { enter, fits, holds, LEVEL_LIMIT, NO_WAY, refersToItself, type Way } from "./depth.js";
 
 export interface Row {
@@ -89,11 +90,11 @@ function nestedValue(schema: Schema, path: PathSegment[], leaf: Slot): Slot {
       if (property.name === head.property) {
         const inner = nestedValue(property.schema, rest, leaf);
         if (inner !== ABSENT) value[property.name] = inner;
-      } else if (Object.hasOwn(base, property.name)) {
+      } else if (schema.required.includes(property.name)) {
         value[property.name] = base[property.name] as Json;
       }
     }
-    return value;
+    return padded(schema, value);
   }
   if ("element" in head && schema.type === "array") {
     return withHead(schema, nestedValue(schema.items, rest, leaf) as Json);
@@ -146,6 +147,12 @@ function relatedItems(spec: Spec): Item[] {
   return spec.items.filter((item) => names.has(item.name));
 }
 
+/** The value that an input holds for the item of `entry` when the condition is met, or `undefined` when it lacks the item. */
+export function whenValue(spec: Spec, entry: Rule["when"][number]): Json | undefined {
+  if (entry.present === undefined) return entry.value;
+  return entry.present ? baseValue((spec.items.find((item) => item.name === entry.item) as Item).schema) : undefined;
+}
+
 export function baseState(spec: Spec): State {
   const state: State = new Map();
   for (const item of spec.items) {
@@ -177,12 +184,15 @@ function drafts(spec: Spec): Draft[] {
 
   eachNode((item, node) => {
     if (node.required !== true) return;
+    const value = nestedValue(item.schema, node.path, ABSENT);
+    // An object that falls below `minProperties` without the property has that reason.
+    const violation = value === ABSENT ? null : findViolation(item.schema, value);
     out.push({
       row: `missing:${node.name}`,
-      state: withItem(item, nestedValue(item.schema, node.path, ABSENT)),
+      state: withItem(item, value),
       targets: [item.name],
       expected: "reject",
-      reason: `required:${node.name}`,
+      reason: violation === null ? `required:${node.name}` : `${violation.keyword}:${item.name}${violation.at}`,
       status: rejected,
     });
   });
@@ -247,7 +257,11 @@ function drafts(spec: Spec): Draft[] {
   for (const rule of spec.rules) {
     const targets = [...rule.when.map((w) => w.item), ...rule.require, ...rule.forbid];
     const satisfied = new Map(base);
-    for (const { item, value } of rule.when) satisfied.set(item, value);
+    for (const entry of rule.when) {
+      const value = whenValue(spec, entry);
+      if (value === undefined) satisfied.delete(entry.item);
+      else satisfied.set(entry.item, value);
+    }
     for (const name of rule.require) satisfied.set(name, baseValue((itemByName.get(name) as Item).schema));
     for (const name of rule.forbid) satisfied.delete(name);
     out.push({ row: `rule:${rule.id}:satisfied`, state: satisfied, targets, expected: "accept", status: accepted });
@@ -270,10 +284,12 @@ function drafts(spec: Spec): Draft[] {
     }
 
     const first = rule.when[0] as Rule["when"][number];
-    const other = validValues((itemByName.get(first.item) as Item).schema).find((value) => value !== first.value);
-    if (other !== undefined) {
+    // The rule stays out of force under another value of its first item, or with the presence of that item turned around.
+    const other = first.present === undefined ? validValues((itemByName.get(first.item) as Item).schema).find((value) => value !== first.value) : whenValue(spec, { item: first.item, present: !first.present });
+    if (other !== undefined || first.present === true) {
       const state = new Map(satisfied);
-      state.set(first.item, other);
+      if (other === undefined) state.delete(first.item);
+      else state.set(first.item, other);
       for (const name of rule.require) state.delete(name);
       for (const name of rule.forbid) state.set(name, baseValue((itemByName.get(name) as Item).schema));
       out.push({ row: `rule:${rule.id}:not-applied`, state, targets, expected: "accept", status: accepted });
@@ -288,7 +304,7 @@ function candidates(item: Item, state: State): Slot[] {
   list.push(baseValue(item.schema), ...validValues(item.schema));
   const seen = new Set<string>();
   return list.filter((slot) => {
-    const key = slot === ABSENT ? "absent" : JSON.stringify(slot);
+    const key = slot === ABSENT ? "absent" : toText(slot);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -341,11 +357,11 @@ interface Option {
  * of the same kind costs as much and comes later in the list, so it never wins.
  */
 function options(item: Item, state: State, rules: Rule[]): Option[] {
-  const named = rules.flatMap((rule) => rule.when.filter((w) => w.item === item.name).map((w) => w.value as Json));
+  const named = rules.flatMap((rule) => rule.when.flatMap((w): Json[] => (w.item === item.name && w.present === undefined ? [w.value] : [])));
   const seen = new Set<string>();
   const out: Option[] = [];
   candidates(item, state).forEach((slot, pick) => {
-    const kind = slot === ABSENT ? "absent" : named.includes(slot) ? JSON.stringify(slot) : "other";
+    const kind = slot === ABSENT ? "absent" : named.includes(slot) ? toText(slot) : "other";
     if (!seen.has(kind)) {
       seen.add(kind);
       out.push({ slot, pick });
@@ -509,6 +525,8 @@ export function edgeRows(spec: Spec): EdgeRow[] {
   if (valid) {
     const input = stateToInput(spec, valid);
     for (const location of spec.locations) {
+      // The rows of the item `$root` hold the values of its location.
+      if (location === rootItem(spec)?.location) continue;
       const { [location]: _left, ...rest } = input;
       const reason = `type:${location}`;
       out.push({ row: `location:${location}:missing`, input: rest, expected: "reject", reason, status: rejected });
@@ -551,7 +569,7 @@ export function validBase(schema: Schema, way: Way = NO_WAY): Json | undefined {
       if (inner === undefined) return undefined;
       value[name] = inner;
     }
-    return value;
+    return padded(schema, value, way);
   }
   if (schema.type === "array") {
     const size = schema.minItems || (schema.maxItems === 0 ? 0 : 1);
@@ -610,7 +628,8 @@ function placed(schema: Schema, value: Json, path: PathSegment[], leaf: Slot): S
  */
 export function outputRows(spec: Spec): OutputRow[] {
   const out: OutputRow[] = [];
-  const targets = responsesOf(spec).flatMap(({ target, def }): Array<[string, Schema]> => (def.schema ? [[target, def.schema]] : []));
+  // The body of a binary response is bytes, which no JSON value stands for.
+  const targets = responsesOf(spec).flatMap(({ target, def }): Array<[string, Schema]> => (def.schema && bodyForm(def) !== "binary" ? [[target, def.schema]] : []));
   for (const [target, schema] of targets) {
     const rows: Array<Omit<OutputRow, "id">> = [];
     try {
@@ -619,7 +638,7 @@ export function outputRows(spec: Spec): OutputRow[] {
       const seen = new Set<string>();
       const add = (row: string, value: Slot | undefined): void => {
         if (value === ABSENT || !isJson(value)) return;
-        const key = JSON.stringify(value);
+        const key = toText(value);
         if (seen.has(key)) return;
         seen.add(key);
         const violation = findViolation(schema, value);

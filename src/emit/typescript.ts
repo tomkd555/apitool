@@ -1,13 +1,25 @@
 import { decOf } from "../core/decimal.js";
 import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { definitionSchema, responsesOf, type Rule, type Schema, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
-import { outputRows } from "../core/matrix.js";
+import { bodyForm, definitionSchema, isInt64, type Num, type ObjectSchema, type ResponseDef, responsesOf, rootItem, type Rule, type Schema, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
+import { outputRows, whenValue } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 import { handlerFiles, handlerTestFiles } from "./typescript-handler.js";
 
-export const quote = (value: unknown): string => JSON.stringify(value);
+/** The literal of a JSON value in TypeScript; a bigint takes the suffix `n`. */
+export function quote(value: unknown): string {
+  if (typeof value === "bigint") return `${value}n`;
+  if (Array.isArray(value)) return `[${value.map((element) => quote(element)).join(",")}]`;
+  if (typeof value === "object" && value !== null) return `{${Object.entries(value).map(([name, inner]) => `${JSON.stringify(name)}:${quote(inner)}`).join(",")}}`;
+  return JSON.stringify(value);
+}
+
+/** The bigint literal of the integer `value`. */
+const big = (value: Num): string => `${value}n`;
+
+/** The literal of the integer `value` of `schema`: a bigint where the schema is an integer of the format int64. */
+const integerText = (schema: Schema, value: Num): string => (isInt64(schema) ? big(value) : String(value));
 
 const list = (values: readonly unknown[]): string => `[${values.map(quote).join(", ")}]`;
 
@@ -26,13 +38,20 @@ function regexLiteral(source: string): string {
 
 const hasFormat = (format: string) => (part: Schema): boolean => part.type === "string" && part.format === format;
 
-const hasDecimalMultiple = (part: Schema): boolean => part.type === "number" && part.multipleOf !== undefined;
+// A `const` is judged as a literal, so the checks of the multiple are not written.
+const hasDecimalMultiple = (part: Schema): boolean => part.type === "number" && part.multipleOf !== undefined && part.const === undefined;
 
 /** Whether a number schema has a `multipleOf` other than a power of ten. */
-const hasMantissa = (part: Schema): boolean => part.type === "number" && part.multipleOf !== undefined && decOf(part.multipleOf).m !== 1n;
+const hasMantissa = (part: Schema): boolean => part.type === "number" && hasDecimalMultiple(part) && decOf(part.multipleOf as number).m !== 1n;
+
+/** Whether a schema of `spec` is an integer of the format int64, in the items, the bodies, the headers of the responses and the definitions. */
+export function hasInt64(spec: Spec): boolean {
+  const headers = responsesOf(spec).flatMap(({ def }) => (def.headers ?? []).map((header) => header.schema));
+  return [...allSchemas(spec), ...headers].flatMap(schemasOf).some(isInt64);
+}
 
 function allSchemas(spec: Spec): Schema[] {
-  return [...spec.items.map((item) => item.schema), ...responsesOf(spec).flatMap(({ def }) => (def.schema ? [def.schema] : [])), ...(spec.definitions ?? []).map(definitionSchema)];
+  return [...spec.items.map((item) => item.schema), ...responsesOf(spec).flatMap(({ def }) => (def.schema && bodyForm(def) !== "binary" ? [def.schema] : [])), ...(spec.definitions ?? []).map(definitionSchema)];
 }
 
 /** The names that a validator module uses for itself, among the names a definition may have. */
@@ -46,6 +65,8 @@ interface Place {
   roots: Map<string, Schema>;
   /** The definitions whose constants stand above the place. */
   above: Set<string>;
+  /** The spec has an integer of the format int64, so a `number` schema takes the bigint of a JSON text that a double cannot hold exactly. */
+  wide: boolean;
   /** The properties whose values are checked for their levels before their schema judges them. */
   levelled?: Set<string>;
 }
@@ -56,6 +77,7 @@ function placeOf(spec: Spec): Place {
     names: new Map(definitions.map(({ name }) => [name, MODULE_NAMES.includes(name) ? `${name}_` : name])),
     roots: new Map(definitions.map((definition) => [definition.name, definitionSchema(definition)])),
     above: new Set(definitions.map(({ name }) => name)),
+    wide: hasInt64(spec),
   };
 }
 
@@ -108,12 +130,14 @@ function ownType(schema: Schema, place: Place): string {
       case "any":
         return "unknown";
       case "string":
+        if (schema.const !== undefined) return quote(schema.const);
         return schema.enum === undefined ? "string" : schema.enum.map(quote).join(" | ");
       case "integer":
       case "number":
-        return "number";
+        if (isInt64(schema)) return schema.const === undefined ? "bigint" : big(schema.const);
+        return schema.const === undefined ? "number" : String(schema.const);
       case "boolean":
-        return "boolean";
+        return schema.const === undefined ? "boolean" : String(schema.const);
       case "array":
         return `Array<${typeText(schema.items, place)}>`;
       case "object": {
@@ -121,6 +145,7 @@ function ownType(schema: Schema, place: Place): string {
           schema.required.includes(property.name) ? `${key(property.name)}: ${typeText(property.schema, place)}` : `${key(property.name)}?: ${typeText(property.schema, place)} | undefined`,
         );
         const declared = fields.length === 0 ? "{}" : `{ ${fields.join("; ")} }`;
+        if (schema.patternProperties !== undefined) return `${declared} & { [key: string]: unknown }`;
         return typeof schema.additionalProperties === "object" ? `${declared} & { [key: string]: ${typeText(schema.additionalProperties, place)} }` : declared;
       }
       case "anyOf":
@@ -136,13 +161,52 @@ function ownType(schema: Schema, place: Place): string {
   return schema.nullable ? `${text()} | null` : text();
 }
 
+/** The Zod expression `judged` of a property of an object at `indent`, behind the check of the levels. */
+function shallowLines(judged: string[], indent: string): string[] {
+  // The check of the levels runs first, so that no schema walks a value of more levels.
+  return [
+    "z",
+    `${indent}    .unknown()`,
+    `${indent}    .refine(isShallow)`,
+    ...(judged.length === 1
+      ? [`${indent}    .pipe(${judged[0] as string})`]
+      : [`${indent}    .pipe(`, `${indent}      ${judged[0] as string}`, ...judged.slice(1).map((line) => `    ${line}`), `${indent}    )`]),
+  ];
+}
+
+/** The Zod object of `schema`, without the checks of the properties as received. */
+function objectLines(schema: ObjectSchema, indent: string, place: Place): string[] {
+  const inside: Place = { names: place.names, roots: place.roots, above: place.above, wide: place.wide };
+  const lines: string[] = [schema.patternProperties !== undefined ? "z.looseObject({" : schema.additionalProperties === false ? "z.strictObject({" : "z.object({"];
+  for (const property of schema.properties) {
+    const judgedLines = zodLines(property.schema, `${indent}  `, inside);
+    const inner = place.levelled?.has(property.name) ? shallowLines(judgedLines, indent) : judgedLines;
+    if (!schema.required.includes(property.name)) {
+      inner.push(`${indent}    .optional()`);
+    }
+    inner.push(`${inner.pop() as string},`);
+    lines.push(`${indent}  ${key(property.name)}: ${inner[0] as string}`, ...inner.slice(1));
+  }
+  lines.push(`${indent}})`);
+  const judged = schema.additionalProperties;
+  if (judged !== undefined && judged !== false && schema.patternProperties === undefined) {
+    const inner = zodLines(judged, `${indent}    `, inside);
+    lines.push(`${indent}  .catchall(`, `${indent}    ${inner[0] as string}`, ...inner.slice(1), `${indent}  )`);
+  }
+  return lines;
+}
+
 function typedLines(schema: Schema, indent: string, place: Place): string[] {
   const chain = (call: string): string => `${indent}  ${call}`;
-  const inside: Place = { names: place.names, roots: place.roots, above: place.above };
+  const inside: Place = { names: place.names, roots: place.roots, above: place.above, wide: place.wide };
   switch (schema.type) {
-    case "any":
-      return ["z.unknown()"];
+    case "any": {
+      if (schema.not === undefined) return ["z.unknown()"];
+      const inner = zodLines(schema.not, `${indent}    `, inside);
+      return ["z.unknown()", chain(".refine((value) => !("), `${indent}    ${inner[0] as string}`, ...inner.slice(1), chain(").safeParse(value).success)")];
+    }
     case "string": {
+      if (schema.const !== undefined) return [`z.literal(${quote(schema.const)})`];
       if (schema.enum !== undefined) {
         return [`z.enum(${list(schema.enum)})`];
       }
@@ -159,14 +223,19 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
     }
     case "integer":
     case "number": {
-      const lines: string[] = [schema.type === "integer" ? "z.int()" : "z.number()"];
-      if (schema.minimum !== undefined) lines.push(chain(`.min(${schema.minimum})`));
-      if (schema.exclusiveMinimum !== undefined) lines.push(chain(`.gt(${schema.exclusiveMinimum})`));
-      if (schema.maximum !== undefined) lines.push(chain(`.max(${schema.maximum})`));
-      if (schema.exclusiveMaximum !== undefined) lines.push(chain(`.lt(${schema.exclusiveMaximum})`));
+      const wide = isInt64(schema);
+      // The function that gives the schema the number that a value stands for: a number that is an integer becomes a bigint, and a bigint becomes a number.
+      const step = wide ? "widen" : place.wide && schema.type === "number" ? "narrow" : undefined;
+      const num = (value: Num): string => integerText(schema, value);
+      if (schema.const !== undefined) return [step ? `z.preprocess(${step}, z.literal(${num(schema.const)}))` : `z.literal(${schema.const})`];
+      const lines: string[] = [wide ? "z.int64()" : schema.type === "integer" ? "z.int()" : "z.number()"];
+      if (schema.minimum !== undefined) lines.push(chain(`.min(${num(schema.minimum)})`));
+      if (schema.exclusiveMinimum !== undefined) lines.push(chain(`.gt(${num(schema.exclusiveMinimum)})`));
+      if (schema.maximum !== undefined) lines.push(chain(`.max(${num(schema.maximum)})`));
+      if (schema.exclusiveMaximum !== undefined) lines.push(chain(`.lt(${num(schema.exclusiveMaximum)})`));
       if (schema.multipleOf !== undefined) {
         if (schema.type === "integer") {
-          lines.push(chain(`.multipleOf(${schema.multipleOf})`));
+          lines.push(chain(`.multipleOf(${num(schema.multipleOf)})`));
         } else {
           const unit = decOf(schema.multipleOf);
           // A multiple of a power of ten is decided by its decimal places alone.
@@ -174,11 +243,13 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
           lines.push(chain(`.refine((value) => ${check})`));
         }
       }
-      if (schema.enum !== undefined) lines.push(chain(`.refine((value) => ${list(schema.enum)}.includes(value))`));
-      return lines;
+      if (schema.enum !== undefined) lines.push(chain(`.refine((value) => [${schema.enum.map(num).join(", ")}].includes(value))`));
+      if (step === undefined) return lines;
+      if (lines.length === 1) return [`z.preprocess(${step}, ${lines[0] as string})`];
+      return ["z.preprocess(", `${indent}  ${step},`, `${indent}  ${lines[0] as string}`, ...lines.slice(1).map((line) => `  ${line}`), `${indent})`];
     }
     case "boolean":
-      return ["z.boolean()"];
+      return [schema.const === undefined ? "z.boolean()" : `z.literal(${schema.const})`];
     case "array": {
       const inner = zodLines(schema.items, `${indent}  `, inside);
       const lines: string[] = ["z.array(", `${indent}  ${inner[0] as string}`, ...inner.slice(1), `${indent})`];
@@ -188,32 +259,28 @@ function typedLines(schema: Schema, indent: string, place: Place): string[] {
       return lines;
     }
     case "object": {
-      const lines: string[] = [schema.additionalProperties === false ? "z.strictObject({" : "z.object({"];
-      for (const property of schema.properties) {
-        const judgedLines = zodLines(property.schema, `${indent}  `, inside);
-        // The check of the levels runs first, so that no schema walks a value of more levels.
-        const inner = place.levelled?.has(property.name)
-          ? [
-              "z",
-              `${indent}    .unknown()`,
-              `${indent}    .refine(isShallow)`,
-              ...(judgedLines.length === 1
-                ? [`${indent}    .pipe(${judgedLines[0] as string})`]
-                : [`${indent}    .pipe(`, `${indent}      ${judgedLines[0] as string}`, ...judgedLines.slice(1).map((line) => `    ${line}`), `${indent}    )`]),
-            ]
-          : judgedLines;
-        if (!schema.required.includes(property.name)) {
-          inner.push(`${indent}    .optional()`);
+      const patterns = schema.patternProperties;
+      if (schema.minProperties === undefined && schema.maxProperties === undefined && patterns === undefined) return objectLines(schema, indent, place);
+      // The checks run on the value as received, before the object drops the properties it does not declare.
+      const lines = ["z.unknown()"];
+      if (schema.minProperties !== undefined) lines.push(chain(`.refine((value) => Object.keys(Object(value)).length >= ${schema.minProperties})`));
+      if (schema.maxProperties !== undefined) lines.push(chain(`.refine((value) => Object.keys(Object(value)).length <= ${schema.maxProperties})`));
+      if (patterns !== undefined) {
+        const rest = schema.additionalProperties === undefined ? ["true"] : schema.additionalProperties === false ? ["false"] : zodLines(schema.additionalProperties, `${indent}      `, inside);
+        lines.push(chain(".refine((value) =>"), `${indent}    judgesNames(`, `${indent}      value,`, `${indent}      [`);
+        for (const entry of patterns) {
+          const judged = zodLines(entry.schema, `${indent}        `, inside);
+          judged.push(`${judged.pop() as string}],`);
+          lines.push(`${indent}        [${regexLiteral(translatePattern(entry.pattern, "js"))}, ${judged[0] as string}`, ...judged.slice(1));
         }
-        inner.push(`${inner.pop() as string},`);
-        lines.push(`${indent}  ${key(property.name)}: ${inner[0] as string}`, ...inner.slice(1));
+        // The names of the declared properties follow the other arguments, and are left out where there is none.
+        if (schema.properties.length > 0) rest.push(`${rest.pop() as string},`);
+        lines.push(`${indent}      ],`, `${indent}      ${rest[0] as string}`, ...rest.slice(1));
+        if (schema.properties.length > 0) lines.push(`${indent}      ${list(schema.properties.map((property) => property.name))}`);
+        lines.push(`${indent}    ),`, chain(")"));
       }
-      lines.push(`${indent}})`);
-      const judged = schema.additionalProperties;
-      if (judged !== undefined && judged !== false) {
-        const inner = zodLines(judged, `${indent}    `, inside);
-        lines.push(`${indent}  .catchall(`, `${indent}    ${inner[0] as string}`, ...inner.slice(1), `${indent}  )`);
-      }
+      const inner = objectLines(schema, `${indent}    `, place);
+      lines.push(chain(".pipe("), `${indent}    ${inner[0] as string}`, ...inner.slice(1), chain(")"));
       return lines;
     }
     case "anyOf":
@@ -246,9 +313,21 @@ function accessor(spec: Spec, name: string): string {
   return `input.${item?.location}${member(name)}`;
 }
 
+/** Whether the item `name` is an integer of the format int64. */
+const isWideItem = (spec: Spec, name: string): boolean => {
+  const schema = spec.items.find((candidate) => candidate.name === name)?.schema;
+  return schema !== undefined && isInt64(schema);
+};
+
+/** The literal of `value`, which a rule compares with the item `name`: a bigint where the item is an integer of the format int64. */
+const scalar = (spec: Spec, name: string, value: unknown): string => (isWideItem(spec, name) ? big(value as Num) : quote(value));
+
+/** The operator that compares the item `name` with a literal of `scalar` in a test: a generator draws a number or a bigint for an integer of the format int64, and the two are equal by `==`. */
+const compare = (spec: Spec, name: string): string => (isWideItem(spec, name) ? "==" : "===");
+
 /** A boolean expression that is true for an input that meets `rule`. */
 function ruleExpression(spec: Spec, rule: Rule): string {
-  const when = rule.when.map(({ item, value }) => `${accessor(spec, item)} === ${quote(value)}`);
+  const when = rule.when.map(({ item, value, present }) => (present === undefined ? `${accessor(spec, item)} === ${scalar(spec, item, value)}` : `${accessor(spec, item)} ${present ? "!==" : "==="} undefined`));
   const then = [
     ...rule.require.map((name) => `${accessor(spec, name)} !== undefined`),
     ...rule.forbid.map((name) => `${accessor(spec, name)} === undefined`),
@@ -309,6 +388,34 @@ const STRING_HELPER = [
 
 const hasPlainString = (part: Schema): boolean => part.type === "string" && part.enum === undefined;
 
+const WIDEN_HELPER = [
+  "/** The bigint of `value` where it is a number that is an integer; any other value stays. */",
+  "function widen(value: unknown): unknown {",
+  "  return Number.isInteger(value) ? BigInt(value as number) : value;",
+  "}",
+];
+
+const NARROW_HELPER = [
+  "/** The number of `value` where it is a bigint; any other value stays. */",
+  "function narrow(value: unknown): unknown {",
+  '  return typeof value === "bigint" ? Number(value) : value;',
+  "}",
+];
+
+/**
+ * The reader of JSON text for the code of a spec with an integer of the format int64; it keeps every digit of an integer that a double cannot hold.
+ * The source text of a string and of `true`, `false` and `null` is no integer text, and an array or an object has no source, so only a number is read as a bigint.
+ */
+export const PARSE_JSON = [
+  "/** The JSON value of `text`. An integer whose double shows other digits is a bigint. */",
+  "function parseJson(text: string): unknown {",
+  "  // The third argument of a reviver holds the source text of a primitive value.",
+  "  const revive = (_key: string, value: unknown, context: { source: string }): unknown =>",
+  "    /^-?[0-9]+$/.test(context.source) && String(value) !== String(BigInt(context.source)) ? BigInt(context.source) : value;",
+  "  return JSON.parse(text, revive as (key: string, value: unknown) => unknown);",
+  "}",
+];
+
 const LEVELS_HELPER = [
   "/** The arrays and objects among `values`. */",
   "function holders(values: unknown[]): object[] {",
@@ -319,6 +426,19 @@ const LEVELS_HELPER = [
   "function isShallow(value: unknown): boolean {",
   "  const under = (row: object[]): object[] => holders(row.flatMap((holder) => Object.values(holder)));",
   `  return Array.from({ length: ${LEVEL_LIMIT} }).reduce<object[]>(under, holders([value])).length === 0;`,
+  "}",
+];
+
+const NAMES_HELPER = [
+  "/** Whether each property of `value` outside `declared` meets the schemas of the patterns its name matches, or `rest` where none matches. */",
+  "function judgesNames(value: unknown, patterns: Array<[RegExp, z.ZodType]>, rest: boolean | z.ZodType, declared?: string[]): boolean {",
+  "  const object = Object(value) as Record<string, unknown>;",
+  "  return Object.keys(object).every((name) => {",
+  "    if (declared?.includes(name)) return true;",
+  '    const matching = name === "__proto__" ? [] : patterns.filter(([pattern]) => pattern.test(name));',
+  "    if (matching.length > 0) return matching.every(([, schema]) => schema.safeParse(object[name]).success);",
+  '    return typeof rest === "boolean" ? rest : name === "__proto__" || rest.safeParse(object[name]).success;',
+  "  });",
   "}",
 ];
 
@@ -363,6 +483,9 @@ function validatorFile(spec: Spec): GeneratedFile {
   helper(FORMAT_HELPERS.uuid as string[], hasFormat("uuid"));
   helper(PLACES_HELPER, hasDecimalMultiple);
   helper(MULTIPLE_HELPER, hasMantissa);
+  helper(WIDEN_HELPER, isInt64);
+  helper(NARROW_HELPER, (part) => part.type === "number" && hasInt64(spec));
+  helper(NAMES_HELPER, (part) => part.type === "object" && part.patternProperties !== undefined);
   if (spec.items.some((item) => refersToItself(item.schema))) w.block(LEVELS_HELPER).line();
 
   const place = placeOf(spec);
@@ -385,13 +508,21 @@ function validatorFile(spec: Spec): GeneratedFile {
   w.line("/** The input of the endpoint: each location with its items. */");
   w.line("export const inputSchema = z");
   w.line("  .object({");
+  const root = rootItem(spec);
   for (const location of spec.locations) {
     const items = spec.items.filter((item) => item.location === location);
-    const lines = zodLines(
-      { type: "object", properties: items.map((item) => ({ name: item.name, schema: item.schema })), required: items.filter((item) => item.required).map((item) => item.name) },
-      "    ",
-      { ...place, levelled: new Set(items.filter((item) => refersToItself(item.schema)).map((item) => item.name)) },
-    );
+    // The schema of the item `$root` judges the value of its location itself.
+    let lines: string[];
+    if (root?.location === location) {
+      lines = zodLines(root.schema, "    ", place);
+      if (refersToItself(root.schema)) lines = shallowLines(lines, "  ");
+    } else {
+      lines = zodLines(
+        { type: "object", properties: items.map((item) => ({ name: item.name, schema: item.schema })), required: items.filter((item) => item.required).map((item) => item.name) },
+        "    ",
+        { ...place, levelled: new Set(items.filter((item) => refersToItself(item.schema)).map((item) => item.name)) },
+      );
+    }
     lines.push(`${lines.pop() as string},`);
     w.line(`    ${location}: ${lines[0] as string}`);
     for (const line of lines.slice(1)) w.line(line);
@@ -406,8 +537,8 @@ function validatorFile(spec: Spec): GeneratedFile {
   w.line("export type Input = z.infer<typeof inputSchema>;");
   w.line();
 
-  const output = (name: string, typeName: string, comment: string, schema: Schema): void => {
-    const lines = zodLines(schema, "", place);
+  const output = (name: string, typeName: string, comment: string, schema: Schema, binary: boolean): void => {
+    const lines = binary ? ["z.instanceof(Uint8Array)"] : zodLines(schema, "", place);
     lines.push(`${lines.pop() as string};`);
     w.line(`/** ${comment} */`);
     w.line(`export const ${name} = ${lines[0] as string}`);
@@ -417,17 +548,17 @@ function validatorFile(spec: Spec): GeneratedFile {
     w.line();
   };
   const { accepted, rejected } = spec.output;
-  if (accepted.schema) output("acceptedSchema", "Accepted", `The response body of status ${accepted.status} for an accepted input.`, accepted.schema);
-  if (rejected.schema) output("rejectedSchema", "Rejected", `The response body of status ${rejected.status} for a rejected input.`, rejected.schema);
+  if (accepted.schema) output("acceptedSchema", "Accepted", `The response body of status ${accepted.status} for an accepted input.`, accepted.schema, bodyForm(accepted) === "binary");
+  if (rejected.schema) output("rejectedSchema", "Rejected", `The response body of status ${rejected.status} for a rejected input.`, rejected.schema, bodyForm(rejected) === "binary");
 
   /** A table of output types, with one entry for each response of `entries` that has a body. */
-  const table = (name: string, typeName: string, index: string, comment: string, entries: Array<[string, Schema | undefined]>): void => {
-    const withBody = entries.filter((entry): entry is [string, Schema] => entry[1] !== undefined);
+  const table = (name: string, typeName: string, index: string, comment: string, entries: Array<[string, ResponseDef]>): void => {
+    const withBody = entries.filter((entry): entry is [string, ResponseDef & { schema: Schema }] => entry[1].schema !== undefined);
     if (withBody.length === 0) return;
     w.line(`/** ${comment} */`);
     w.line(`export const ${name} = {`);
-    for (const [id, schema] of withBody) {
-      const lines = zodLines(schema, "  ", place);
+    for (const [id, def] of withBody) {
+      const lines = bodyForm(def) === "binary" ? ["z.instanceof(Uint8Array)"] : zodLines(def.schema, "  ", place);
       lines.push(`${lines.pop() as string},`);
       w.line(`  ${key(id)}: ${lines[0] as string}`);
       for (const line of lines.slice(1)) w.line(line);
@@ -442,14 +573,14 @@ function validatorFile(spec: Spec): GeneratedFile {
     "RuleResponses",
     "Id",
     "The response bodies of rules that answer a violation with their own response, keyed by rule id.",
-    spec.rules.flatMap((rule): Array<[string, Schema | undefined]> => (rule.response ? [[rule.id, rule.response.schema]] : [])),
+    spec.rules.flatMap((rule): Array<[string, ResponseDef]> => (rule.response ? [[rule.id, rule.response]] : [])),
   );
   table(
     "otherResponseSchemas",
     "OtherResponses",
     "Name",
     "The response bodies of the responses beside `accepted` and `rejected`, keyed by response name.",
-    spec.output.others.map((other): [string, Schema | undefined] => [other.name, other.schema]),
+    spec.output.others.map((other): [string, ResponseDef] => [other.name, other]),
   );
 
   w.line("/** Returns whether `input` meets every constraint and rule of the spec. */");
@@ -468,11 +599,17 @@ function options(entries: Array<[string, unknown]>): string {
 function arbitrary(gen: Gen, indent: string): string {
   switch (gen.g) {
     case "int": {
-      const k = `fc.integer({ min: ${gen.min}, max: ${gen.max} })`;
+      // A range whose values a double cannot hold exactly draws bigints.
+      const low = BigInt(gen.min);
+      const high = BigInt(gen.max);
+      const peak = (-low > high ? -low : high) * BigInt(gen.times) + BigInt(gen.plus?.[1] ?? 0);
+      const wide = peak > BigInt(Number.MAX_SAFE_INTEGER);
+      const [draw, suffix] = wide ? ["bigInt", "n"] : ["integer", ""];
+      const k = `fc.${draw}({ min: ${gen.min}${suffix}, max: ${gen.max}${suffix} })`;
       if (gen.plus) {
-        return `fc.tuple(${k}, fc.integer({ min: ${gen.plus[0]}, max: ${gen.plus[1]} })).map(([k, r]) => k * ${gen.times} + r)`;
+        return `fc.tuple(${k}, fc.${draw}({ min: ${gen.plus[0]}${suffix}, max: ${gen.plus[1]}${suffix} })).map(([k, r]) => k * ${gen.times}${suffix} + r)`;
       }
-      return gen.times === 1 ? k : `${k}.map((k) => k * ${gen.times})`;
+      return gen.times === 1 ? k : `${k}.map((k) => k * ${gen.times}${suffix})`;
     }
     case "double":
       return `fc.double(${options([
@@ -560,6 +697,7 @@ function testFile(spec: Spec): GeneratedFile {
   const plan = testPlan(spec);
   const w = new CodeWriter();
   const hasRules = spec.rules.length > 0;
+  const root = rootItem(spec);
   const locationOf = (name: string): string => spec.items.find((item) => item.name === name)?.location as string;
   const pre = (): void => {
     if (hasRules) w.line("        fc.pre(satisfiesRules(input));");
@@ -594,9 +732,12 @@ function testFile(spec: Spec): GeneratedFile {
   if (hasRules) w.line("  reason?: string;");
   w.line("}");
   w.line();
-  w.line("type Input = Record<string, Record<string, unknown>>;");
+  // The value of the item `$root` is no object, so the location that holds it takes any value.
+  w.line(root === undefined ? "type Input = Record<string, Record<string, unknown>>;" : "type Input = Record<string, any>;");
   w.line();
-  w.line(`const patterns = JSON.parse(readFileSync(new URL(${quote(`./${spec.endpoint}.patterns.json`)}, import.meta.url), "utf8")) as Pattern[];`);
+  const wide = hasInt64(spec);
+  if (wide) w.block(PARSE_JSON).line();
+  w.line(`const patterns = ${wide ? "parseJson" : "JSON.parse"}(readFileSync(new URL(${quote(`./${spec.endpoint}.patterns.json`)}, import.meta.url), "utf8")) as Pattern[];`);
   w.line("const settings = { seed: 0, numRuns: 100 };");
   w.line();
 
@@ -622,6 +763,10 @@ function testFile(spec: Spec): GeneratedFile {
       w.line(`  ${location}: fc.constant({}),`);
       continue;
     }
+    if (root?.location === location) {
+      w.line(`  ${location}: items${member(root.name)},`);
+      continue;
+    }
     w.line(`  ${location}: fc.record(`);
     w.line("    {");
     for (const item of own) w.line(`      ${key(item.name)}: items${member(item.name)},`);
@@ -637,7 +782,7 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("  return (");
     spec.rules.forEach((rule, index) => {
       const at = (name: string): string => `input.${locationOf(name)}?.[${quote(name)}]`;
-      const when = rule.when.map(({ item, value }) => `${at(item)} === ${quote(value)}`);
+      const when = rule.when.map(({ item, value, present }) => (present === undefined ? `${at(item)} ${compare(spec, item)} ${scalar(spec, item, value)}` : `${at(item)} ${present ? "!==" : "==="} undefined`));
       const then = [...rule.require.map((name) => `${at(name)} !== undefined`), ...rule.forbid.map((name) => `${at(name)} === undefined`)];
       w.line(`    (!(${when.join(" && ")}) || (${then.join(" && ")}))${index === spec.rules.length - 1 ? "" : " &&"}`);
     });
@@ -645,13 +790,27 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("}");
     w.line();
   }
+  const beside = spec.items.some((item) => item !== root);
+  const placed = "{ ...input[location], [name]: value }";
   w.line("function withItem(input: Input, location: string, name: string, value: unknown): Input {");
-  w.line("  return { ...input, [location]: { ...input[location], [name]: value } };");
+  w.line(`  return { ...input, [location]: ${root === undefined ? placed : beside ? `name === ${quote(root.name)} ? value : ${placed}` : "value"} };`);
   w.line("}");
   w.line();
   w.line("function withoutItem(input: Input, location: string, name: string): Input {");
-  w.line("  const { [name]: _removed, ...rest } = input[location] ?? {};");
-  w.line("  return { ...input, [location]: rest };");
+  if (root === undefined) {
+    w.line("  const { [name]: _removed, ...rest } = input[location] ?? {};");
+    w.line("  return { ...input, [location]: rest };");
+  } else {
+    // The item `$root` is the value of its location, so removing it removes the location.
+    if (beside) {
+      w.line(`  if (name !== ${quote(root.name)}) {`);
+      w.line("    const { [name]: _removed, ...rest } = input[location] ?? {};");
+      w.line("    return { ...input, [location]: rest };");
+      w.line("  }");
+    }
+    w.line("  const { [location]: _body, ...rest } = input;");
+    w.line("  return rest;");
+  }
   w.line("}");
   w.line();
 
@@ -719,8 +878,10 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("      fc.property(validInput, way, added, (input, chosen, values) => {");
     pre();
     w.line("        let changed = input;");
-    for (const { item, value } of rule.when) {
-      w.line(`        changed = withItem(changed, ${quote(locationOf(item))}, ${quote(item)}, ${quote(value)});`);
+    for (const entry of rule.when) {
+      const value = whenValue(spec, entry);
+      const place = `${quote(locationOf(entry.item))}, ${quote(entry.item)}`;
+      w.line(`        changed = ${value === undefined ? `withoutItem(changed, ${place})` : `withItem(changed, ${place}, ${quote(value)})`};`);
     }
     ways.forEach((way, index) => {
       const location = quote(way.item.location);

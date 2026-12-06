@@ -1,0 +1,45 @@
+endpoint: request.multipart
+method: POST
+path: /uploads/{folder}
+requestContentType: multipart/form-data
+input:
+  path:
+    folder:
+      required: true
+      schema: { type: string, minLength: 1 }
+  body:
+    file:
+      required: true
+      schema: { type: string, format: binary }
+    title:
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 20 }
+    size:
+      required: false
+      schema: { type: integer, minimum: 0 }
+    tags:
+      required: false
+      schema: { type: array, maxItems: 3, items: { type: string } }
+    thumbnails:
+      required: false
+      schema: { type: array, items: { type: string, format: binary } }
+    meta:
+      required: false
+      schema:
+        type: object
+        properties:
+          public: { type: boolean }
+output:
+  accepted:
+    status: 201
+    schema:
+      type: object
+      required: [id]
+      properties:
+        id: { type: integer }
+  rejected:
+    status: 400
+    schema:
+      type: object
+      properties:
+        message: { type: string }

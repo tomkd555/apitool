@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Schema } from "../../src/core/schema.js";
+import type { ObjectSchema, Schema } from "../../src/core/schema.js";
 import * as values from "../../src/core/values.js";
 
 const valid = (kind: string, value: unknown) => ({ kind, value, valid: true });
@@ -493,5 +493,266 @@ describe("choices of a union that holds itself in the elements of a member", () 
       valid("member-2:max", ["aa", "aa"]),
       invalid("member-2:max+1", ["aa", "aa", "aa"], "anyOf"),
     ]);
+  });
+});
+
+describe("choices of a schema with const", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "the value and another string for a string const",
+      schema: { type: "string", const: "aaa" },
+      expected: [valid("const", "aaa"), invalid("not-const", "a", "const"), invalid("wrong-type", 0, "type")],
+    },
+    {
+      name: "the value with one more character when the other test values hold the const alone",
+      schema: { type: "string", const: "a" },
+      expected: [valid("const", "a"), invalid("not-const", "a_", "const"), invalid("wrong-type", 0, "type")],
+    },
+    {
+      name: "the value and another integer for an integer const",
+      schema: { type: "integer", const: 2 },
+      expected: [valid("const", 2), invalid("not-const", 0, "const"), invalid("wrong-type", "x", "type")],
+    },
+    {
+      name: "the values at a bound before the value of a const beside the bound",
+      schema: { type: "integer", minimum: 1, const: 2 },
+      expected: [invalid("min-1", 0, "minimum"), invalid("min", 1, "const"), valid("min+1", 2), invalid("wrong-type", "x", "type")],
+    },
+    {
+      name: "the other boolean as a violation of a boolean const",
+      schema: { type: "boolean", const: false },
+      expected: [invalid("true", true, "const"), valid("false", false), invalid("wrong-type", "x", "type")],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+});
+
+describe("baseValue of a schema with const", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown }>([
+    { name: "the const of a string", schema: { type: "string", minLength: 1, const: "aaa" }, expected: "aaa" },
+    { name: "the const of a number", schema: { type: "number", minimum: 0, const: 0.5 }, expected: 0.5 },
+    { name: "the const false of a boolean", schema: { type: "boolean", const: false }, expected: false },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toBe(expected);
+  });
+});
+
+describe("choices of an object with minProperties and maxProperties", () => {
+  const named = (names: string[], value: unknown) => Object.fromEntries(names.map((name) => [name, value]));
+
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "the sizes at both bounds with made-up properties for an object without properties",
+      schema: { type: "object", properties: [], required: [], minProperties: 1, maxProperties: 2 },
+      expected: [
+        invalid("min-1", {}, "minProperties"),
+        valid("min", named(["additional"], "a")),
+        valid("min+1", named(["additional", "additional2"], "a")),
+        invalid("max+1", named(["additional", "additional2", "additional3"], "a"), "maxProperties"),
+        invalid("wrong-type", "x", "type"),
+      ],
+    },
+    {
+      name: "one optional property, then two, then one outside properties alone for a closed object of one property",
+      schema: {
+        type: "object",
+        properties: [
+          { name: "a", schema: { type: "string" } },
+          { name: "b", schema: { type: "integer" } },
+        ],
+        required: [],
+        additionalProperties: false,
+        minProperties: 1,
+        maxProperties: 1,
+      },
+      expected: [
+        invalid("min-1", {}, "minProperties"),
+        valid("min", { a: "a" }),
+        invalid("min+1", { a: "a", b: 0 }, "maxProperties"),
+        invalid("additional-property", { additional: "x" }, "additionalProperties"),
+        invalid("wrong-type", "x", "type"),
+      ],
+    },
+    {
+      name: "no size above the properties that a closed object declares",
+      schema: { type: "object", properties: [{ name: "a", schema: { type: "string" } }], required: [], additionalProperties: false, maxProperties: 1 },
+      expected: [valid("max-1", {}), valid("max", { a: "a" }), invalid("additional-property", { additional: "x" }, "additionalProperties"), invalid("wrong-type", "x", "type")],
+    },
+    {
+      name: "the first required property alone below minProperties",
+      schema: {
+        type: "object",
+        properties: [
+          { name: "a", schema: { type: "string" } },
+          { name: "b", schema: { type: "integer" } },
+        ],
+        required: ["a", "b"],
+        minProperties: 2,
+      },
+      expected: [invalid("min-1", { a: "a" }, "minProperties"), valid("min", { a: "a", b: 0 }), valid("min+1", { a: "a", b: 0, additional: "a" }), invalid("wrong-type", "x", "type")],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+});
+
+describe("baseValue of an object with minProperties", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown }>([
+    {
+      name: "an optional property beside the required one",
+      schema: {
+        type: "object",
+        properties: [
+          { name: "note", schema: { type: "string" } },
+          { name: "id", schema: { type: "integer" } },
+        ],
+        required: ["id"],
+        minProperties: 2,
+      },
+      expected: { id: 0, note: "a" },
+    },
+    { name: "a made-up property for an object without properties", schema: { type: "object", properties: [], required: [], minProperties: 1 }, expected: { additional: "a" } },
+    {
+      name: "made-up properties with the base value of the schema for the other properties",
+      schema: { type: "object", properties: [], required: [], additionalProperties: { type: "integer", minimum: 5 }, minProperties: 2 },
+      expected: { additional: 5, additional2: 5 },
+    },
+    {
+      name: "the required properties alone under a minProperties below their count",
+      schema: { type: "object", properties: [{ name: "id", schema: { type: "integer" } }, { name: "note", schema: { type: "string" } }], required: ["id"], minProperties: 1 },
+      expected: { id: 0 },
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toEqual(expected);
+  });
+});
+
+describe("choices of an object with patternProperties", () => {
+  const under = (at: string, choice: object) => ({ ...choice, at });
+
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "the base value and each choice of the pattern schema under the sample name",
+      schema: { type: "object", properties: [], required: [], patternProperties: [{ pattern: "^x-", schema: { type: "string", minLength: 1 }, sample: "x-" }] },
+      expected: [
+        valid("pattern-1:base", { "x-": "a" }),
+        under(".x-", invalid("pattern-1:min-1", { "x-": "" }, "minLength")),
+        valid("pattern-1:min+1", { "x-": "aa" }),
+        under(".x-", invalid("pattern-1:wrong-type", { "x-": 0 }, "type")),
+        invalid("wrong-type", "x", "type"),
+      ],
+    },
+    {
+      name: "a refused value under __proto__ as an accepted value for a pattern that matches the key",
+      schema: { type: "object", properties: [], required: [], patternProperties: [{ pattern: "^_", schema: { type: "boolean" }, sample: "_" }] },
+      expected: [
+        valid("pattern-1:base", { _: true }),
+        valid("pattern-1:false", { _: false }),
+        under("._", invalid("pattern-1:wrong-type", { _: "x" }, "type")),
+        valid("pattern-1:proto", { ["__proto__"]: "x" }),
+        invalid("wrong-type", "x", "type"),
+      ],
+    },
+    {
+      name: "the choices of each pattern before the property outside the patterns of a closed object",
+      schema: {
+        type: "object",
+        properties: [],
+        required: [],
+        additionalProperties: false,
+        patternProperties: [
+          { pattern: "^a", schema: { type: "boolean", const: true }, sample: "a" },
+          { pattern: "^b", schema: { type: "integer", const: 1 }, sample: "b" },
+        ],
+      },
+      expected: [
+        valid("pattern-1:base", { a: true }),
+        under(".a", invalid("pattern-1:false", { a: false }, "const")),
+        under(".a", invalid("pattern-1:wrong-type", { a: "x" }, "type")),
+        valid("pattern-2:base", { b: 1 }),
+        under(".b", invalid("pattern-2:not-const", { b: 0 }, "const")),
+        under(".b", invalid("pattern-2:wrong-type", { b: "x" }, "type")),
+        invalid("additional-property", { "0": "x" }, "additionalProperties"),
+        invalid("wrong-type", "x", "type"),
+      ],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+});
+
+describe("outsideName", () => {
+  const patterned = (pattern: string, properties: string[] = []): ObjectSchema => ({
+    type: "object",
+    properties: properties.map((name) => ({ name, schema: { type: "any" } })),
+    required: [],
+    patternProperties: [{ pattern, schema: { type: "any" }, sample: "a" }],
+  });
+
+  it.each([
+    { name: "additional for a pattern that leaves the name out", schema: patterned("^x-"), expected: "additional" },
+    { name: "the name with an underscore for a pattern that matches lower-case letters alone", schema: patterned("^[a-z]+$"), expected: "additional_" },
+    { name: "the name with 2 underscores when properties holds the name with one", schema: patterned("^[a-z]+$", ["additional_"]), expected: "additional__" },
+    { name: "a digit for a pattern that matches letters and underscores", schema: patterned("^[a-z_]+$"), expected: "0" },
+    { name: "undefined for a pattern that matches every name", schema: patterned(".*"), expected: undefined },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.outsideName(schema)).toBe(expected);
+  });
+});
+
+describe("choices of a schema written as not", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "one value of each JSON type, then the choices of the schema under not with the opposite verdict",
+      schema: { type: "any", not: { type: "boolean" } },
+      expected: [
+        valid("string", "a"),
+        valid("number", 0),
+        invalid("boolean", true, "not"),
+        valid("null", null),
+        valid("array", []),
+        valid("object", {}),
+        invalid("not:false", false, "not"),
+        valid("not:wrong-type", "x"),
+      ],
+    },
+    {
+      name: "the values at the bound of the schema under not",
+      schema: { type: "any", not: { type: "integer", minimum: 0 } },
+      expected: [
+        valid("string", "a"),
+        invalid("number", 0, "not"),
+        valid("boolean", true),
+        valid("null", null),
+        valid("array", []),
+        valid("object", {}),
+        valid("not:min-1", -1),
+        invalid("not:min+1", 1, "not"),
+        valid("not:wrong-type", "x"),
+      ],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+});
+
+describe("baseValue of a schema written as not", () => {
+  it.each<{ name: string; schema: Schema; expected: unknown }>([
+    { name: "the text a where the schema under not rejects it", schema: { type: "any", not: { type: "integer" } }, expected: "a" },
+    { name: "the number 0 where the schema under not takes the text", schema: { type: "any", not: { type: "string" } }, expected: 0 },
+    { name: "a choice of the schema under not that it rejects, where it takes one value of each type", schema: { type: "any", not: { type: "anyOf", members: [{ type: "any", not: { type: "integer" } }, { type: "integer", minimum: 0 }] } }, expected: -1 },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toBe(expected);
+  });
+});
+
+describe("baseValue of a string with the format binary", () => {
+  it.each<{ name: string; schema: Schema; expected: string }>([
+    { name: "the Base64 text of the sample bytes", schema: { type: "string", formatHint: "binary" }, expected: "AP9h" },
+    { name: "a text of the least length for a schema with a length", schema: { type: "string", formatHint: "binary", minLength: 2 }, expected: "aa" },
+    { name: "the letter a for another format", schema: { type: "string", formatHint: "byte" }, expected: "a" },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toBe(expected);
   });
 });

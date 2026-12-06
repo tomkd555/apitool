@@ -59,12 +59,17 @@ export function levelsOf(value: Json): number {
   }
 }
 
-/** The schemas directly under `schema`: the properties, the other properties, the elements and the members. */
+/** The schemas directly under `schema`: the properties, the ones by pattern, the other properties, the elements, the members and the schema under `not`. */
 export function partsOf(schema: Schema): Schema[] {
+  if (schema.type === "any") return schema.not === undefined ? [] : [schema.not];
   if (schema.type === "array") return [schema.items];
   if (schema.type === "anyOf" || schema.type === "oneOf") return schema.members;
   if (schema.type !== "object") return [];
-  return [...schema.properties.map((property) => property.schema), ...(typeof schema.additionalProperties === "object" ? [schema.additionalProperties] : [])];
+  return [
+    ...schema.properties.map((property) => property.schema),
+    ...(schema.patternProperties ?? []).map((entry) => entry.schema),
+    ...(typeof schema.additionalProperties === "object" ? [schema.additionalProperties] : []),
+  ];
 }
 
 /** Each schema at or under `schema`, once. */

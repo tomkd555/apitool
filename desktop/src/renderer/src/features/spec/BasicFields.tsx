@@ -2,7 +2,7 @@ import { LANGS } from '../../../../shared/api'
 import { METHODS, PLATFORMS, REQUEST_TYPES, type SpecDraft } from '../../../../shared/spec/draft'
 import { useStrings } from '@/i18n'
 import { LANG_LABELS } from '@/lib/lang-labels'
-import { withEndpointDeprecated, withRequestType, withTags, withText } from './edits'
+import { withEndpointDeprecated, withRequestType, withServers, withTags, withText } from './edits'
 import { CheckField, optionsOf, Section, SelectField, TextAreaField, TextField, type Change } from './fields'
 import { SecurityFields, TextListField } from './SecurityFields'
 
@@ -28,7 +28,7 @@ function withPlatform(draft: SpecDraft, platform: SpecDraft['platform'] | ''): S
   return platform === '' || platform === undefined ? rest : { ...rest, platform }
 }
 
-/** The category of the endpoint itself: its identifier, method and path, the keys for the documents, `combination`, `language`, `platform` and `security`. */
+/** The category of the endpoint itself: its identifier, method and path, the keys for the documents (`tags`, `servers`), `combination`, `language`, `platform` and `security`. */
 export function BasicFields({ draft, onChange }: { draft: SpecDraft; onChange: Change<SpecDraft> }) {
   const { form } = useStrings()
   return (
@@ -95,6 +95,7 @@ export function BasicFields({ draft, onChange }: { draft: SpecDraft; onChange: C
         onChange={(description, key) => onChange(withText(draft, 'description', description), key)}
       />
       <TextListField name="tags" members={draft.tags ?? []} location="tags" onChange={(tags, key) => onChange(withTags(draft, tags), key)} />
+      <TextListField name="servers" members={draft.servers ?? []} location="servers" onChange={(servers, key) => onChange(withServers(draft, servers), key)} />
       <CheckField label="deprecated" checked={draft.deprecated === true} location="deprecated" onChange={(deprecated) => onChange(withEndpointDeprecated(draft, deprecated))} />
       <SelectField
         label="requestContentType"

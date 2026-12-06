@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as judge from "../../src/core/judge.js";
 import { parseSpec } from "../../src/core/load.js";
+import type { Json, Schema } from "../../src/core/schema.js";
 import { fixtureSpec } from "../helpers.js";
 
 const conformance = fixtureSpec("conformance.cases");
@@ -271,5 +272,152 @@ output:
     { name: "discriminator for an array", body: { source: ["card"] }, expected: ["discriminator:source"] },
   ])("returns $name", ({ body, expected }) => {
     expect(judge.judgeInput(spec, { body })).toEqual(expected);
+  });
+});
+
+const small = fixtureSpec("small.keywords");
+
+describe("judgeInput with const", () => {
+  const input = (query: object, body: object) => ({ query, body: { kind: "aaa", ...body } });
+
+  it.each([
+    { name: "no reason for the value of a string const", input: input({}, {}), expected: [] },
+    { name: "const for another string", input: input({}, { kind: "aab" }), expected: ["const:kind"] },
+    { name: "const for the value in another case", input: input({}, { kind: "AAA" }), expected: ["const:kind"] },
+    { name: "type for a number under a string const", input: input({}, { kind: 0 }), expected: ["type:kind"] },
+    { name: "no reason for an integer const written as 2.0", input: input({ version: 2.0 }, {}), expected: [] },
+    { name: "const for another integer", input: input({ version: 3 }, {}), expected: ["const:version"] },
+    { name: "no reason for the value of a boolean const", input: input({ dry: true }, {}), expected: [] },
+    { name: "const for the other boolean", input: input({ dry: false }, {}), expected: ["const:dry"] },
+    { name: "minLength before const for a short string", input: input({}, { code: "a" }), expected: ["minLength:code"] },
+    { name: "pattern before const for a string outside the pattern", input: input({}, { code: "A1" }), expected: ["pattern:code"] },
+    { name: "const for a string that meets the other keywords", input: input({}, { code: "abc" }), expected: ["const:code"] },
+    { name: "no reason for null under nullable beside const", input: input({}, { code: null }), expected: [] },
+    { name: "minimum before const for a number below the bound", input: input({}, { ratio: -0.5 }), expected: ["minimum:ratio"] },
+    { name: "multipleOf before const for a number between two multiples", input: input({}, { ratio: 0.25 }), expected: ["multipleOf:ratio"] },
+    { name: "const for a number that meets the other keywords", input: input({}, { ratio: 1 }), expected: ["const:ratio"] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(small, input)).toEqual(expected);
+  });
+});
+
+describe("judgeInput with minProperties and maxProperties", () => {
+  const body = (extra: object) => ({ query: {}, body: { kind: "aaa", ...extra } });
+
+  it.each([
+    { name: "no reason for an object at minProperties", input: body({ patch: { name: "a" } }), expected: [] },
+    { name: "minProperties for an object below the bound", input: body({ patch: {} }), expected: ["minProperties:patch"] },
+    { name: "no reason when a property outside properties meets minProperties", input: body({ patch: { other: 1 } }), expected: [] },
+    { name: "no reason for an object at maxProperties", input: body({ bag: { a: 1, b: 2 } }), expected: [] },
+    { name: "maxProperties for an object above the bound", input: body({ bag: { a: 1, b: 2, c: 3 } }), expected: ["maxProperties:bag"] },
+    { name: "maxProperties before additionalProperties", input: body({ choice: { a: "a", c: 0 } }), expected: ["maxProperties:choice"] },
+    { name: "minProperties before required", input: body({ counted: { note: "a" } }), expected: ["minProperties:counted"] },
+    { name: "required for an object that meets minProperties", input: body({ counted: { note: "a", x: 0 } }), expected: ["required:counted.id"] },
+    { name: "maxProperties before the reason of a property", input: body({ counted: { id: "x", note: "a", x: 0, y: 0 } }), expected: ["maxProperties:counted"] },
+    { name: "the reason of a property for an object within the bounds", input: body({ counted: { id: "x", note: "a", x: 0 } }), expected: ["type:counted.id"] },
+    { name: "maxProperties when the key __proto__ is one property too many", input: body({ counted: JSON.parse('{ "id": 0, "note": "a", "x": 0, "__proto__": 0 }') }), expected: ["maxProperties:counted"] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(small, input)).toEqual(expected);
+  });
+});
+
+describe("judgeInput with patternProperties", () => {
+  const body = (extra: object) => ({ query: {}, body: { kind: "aaa", ...extra } });
+
+  it.each([
+    { name: "no reason for a valid value under a matching name", input: body({ headers: { "x-a": "b" } }), expected: [] },
+    { name: "the keyword and the key for an invalid value under a matching name", input: body({ headers: { "x-a": "" } }), expected: ["minLength:headers.x-a"] },
+    { name: "the key in brackets for a matching name with a separator", input: body({ headers: { "x-a.b": "" } }), expected: ['minLength:headers["x-a.b"]'] },
+    { name: "the schema of the second pattern for a name that it matches", input: body({ headers: { _n: -1 } }), expected: ["minimum:headers._n"] },
+    { name: "no reason for a name that holds the text of an anchored pattern after its start", input: body({ headers: { "ax-": "" } }), expected: [] },
+    { name: "no reason for the key __proto__, which matches no pattern", input: body({ headers: JSON.parse('{ "__proto__": -1 }') }), expected: [] },
+    { name: "no reason for a matching name in a closed object", input: body({ strict: { id: 0, created_at: "2000-01-01" } }), expected: [] },
+    { name: "the keyword of the pattern schema in a closed object", input: body({ strict: { id: 0, created_at: "a" } }), expected: ["minLength:strict.created_at"] },
+    { name: "additionalProperties for a name that no pattern matches", input: body({ strict: { id: 0, created: "2000-01-01" } }), expected: ["additionalProperties:strict"] },
+    { name: "additionalProperties for the key __proto__ in a closed object", input: body({ strict: JSON.parse('{ "id": 0, "__proto__": "2000-01-01" }') }), expected: ["additionalProperties:strict"] },
+    { name: "the pattern schema before the schema of the other properties", input: body({ mixed: { n1: true } }), expected: ["type:mixed.n1"] },
+    { name: "no reason for null under a nullable pattern schema", input: body({ mixed: { n1: null } }), expected: [] },
+    { name: "the schema of the other properties for a name that no pattern matches", input: body({ mixed: { n10: 1 } }), expected: ["type:mixed.n10"] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(small, input)).toEqual(expected);
+  });
+});
+
+describe("judgeInput with not", () => {
+  const input = (query: object, body: object) => ({ query, body: { kind: "aaa", ...body } });
+
+  it.each([
+    { name: "not for a value that meets the schema under not", input: input({}, { other: "a" }), expected: ["not:other"] },
+    { name: "no reason for a value of another type", input: input({}, { other: 0 }), expected: [] },
+    { name: "no reason for null where the schema under not rejects null", input: input({}, { other: null }), expected: [] },
+    { name: "not for a member of the enum under not", input: input({}, { unlisted: "aaa" }), expected: ["not:unlisted"] },
+    { name: "no reason for a string outside the enum under not", input: input({}, { unlisted: "ccc" }), expected: [] },
+    { name: "not for null where the schema under not is nullable", input: input({}, { filled: null }), expected: ["not:filled"] },
+    { name: "not for an object at the bound of the schema under not", input: input({}, { filled: {} }), expected: ["not:filled"] },
+    { name: "no reason for an object above the bound of the schema under not", input: input({}, { filled: { a: 1 } }), expected: [] },
+    { name: "not for a number at the bound of the schema under not", input: input({ marker: 0 }, {}), expected: ["not:marker"] },
+    { name: "no reason for a number below the bound of the schema under not", input: input({ marker: -1 }, {}), expected: [] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(small, input)).toEqual(expected);
+  });
+});
+
+describe("judgeInput with the item $root", () => {
+  const rooted = fixtureSpec("root.body");
+  const path = { group: "a" };
+
+  it.each([
+    { name: "no reason for a body that meets the schema of the item", input: { path, body: [{ name: "a" }] }, expected: [] },
+    { name: "required with the name of the item for an input without body", input: { path }, expected: ["required:$root"] },
+    { name: "type with the name of the item for an object as the body", input: { path, body: {} }, expected: ["type:$root"] },
+    { name: "type with the name of the item for null as the body", input: { path, body: null }, expected: ["type:$root"] },
+    { name: "the keyword of the schema with the name of the item", input: { path, body: [] }, expected: ["minItems:$root"] },
+    { name: "the place of a property under the name of the item", input: { path, body: [{}] }, expected: ["required:$root[].name"] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(rooted, input)).toEqual(expected);
+  });
+});
+
+describe("judgeInput with present in when", () => {
+  const cookies = fixtureSpec("request.cookies");
+  const input = (query: object, cookie: object) => ({ query, cookie: { session: "a", ...cookie } });
+
+  it.each([
+    { name: "the rule when the input lacks the item of present false", input: input({}, { visits: 0 }), expected: ["rule:limit-for-visits"] },
+    { name: "no reason when the input holds the item of present false", input: input({ limit: 1 }, { visits: 0 }), expected: [] },
+    { name: "the rule when the input holds the item of present true beside the value of the other entry", input: input({ limit: 1 }, { visits: 0, beta: false }), expected: ["rule:theme-with-visits"] },
+    { name: "no reason when the required item stands beside the item of present true", input: input({ limit: 1 }, { visits: 0, beta: false, theme: "dark" }), expected: [] },
+    { name: "no reason when the input lacks the item of present true", input: input({}, { beta: false }), expected: [] },
+  ])("returns $name", ({ input, expected }) => {
+    expect(judge.judgeInput(cookies, input)).toEqual(expected);
+  });
+});
+
+describe("findViolation for an integer with the format int64", () => {
+  const wide: Schema = { type: "integer", formatHint: "int64" };
+  const bounded: Schema = { type: "integer", formatHint: "int64", minimum: 9007199254740993n, maximum: 9223372036854775806n };
+
+  it.each<{ name: string; schema: Schema; value: Json; expected: string | null }>([
+    { name: "null for the largest integer of 64 bits", schema: wide, value: 9223372036854775807n, expected: null },
+    { name: "null for the smallest integer of 64 bits", schema: wide, value: -9223372036854775808n, expected: null },
+    { name: "type above the largest integer of 64 bits", schema: wide, value: 9223372036854775808n, expected: "type" },
+    { name: "type below the smallest integer of 64 bits", schema: wide, value: -9223372036854775809n, expected: "type" },
+    { name: "null for a number above the integers of a double", schema: wide, value: 9007199254740992, expected: null },
+    { name: "type for a number with a fraction", schema: wide, value: 0.5, expected: "type" },
+    { name: "type for a number above the range", schema: wide, value: 1e300, expected: "type" },
+    { name: "type for a bigint under an integer without the format", schema: { type: "integer" }, value: 9007199254740993n, expected: "type" },
+    { name: "null for a bigint under the type number", schema: { type: "number" }, value: 9007199254740993n, expected: null },
+    { name: "maximum for a bigint above the bound of a number", schema: { type: "number", maximum: 1e15 }, value: 9007199254740993n, expected: "maximum" },
+    { name: "null at a lower bound above the integers of a double", schema: bounded, value: 9007199254740993n, expected: null },
+    { name: "minimum one below that bound", schema: bounded, value: 9007199254740992, expected: "minimum" },
+    { name: "null at the upper bound", schema: bounded, value: 9223372036854775806n, expected: null },
+    { name: "maximum one above the upper bound", schema: bounded, value: 9223372036854775807n, expected: "maximum" },
+    { name: "enum for an integer beside a member", schema: { type: "integer", formatHint: "int64", enum: [9007199254740993n] }, value: 9007199254740992, expected: "enum" },
+    { name: "null for a member above the integers of a double", schema: { type: "integer", formatHint: "int64", enum: [9007199254740993n] }, value: 9007199254740993n, expected: null },
+    { name: "const for another integer", schema: { type: "integer", formatHint: "int64", const: 9007199254740993n }, value: 9007199254740995n, expected: "const" },
+    { name: "multipleOf for an integer that is no multiple", schema: { type: "integer", formatHint: "int64", multipleOf: 5 }, value: 9007199254740993n, expected: "multipleOf" },
+    { name: "null for a multiple above the integers of a double", schema: { type: "integer", formatHint: "int64", multipleOf: 5 }, value: 9007199254740995n, expected: null },
+  ])("returns $name", ({ schema, value, expected }) => {
+    expect(judge.findViolation(schema, value)?.keyword ?? null).toBe(expected);
   });
 });

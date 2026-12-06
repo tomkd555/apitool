@@ -1,7 +1,8 @@
 import { decOf, decQuotient, MAX_SAFE, nextDouble } from "./decimal.js";
 import { type ItemNode, itemNode } from "./matrix.js";
-import { type Item, type Json, type NumericSchema, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
-import { ANY_VALUES, baseValue, choices, duplicated, keyOf, nonMember, selects, undeclaredName, validValues } from "./values.js";
+import { numOf } from "./json.js";
+import { INT64_MAX, INT64_MIN, isInt64, type Item, type Json, type Num, type NumericSchema, type ObjectSchema, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
+import { ANY_VALUES, baseValue, choices, duplicated, keyOf, lonePatterns, nonMember, objectOf, otherThanConst, padded, selects, undeclaredName, validValues } from "./values.js";
 import { enter, fits, holds, NO_WAY, type Way } from "./depth.js";
 
 /**
@@ -10,7 +11,7 @@ import { enter, fits, holds, NO_WAY, type Way } from "./depth.js";
  */
 export type Gen =
   /** `k` * `times` + `r`, with integers `k` in [min, max] and `r` in `plus` (0 without it). */
-  | { g: "int"; min: number; max: number; times: number; plus?: [number, number] }
+  | { g: "int"; min: Num; max: Num; times: number; plus?: [number, number] }
   /** A double in the range, bounds included. A missing bound is the largest finite magnitude. */
   | { g: "double"; min?: number; max?: number }
   /** `k` * mantissa * 10^-scale, with integer `k` in [min, max]; with `odd`, 2`k`+1 takes the place of `k`. */
@@ -77,13 +78,17 @@ function integerRange(schema: NumericSchema): { min: bigint; max: bigint; step: 
       ? BigInt(schema.minimum)
       : schema.exclusiveMinimum !== undefined
         ? BigInt(schema.exclusiveMinimum) + 1n
-        : -BigInt(MAX_SAFE);
+        : isInt64(schema)
+          ? INT64_MIN
+          : -BigInt(MAX_SAFE);
   const high =
     schema.maximum !== undefined
       ? BigInt(schema.maximum)
       : schema.exclusiveMaximum !== undefined
         ? BigInt(schema.exclusiveMaximum) - 1n
-        : BigInt(MAX_SAFE);
+        : isInt64(schema)
+          ? INT64_MAX
+          : BigInt(MAX_SAFE);
   return { min: ceilDiv(low, step), max: floorDiv(high, step), step };
 }
 
@@ -95,7 +100,7 @@ function integerRange(schema: NumericSchema): { min: bigint; max: bigint; step: 
 function decimalRange(schema: NumericSchema): { min: bigint; max: bigint; mantissa: bigint; scale: number; limit: bigint } {
   const unit = decOf(schema.multipleOf as number);
   const limit = DECIMAL_LIMIT / unit.m;
-  const quotient = (bound: number): bigint => decQuotient(decOf(bound), unit);
+  const quotient = (bound: Num): bigint => decQuotient(decOf(bound), unit);
   const min =
     schema.minimum !== undefined ? quotient(schema.minimum) : schema.exclusiveMinimum !== undefined ? quotient(schema.exclusiveMinimum) + 1n : -limit;
   const max =
@@ -105,7 +110,7 @@ function decimalRange(schema: NumericSchema): { min: bigint; max: bigint; mantis
 
 function intGen(min: bigint, max: bigint, times: bigint, plus?: [number, number]): Gen | null {
   if (min > max) return null;
-  const gen: Gen = { g: "int", min: Number(min), max: Number(max), times: Number(times) };
+  const gen: Gen = { g: "int", min: numOf(min), max: numOf(max), times: Number(times) };
   if (plus) gen.plus = plus;
   return gen;
 }
@@ -120,6 +125,7 @@ function decimalGen(min: bigint, max: bigint, mantissa: bigint, scale: number, l
 }
 
 function validNumeric(schema: NumericSchema): Gen {
+  if (schema.const !== undefined) return { g: "const", value: schema.const };
   if (schema.enum !== undefined) return { g: "oneOf", values: schema.enum };
   if (schema.type === "integer") {
     const { min, max, step } = integerRange(schema);
@@ -128,10 +134,10 @@ function validNumeric(schema: NumericSchema): Gen {
   if (schema.multipleOf === undefined) {
     // An exclusive bound becomes the neighbouring double, so that -0 never stands in for a value below 0.
     const gen: Gen = { g: "double" };
-    if (schema.minimum !== undefined) gen.min = schema.minimum;
-    if (schema.exclusiveMinimum !== undefined) gen.min = nextDouble(schema.exclusiveMinimum, true);
-    if (schema.maximum !== undefined) gen.max = schema.maximum;
-    if (schema.exclusiveMaximum !== undefined) gen.max = nextDouble(schema.exclusiveMaximum, false);
+    if (schema.minimum !== undefined) gen.min = schema.minimum as number;
+    if (schema.exclusiveMinimum !== undefined) gen.min = nextDouble(schema.exclusiveMinimum as number, true);
+    if (schema.maximum !== undefined) gen.max = schema.maximum as number;
+    if (schema.exclusiveMaximum !== undefined) gen.max = nextDouble(schema.exclusiveMaximum as number, false);
     return gen;
   }
   const { min, max, mantissa, scale, limit } = decimalRange(schema);
@@ -144,11 +150,12 @@ export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
   const here = enter(way, schema);
   switch (schema.type) {
     case "any":
-      return { g: "oneOf", values: ANY_VALUES.map(([, value]) => value) };
+      return { g: "oneOf", values: schema.not === undefined ? ANY_VALUES.map(([, value]) => value) : validValues(schema) };
     case "integer":
     case "number":
       return validNumeric(schema);
     case "string": {
+      if (schema.const !== undefined) return { g: "const", value: schema.const };
       if (schema.enum !== undefined) return { g: "oneOf", values: schema.enum };
       if (schema.pattern !== undefined) return { g: "const", value: schema.examples?.valid ?? "" };
       // The format generators give texts of many lengths, so a format beside a length takes its base value.
@@ -161,7 +168,7 @@ export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
       return gen;
     }
     case "boolean":
-      return { g: "bool" };
+      return schema.const === undefined ? { g: "bool" } : { g: "const", value: schema.const };
     case "array": {
       if (!fits(schema.items, here)) return { g: "const", value: [] };
       const gen: Gen = { g: "array", item: validGen(schema.items, here), minLength: schema.minItems ?? 0 };
@@ -170,6 +177,7 @@ export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
       return gen;
     }
     case "object": {
+      if (counted(schema)) return { g: "object", fields: fixedFields(schema, baseValue(schema, way) as { [key: string]: Json }, here) };
       const fields = schema.properties
         .filter((property) => fits(property.schema, here))
         .map((property) => ({
@@ -177,6 +185,9 @@ export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
           gen: validGen(property.schema, here),
           required: schema.required.includes(property.name),
         }));
+      for (const entry of lonePatterns(schema)) {
+        if (fits(entry.schema, here)) fields.push({ name: entry.sample, gen: validGen(entry.schema, here), required: false });
+      }
       const judged = schema.additionalProperties;
       if (judged !== undefined && judged !== false && fits(judged, here)) fields.push({ name: undeclaredName(schema), gen: validGen(judged, here), required: false });
       return { g: "object", fields };
@@ -190,13 +201,27 @@ export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
   }
 }
 
+/** Whether `schema` bounds the count of the properties of a value. */
+const counted = (schema: ObjectSchema): boolean => schema.minProperties !== undefined || schema.maxProperties !== undefined;
+
+/**
+ * The properties of `sample` as fields that every value holds, so that the values keep the count of `sample`. A
+ * property of the schema takes its generator from `own` or its valid values, and another one keeps its value.
+ */
+function fixedFields(schema: ObjectSchema, sample: { [key: string]: Json }, here: Way, own: { [name: string]: Gen } = {}): Array<{ name: string; gen: Gen; required: boolean }> {
+  return Object.entries(sample).map(([name, value]) => {
+    const declared = schema.properties.find((property) => property.name === name)?.schema;
+    return { name, gen: own[name] ?? (declared === undefined ? { g: "const", value } : validGen(declared, here)), required: true };
+  });
+}
+
 /** A generator of values that violate `keyword` of a numeric schema and no other constraint where the range allows. */
 function numericViolation(schema: NumericSchema, keyword: string): Gen | null {
   const below = keyword === "minimum" || keyword === "exclusiveMinimum";
   const inclusive = keyword === "exclusiveMinimum" || keyword === "exclusiveMaximum";
   if (schema.type === "integer") {
     const { min, max, step } = integerRange(schema);
-    const edge = BigInt(MAX_SAFE) / step;
+    const edge = (isInt64(schema) ? INT64_MAX : BigInt(MAX_SAFE)) / step;
     if (keyword === "multipleOf") {
       if (step === 1n) return null;
       return intGen(clamp(min, -edge, edge), clamp(max, -edge, edge) - 1n, step, [1, Number(step) - 1]);
@@ -242,12 +267,18 @@ function ownViolations(schema: Schema, way: Way = NO_WAY): Array<{ keyword: stri
   }
   if (schema.type !== "any") add("type", { g: "const", value: schema.type === "string" ? 0 : "x" });
   switch (schema.type) {
+    case "any": {
+      const refused = schema.not === undefined ? undefined : choices(schema, way).find((choice) => !choice.valid);
+      if (refused) add("not", { g: "const", value: refused.value });
+      break;
+    }
     case "integer":
     case "number":
       for (const keyword of ["minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum", "multipleOf"] as const) {
         if (schema[keyword] !== undefined) add(keyword, numericViolation(schema, keyword));
       }
       if (schema.enum !== undefined) add("enum", { g: "const", value: nonMember(schema) });
+      if (schema.const !== undefined) add("const", { g: "const", value: otherThanConst(schema) });
       break;
     case "string":
       if (schema.minLength !== undefined && schema.minLength > 0) {
@@ -259,6 +290,10 @@ function ownViolations(schema: Schema, way: Way = NO_WAY): Array<{ keyword: stri
       if (schema.enum !== undefined) add("enum", { g: "notIn", members: schema.enum });
       if (schema.pattern !== undefined) add("pattern", { g: "const", value: schema.examples?.invalid ?? "" });
       if (schema.format !== undefined) add("format", { g: "const", value: "invalid" });
+      if (schema.const !== undefined) add("const", { g: "const", value: otherThanConst(schema) });
+      break;
+    case "boolean":
+      if (schema.const !== undefined) add("const", { g: "const", value: !schema.const });
       break;
     case "array": {
       if (!fits(schema.items, here)) break;
@@ -276,16 +311,26 @@ function ownViolations(schema: Schema, way: Way = NO_WAY): Array<{ keyword: stri
       break;
     }
     case "object": {
+      const below = schema.minProperties === undefined || schema.minProperties === 0 ? undefined : objectOf(schema, schema.minProperties - 1, way);
+      const above = schema.maxProperties === undefined ? undefined : objectOf(schema, schema.maxProperties + 1, way);
+      if (below !== undefined) add("minProperties", { g: "const", value: below });
+      if (above !== undefined) add("maxProperties", { g: "const", value: above });
+      /** The valid values of the schema with the property `name` from `gen` in each of them. */
+      const withField = (name: string, gen: Gen): Gen => {
+        const others = (validGen(schema, way) as Extract<Gen, { g: "object" }>).fields.filter((field) => field.name !== name);
+        return { g: "object", fields: [...others, { name, gen, required: true }] };
+      };
+      const under = (name: string, judging: Schema): void => {
+        for (const inner of ownViolations(judging, here)) out.push({ keyword: inner.keyword, gen: withField(name, inner.gen), at: `${propertySuffix(name)}${inner.at ?? ""}` });
+      };
+      for (const entry of lonePatterns(schema)) {
+        if (holds(entry.schema, here)) under(entry.sample, entry.schema);
+      }
       const judged = schema.additionalProperties;
       if (judged === undefined) break;
       const name = undeclaredName(schema);
-      const declared = (validGen(schema, way) as Extract<Gen, { g: "object" }>).fields.filter((field) => field.name !== name);
-      const with_ = (gen: Gen): Gen => ({ g: "object", fields: [...declared, { name, gen, required: true }] });
-      if (judged === false) {
-        add("additionalProperties", with_({ g: "const", value: "x" }));
-      } else if (holds(judged, here)) {
-        for (const inner of ownViolations(judged, here)) out.push({ keyword: inner.keyword, gen: with_(inner.gen), at: `${propertySuffix(name)}${inner.at ?? ""}` });
-      }
+      if (judged === false) add("additionalProperties", withField(name, { g: "const", value: "x" }));
+      else if (holds(judged, here)) under(name, judged);
       break;
     }
     default:
@@ -305,6 +350,13 @@ function genWith(schema: Schema, path: ItemNode["path"], leaf: Gen | null, way: 
     return leaf as Gen;
   }
   const here = enter(way, schema);
+  if ("property" in head && schema.type === "object" && counted(schema)) {
+    // The required properties and the one on the way, with the ones that fill the object up to `minProperties`.
+    const kept = schema.properties.filter((property) => (property.name === head.property ? rest.length > 0 || leaf !== null : schema.required.includes(property.name)));
+    const sample = padded(schema, Object.fromEntries(kept.map((property) => [property.name, null])), way);
+    const target = kept.find((property) => property.name === head.property);
+    return { g: "object", fields: fixedFields(schema, sample, here, target === undefined ? {} : { [target.name]: genWith(target.schema, rest, leaf, here) }) };
+  }
   if ("property" in head && schema.type === "object") {
     const fields: Array<{ name: string; gen: Gen; required: boolean }> = [];
     for (const property of schema.properties) {

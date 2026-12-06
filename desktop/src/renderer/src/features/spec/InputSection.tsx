@@ -125,7 +125,7 @@ function LocationGroup({
   )
 }
 
-/** The category Input: the four locations, each with its items, and the definitions that a `$ref` leads to. */
+/** The category Input: the five locations, each with its items, and the definitions that a `$ref` leads to. */
 export function InputSection({ draft, onChange }: { draft: SpecDraft; onChange: Change<SpecDraft> }) {
   const { form } = useStrings()
   const setInput = (input: LocationDraft[], key?: string) => onChange(withInput(draft, input), key)

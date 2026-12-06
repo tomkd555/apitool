@@ -78,7 +78,7 @@ describe('check', () => {
       name: 'method_not_chosen',
       draft: validDraft({ method: '' }),
       expected: [
-        { location: 'method', message: 'Write one of GET, PUT, POST, DELETE, OPTIONS, HEAD, PATCH, TRACE for "method".' }
+        { location: 'method', message: 'Write one of GET, PUT, POST, DELETE, OPTIONS, HEAD, PATCH, TRACE, QUERY for "method".' }
       ]
     }
   ])('returns the error apitool gives: $name', ({ draft, expected }) => {

@@ -1,8 +1,10 @@
 import { decOf, MAX_SAFE } from "./decimal.js";
-import { findViolation } from "./judge.js";
-import { parsePattern, type RegexAlt, type RegexNode } from "./regex.js";
-import type { Json, NumericSchema, Schema, StringSchema } from "./schema.js";
-import { baseValue, type Choice, choices } from "./values.js";
+import { findViolation, isWellFormed } from "./judge.js";
+import { compilePattern, parsePattern, type RegexAlt, type RegexNode } from "./regex.js";
+import { numOf, toText } from "./json.js";
+import { INT64_MAX, INT64_MIN, isInt64, type Json, type NumericSchema, type ObjectSchema, type Schema, type StringSchema } from "./schema.js";
+import { baseValue, type Choice, choices, withProperty } from "./values.js";
+import { enter, holds, NO_WAY } from "./depth.js";
 
 type Candidate = [kind: string, value: Json];
 
@@ -197,7 +199,7 @@ function render(alt: RegexAlt, branches: Map<RegexAlt, number>, open: Set<RegexN
  * A repetition around the changed element runs once or more, so that the change shows.
  * A class with more than twice PROBED_RANGES ranges is probed at that many from each end.
  */
-function patternCandidates(pattern: string): Candidate[] {
+export function patternCandidates(pattern: string): Candidate[] {
   const root = parsePattern(pattern);
   const texts: string[] = [];
   const walk = (alt: RegexAlt, branches: Map<RegexAlt, number>, open: Set<RegexNode>): void => {
@@ -284,13 +286,14 @@ function surrogateCandidates(schema: StringSchema): Candidate[] {
 function numericCandidates(schema: NumericSchema): Candidate[] {
   const out: Candidate[] = [["boolean", true]];
   if (schema.type === "integer") {
+    const [low, high] = isInt64(schema) ? [INT64_MIN, INT64_MAX] : [-BigInt(MAX_SAFE), BigInt(MAX_SAFE)];
     out.push(
       // Beside the base value where a double holds the half, else a fixed fraction.
-      ["fraction", Number.isInteger((baseValue(schema) as number) + 0.5) ? 0.5 : (baseValue(schema) as number) + 0.5],
-      ["largest-integer", MAX_SAFE],
-      ["above-largest-integer", MAX_SAFE + 1],
-      ["smallest-integer", -MAX_SAFE],
-      ["below-smallest-integer", -MAX_SAFE - 1],
+      ["fraction", Number.isInteger(Number(baseValue(schema)) + 0.5) ? 0.5 : Number(baseValue(schema)) + 0.5],
+      ["largest-integer", numOf(high)],
+      ["above-largest-integer", numOf(high + 1n)],
+      ["smallest-integer", numOf(low)],
+      ["below-smallest-integer", numOf(low - 1n)],
       ["power-of-ten", 1e300],
     );
     return out;
@@ -309,12 +312,34 @@ function numericCandidates(schema: NumericSchema): Candidate[] {
   return out;
 }
 
+/**
+ * Objects with one property whose name is at an edge of a pattern of `patternProperties`. The value of the property is one that the
+ * schema of the pattern and the judgement of a property outside the patterns treat differently, so that the verdict tells which of
+ * the two judged the name. A name that `properties` declares or that a second pattern matches is left out.
+ */
+function patternedObjects(schema: ObjectSchema): Candidate[] {
+  const patterns = schema.patternProperties ?? [];
+  const rest = schema.additionalProperties;
+  const outside = (value: Json): boolean => rest === undefined || (rest !== false && findViolation(rest, value) === null);
+  return patterns.flatMap((entry, index): Candidate[] => {
+    if (!holds(entry.schema, enter(NO_WAY, schema))) return [];
+    const differing = choices(entry.schema).find((choice) => choice.valid !== outside(choice.value));
+    if (differing === undefined) return [];
+    const others = patterns.filter((other) => other !== entry).map((other) => compilePattern(other.pattern));
+    return patternCandidates(entry.pattern)
+      .map(([, text]) => text as string)
+      .filter((name) => name !== "" && name !== "__proto__" && isWellFormed(name))
+      .filter((name) => !schema.properties.some((property) => property.name === name) && !others.some((other) => other.test(name)))
+      .map((name, at): Candidate => [`pattern-${index + 1}:name-${at + 1}`, withProperty(schema, name, differing.value)]);
+  });
+}
+
 function candidates(schema: Schema): Candidate[] {
   switch (schema.type) {
     case "any":
       return [];
     case "string": {
-      if (schema.enum !== undefined) return [];
+      if (schema.enum !== undefined || schema.const !== undefined) return [];
       const lengths = schema.minLength !== undefined || schema.maxLength !== undefined;
       const out: Candidate[] = [];
       if (schema.pattern !== undefined) out.push(...patternCandidates(schema.pattern));
@@ -332,7 +357,7 @@ function candidates(schema: Schema): Candidate[] {
     case "array":
       return [["object", {}]];
     case "object":
-      return [["array", []]];
+      return [["array", []], ...patternedObjects(schema)];
     case "anyOf":
     case "oneOf":
       return [];
@@ -358,15 +383,18 @@ function probed(schema: Schema): string[] {
  * valid values leave them out.
  */
 export function edgeChoices(schema: Schema): Choice[] {
-  const seen = new Set(choices(schema).map((choice) => JSON.stringify(choice.value)));
+  const seen = new Set(choices(schema).map((choice) => toText(choice.value)));
   const out: Choice[] = [];
   for (const [kind, value] of [...candidates(schema), ["null", null] as Candidate]) {
-    const key = JSON.stringify(value);
+    const key = toText(value);
     if (seen.has(key)) continue;
     seen.add(key);
     const violation = findViolation(schema, value);
     if (violation === null) out.push({ kind, value, valid: true });
-    else if (violation.keyword === "type" || probed(schema).includes(violation.keyword)) out.push({ kind, value, valid: false, keyword: violation.keyword });
+    // A candidate of an object holds one property beside its base value, and the violation is the one of that property.
+    else if (violation.keyword === "type" || schema.type === "object" || probed(schema).includes(violation.keyword)) {
+      out.push({ kind, value, valid: false, keyword: violation.keyword, ...(violation.at === "" ? {} : { at: violation.at }) });
+    }
   }
   return out;
 }

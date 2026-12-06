@@ -1,8 +1,9 @@
 import { LEVEL_LIMIT, refersToItself, schemasOf } from "../core/depth.js";
 import { findViolation } from "../core/judge.js";
-import { outputRows } from "../core/matrix.js";
-import { translatePattern } from "../core/regex.js";
-import { camelName, className, type Definition, definitionSchema, type Json, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
+import { fromText, toText } from "../core/json.js";
+import { outputRows, whenValue } from "../core/matrix.js";
+import { compilePattern, translatePattern } from "../core/regex.js";
+import { bodyForm, camelName, className, type Definition, definitionSchema, INT64_MAX, INT64_MIN, isInt64, type Json, type Num, type ObjectSchema, ROOT, rootItem, type ResponseDef, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
 import { handlerFiles, handlerTestFiles } from "./java-handler.js";
@@ -114,8 +115,14 @@ class Types {
     additional: false,
     levels: false,
     meeting: false,
+    judged: false,
+    required: false,
+    optional: false,
     readAnyOf: false,
     readOneOf: false,
+    bounded: false,
+    patterned: false,
+    not: false,
   };
   readonly imports = new Set<string>();
   /** The record name of each declared path, keyed by the JSON of the path. */
@@ -141,6 +148,7 @@ class Types {
       ...["String", "Long", "Double", "Boolean", "List", "Object", "Set", "Pattern", "Validator", "JsonNode"],
       // The simple names that the validator file imports.
       ...["Map", "LinkedHashMap", "ArrayList", "Matcher", "Stream", "Collectors", "BigDecimal", "BigInteger", "LongStream", "DoubleStream", "Validation", "MessageInterpolator", "ConstraintViolation"],
+      ...["Judge", "AssertTrue", "AssertFalse"],
       ...["Valid", "NotNull", "Size", "Min", "Max", "DecimalMin", "DecimalMax", "CodePointLength", "Constraint", "ConstraintValidator", "ConstraintValidatorContext", "Payload"],
       ...["Documented", "ElementType", "Retention", "RetentionPolicy", "Target", "JsonProperty", "JsonValue", "JsonInclude", "JsonCreator", "JsonAnyGetter", "JsonAnySetter"],
     ]);
@@ -170,7 +178,7 @@ class Types {
     const path = ["#", definition.name];
     const doc = `The definition {@code ${definition.name}} of the spec.`;
     if (root.type === "object") {
-      this.record(path, root.properties, root.required, mode, { name, doc, ...objectOptions(root.additionalProperties) });
+      this.record(path, root.properties, root.required, mode, { name, doc, ...objectOptions(root) });
     } else if (root.type === "anyOf" || root.type === "oneOf") {
       this.union(root, path, mode, name, doc);
     } else if (wrapped) {
@@ -199,7 +207,7 @@ class Types {
   /**
    * The constraint annotations of `schema`, one per line. A record that Jackson writes (`mode` of `write` or `both`)
    * also states the data types that a reader enforces: a string without a lone surrogate,
-   * an integer of at most 9007199254740991 in absolute value and a finite number.
+   * an integer of at most 9007199254740991 in absolute value (a `long` for `format: int64`) and a finite number.
    */
   annotations(schema: Schema, mode: Mode): string[] {
     const read = mode === "read";
@@ -214,7 +222,9 @@ class Types {
     }
     switch (schema.type) {
       case "string": {
-        if (schema.minLength !== undefined || schema.maxLength !== undefined) {
+        // Each member of `enum` and the `const` meet the other keywords, so the check of the members decides alone.
+        const fixed = schema.enum !== undefined || schema.const !== undefined;
+        if (!fixed && (schema.minLength !== undefined || schema.maxLength !== undefined)) {
           const args = [
             ...(schema.minLength !== undefined ? [`min = ${int(schema.minLength)}`] : []),
             ...(schema.maxLength !== undefined && schema.maxLength < INT_MAX ? [`max = ${schema.maxLength}`] : []),
@@ -226,20 +236,24 @@ class Types {
           this.uses.oneOf = true;
           add(`@OneOf({${schema.enum.map(quote).join(", ")}})`);
         }
-        if (schema.pattern !== undefined) {
+        if (schema.const !== undefined) {
+          this.uses.oneOf = true;
+          add(`@OneOf({${quote(schema.const)}})`);
+        }
+        if (!fixed && schema.pattern !== undefined) {
           this.uses.matches = true;
           add(`@Matches(${quote(translatePattern(schema.pattern, "java"))})`);
         }
-        if (schema.format === "date") {
+        if (!fixed && schema.format === "date") {
           this.uses.date = true;
           add("@DateFormat");
         }
-        if (schema.format === "date-time") {
+        if (!fixed && schema.format === "date-time") {
           this.uses.date = true;
           this.uses.dateTime = true;
           add("@DateTimeFormat");
         }
-        if (schema.format === "uuid") {
+        if (!fixed && schema.format === "uuid") {
           this.uses.uuid = true;
           add("@UuidFormat");
         }
@@ -252,11 +266,13 @@ class Types {
       case "integer":
       case "number": {
         const integer = schema.type === "integer";
-        if (!read && integer && schema.minimum === undefined && schema.exclusiveMinimum === undefined) {
+        // Each member of `enum` and the `const` meet the other keywords, so the check of the members decides alone.
+        const fixed = schema.enum !== undefined || schema.const !== undefined;
+        if (!read && integer && !fixed && !isInt64(schema) && schema.minimum === undefined && schema.exclusiveMinimum === undefined) {
           this.constraint("Min");
           add(`@Min(-${MAX_SAFE_LONG})`);
         }
-        if (!read && integer && schema.maximum === undefined && schema.exclusiveMaximum === undefined) {
+        if (!read && integer && !fixed && !isInt64(schema) && schema.maximum === undefined && schema.exclusiveMaximum === undefined) {
           this.constraint("Max");
           add(`@Max(${MAX_SAFE_LONG})`);
         }
@@ -264,23 +280,23 @@ class Types {
           this.uses.finite = true;
           add("@FiniteNumber");
         }
-        if (schema.minimum !== undefined) {
+        if (!fixed && schema.minimum !== undefined) {
           this.constraint(integer ? "Min" : "DecimalMin");
           add(integer ? `@Min(${schema.minimum}L)` : `@DecimalMin(${quote(String(schema.minimum))})`);
         }
-        if (schema.exclusiveMinimum !== undefined) {
+        if (!fixed && schema.exclusiveMinimum !== undefined) {
           this.constraint("DecimalMin");
           add(`@DecimalMin(value = ${quote(String(schema.exclusiveMinimum))}, inclusive = false)`);
         }
-        if (schema.maximum !== undefined) {
+        if (!fixed && schema.maximum !== undefined) {
           this.constraint(integer ? "Max" : "DecimalMax");
           add(integer ? `@Max(${schema.maximum}L)` : `@DecimalMax(${quote(String(schema.maximum))})`);
         }
-        if (schema.exclusiveMaximum !== undefined) {
+        if (!fixed && schema.exclusiveMaximum !== undefined) {
           this.constraint("DecimalMax");
           add(`@DecimalMax(value = ${quote(String(schema.exclusiveMaximum))}, inclusive = false)`);
         }
-        if (schema.multipleOf !== undefined) {
+        if (!fixed && schema.multipleOf !== undefined) {
           if (integer) {
             this.uses.multiple = true;
             add(`@MultipleOf(${schema.multipleOf}L)`);
@@ -293,6 +309,19 @@ class Types {
           if (integer) this.uses.oneOfIntegers = true;
           else this.uses.oneOfNumbers = true;
           add(integer ? `@OneOfIntegers({${schema.enum.map(long).join(", ")}})` : `@OneOfNumbers({${schema.enum.map(double).join(", ")}})`);
+        }
+        if (schema.const !== undefined) {
+          if (integer) this.uses.oneOfIntegers = true;
+          else this.uses.oneOfNumbers = true;
+          add(integer ? `@OneOfIntegers({${long(schema.const)}})` : `@OneOfNumbers({${double(schema.const)}})`);
+        }
+        break;
+      }
+      case "boolean": {
+        if (schema.const !== undefined) {
+          const name = schema.const ? "AssertTrue" : "AssertFalse";
+          this.constraint(name);
+          add(`@${name}`);
         }
         break;
       }
@@ -335,6 +364,16 @@ class Types {
     return { type: typed.type, reader: (depth) => `nullable(${typed.reader(depth)})`, call: (node) => `${node}.isNull() ? null : ${typed.call(node)}` };
   }
 
+  /**
+   * The reader that decides whether a node reads as `schema`, for a judge that discards the value: the reader of a scalar that
+   * no constraint annotation judges, else the reader of a record around the schema, which lets the validator judge its constraints.
+   */
+  private judgeReader(schema: Schema, path: string[], mode: Mode, slot: string): string {
+    const scalar = schema.definition === undefined && (schema.type === "string" || schema.type === "integer" || schema.type === "number" || schema.type === "boolean");
+    if (scalar && this.annotations(schema, mode).length === 0) return this.typed(schema, path, mode).reader(1);
+    return `${this.owner}::read${this.record([...path, slot], [{ name: "value", schema }], ["value"], mode, { wrapped: true })}`;
+  }
+
   /** The method reference and the call expression of the static method `name` of the validator. */
   private method(name: string): { reader: () => string; call: (node: string) => string } {
     return { reader: () => `${this.owner}::${name}`, call: (node) => `${this.owner}.${name}(${node})` };
@@ -348,13 +387,21 @@ class Types {
       return { type: named(root) || wrapped ? name : this.valueOf(schema.definition).type, ...this.method(`read${name}`) };
     }
     switch (schema.type) {
-      case "any":
+      case "any": {
+        if (reads && schema.not !== undefined) {
+          this.uses.judged = true;
+          this.uses.not = true;
+          const excluded = this.judgeReader(schema.not, path, mode, "excluded");
+          const call = (node: string): string => `except(${excluded}, ${node})`;
+          return { type: "JsonNode", reader: (depth) => `value${depth} -> ${call(`value${depth}`)}`, call };
+        }
         if (reads) this.uses.any = true;
         return { type: "JsonNode", ...this.method("any") };
+      }
       case "string":
         return { type: "String", ...this.method("string") };
       case "integer":
-        return { type: "Long", ...this.method("integer") };
+        return { type: "Long", ...this.method(isInt64(schema) ? "integer64" : "integer") };
       case "number":
         return { type: "Double", ...this.method("number") };
       case "boolean":
@@ -370,7 +417,7 @@ class Types {
         };
       }
       case "object": {
-        const name = this.record(path, schema.properties, schema.required, mode, objectOptions(schema.additionalProperties));
+        const name = this.record(path, schema.properties, schema.required, mode, objectOptions(schema));
         return { type: name, ...this.method(`read${name}`) };
       }
       case "anyOf":
@@ -404,7 +451,7 @@ class Types {
       const options = { name: `Member${index + 1}`, qualified: `${name}.Member${index + 1}`, into: nested, implements: [name] };
       permits.push(options.qualified);
       if (member.type === "object") {
-        this.record(memberPath, member.properties, member.required, mode, { ...options, ...objectOptions(member.additionalProperties) });
+        this.record(memberPath, member.properties, member.required, mode, { ...options, ...objectOptions(member) });
       } else {
         this.record(memberPath, [{ name: "value", schema: member }], ["value"], mode, { ...options, wrapped: true });
       }
@@ -470,6 +517,10 @@ class Types {
       wrapped?: boolean;
       closed?: boolean;
       additional?: Schema;
+      /** The schemas of `patternProperties` in file order, and the schema of `additionalProperties` for the names that no pattern matches. */
+      patterns?: { entries: Array<{ pattern: string; schema: Schema }>; other?: Schema };
+      minProperties?: number;
+      maxProperties?: number;
     } = {},
   ): string {
     const reads = mode !== "write";
@@ -490,7 +541,7 @@ class Types {
       const typed = this.typed(property.schema, [...path, property.name], mode);
       const typeName = typed.type;
       const name = names.take(lowerCamel(property.name));
-      const last = index === properties.length - 1 && options.additional === undefined;
+      const last = index === properties.length - 1 && options.additional === undefined && options.patterns === undefined;
       const end = last ? (options.wrapped && writes ? `)${tail} {` : `)${tail} {}`) : ",";
       if (writes) {
         // Jackson names an output component after the spec; a wrapped value is written and read as the bare value.
@@ -516,6 +567,7 @@ class Types {
         this.uses.levels = true;
         reader = `shallow(${reader})`;
       }
+      if (reads) this.uses[isRequired ? "required" : "optional"] = true;
       const call = `${isRequired ? "required" : "optional"}(node, ${quote(property.name)}, ${reader})`;
       readers.push(`            ${call}${last ? ");" : ","}`);
       if (options.wrapped) wrappedRead = typed.call("node");
@@ -533,6 +585,25 @@ class Types {
       components.push(`        Map<String, ${element.join("")}${inner.type}> ${names.take("additionalProperties")})${tail} {}`);
       readers.push(`            additional(node, ${inner.reader(1)}${properties.map((property) => `, ${quote(property.name)}`).join("")}));`);
       if (reads) this.uses.additional = true;
+    }
+    if (options.patterns !== undefined) {
+      // The schemas of the patterns differ in type, so the properties outside `properties` that a schema judges form one map of nodes.
+      this.uses.map = true;
+      if (writes) {
+        for (const name of ["JsonAnyGetter", "JsonAnySetter"]) this.imports.add(`com.fasterxml.jackson.annotation.${name}`);
+        components.push("        @JsonAnyGetter", "        @JsonAnySetter");
+      }
+      components.push(`        Map<String, JsonNode> ${names.take("patternProperties")})${tail} {}`);
+      if (reads) {
+        this.uses.patterned = true;
+        this.uses.judged = true;
+        const judge = (schema: Schema, slot: string): string => this.judgeReader(schema, path, mode, slot);
+        const judges = options.patterns.entries.map(
+          ({ pattern, schema }, index) => `new Judge(Pattern.compile(${quote(translatePattern(pattern, "java"))}), ${judge(schema, `pattern${index + 1}`)})`,
+        );
+        const other = options.patterns.other === undefined ? "null" : judge(options.patterns.other, "other");
+        readers.push(`            patterned(node, List.of(${judges.join(", ")}), ${other}, ${options.closed === true}${properties.map((property) => `, ${quote(property.name)}`).join("")}));`);
+      }
     }
     const lines: string[] = [];
     if (options.doc !== undefined) lines.push(`    /** ${options.doc} */`);
@@ -557,7 +628,11 @@ class Types {
     }
     if (reads) {
       const body: string[] = [`    private static ${used} read${used.replace(".", "")}(JsonNode node) throws Mismatch {`];
-      if (options.closed) {
+      if (options.minProperties !== undefined || options.maxProperties !== undefined) {
+        this.uses.bounded = true;
+        body.push(`        bounded(node, ${int(options.minProperties ?? 0)}, ${int(options.maxProperties ?? INT_MAX)});`);
+      }
+      if (options.closed && options.patterns === undefined) {
         this.uses.closed = true;
         body.push(`        closed(node${properties.map((property) => `, ${quote(property.name)}`).join("")});`);
       }
@@ -565,7 +640,7 @@ class Types {
         body.push(`        return new ${used}(${wrappedRead});`);
       } else if (readers.length === 0) {
         // `required` and `optional` refuse a node that is no object; a record without components reads no key.
-        if (!options.closed) {
+        if (!options.closed && options.minProperties === undefined && options.maxProperties === undefined) {
           this.uses.emptyObject = true;
           body.push("        object(node);");
         }
@@ -851,6 +926,16 @@ const READ_HELPERS = [
   "        T read(JsonNode node) throws Mismatch;",
   "    }",
   "",
+  "    /** Returns the value of a key of an object, or null when the object has no such key. */",
+  "    private static JsonNode field(JsonNode object, String name) throws Mismatch {",
+  "        if (object == null || !object.isObject()) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        return object.get(name);",
+  "    }",
+];
+
+const READ_REQUIRED = [
   "    private static <T> T required(JsonNode object, String name, Reader<T> reader) throws Mismatch {",
   "        JsonNode value = field(object, name);",
   "        if (value == null) {",
@@ -858,18 +943,12 @@ const READ_HELPERS = [
   "        }",
   "        return reader.read(value);",
   "    }",
-  "",
+];
+
+const READ_OPTIONAL = [
   "    private static <T> T optional(JsonNode object, String name, Reader<T> reader) throws Mismatch {",
   "        JsonNode value = field(object, name);",
   "        return value == null ? null : reader.read(value);",
-  "    }",
-  "",
-  "    /** Returns the value of a key of an object, or null when the object has no such key. */",
-  "    private static JsonNode field(JsonNode object, String name) throws Mismatch {",
-  "        if (object == null || !object.isObject()) {",
-  "            throw new Mismatch();",
-  "        }",
-  "        return object.get(name);",
   "    }",
 ];
 
@@ -884,25 +963,20 @@ const READ_LEVELS = [
   "    /** Reads a value of 100 levels of arrays and objects at most with {@code reader}. */",
   "    private static <T> Reader<T> shallow(Reader<T> reader) {",
   "        return node -> {",
-  `            if (levels(node) > ${LEVEL_LIMIT}) {`,
+  "            if (deeperThanLimit(node)) {",
   "                throw new Mismatch();",
   "            }",
   "            return reader.read(node);",
   "        };",
   "    }",
   "",
-  "    /** The levels of arrays and objects in {@code node}: 0 for a scalar, 1 for an array or an object without one inside. A loop counts them, so that a deep value cannot overflow the stack. */",
-  "    private static int levels(JsonNode node) {",
-  "        int levels = 0;",
-  "        List<JsonNode> row = List.of(node);",
-  "        while (true) {",
-  "            List<JsonNode> holders = row.stream().filter(JsonNode::isContainer).toList();",
-  "            if (holders.isEmpty()) {",
-  "                return levels;",
-  "            }",
-  "            levels += 1;",
-  "            row = holders.stream().flatMap(holder -> holder.values().stream()).toList();",
+  `    /** Whether {@code node} holds arrays and objects in more than ${LEVEL_LIMIT} levels. A loop descends the levels, so that a deep value cannot overflow the stack. */`,
+  "    private static boolean deeperThanLimit(JsonNode node) {",
+  "        List<JsonNode> holders = node.isContainer() ? List.of(node) : List.of();",
+  `        for (int level = 1; level <= ${LEVEL_LIMIT}; level++) {`,
+  "            holders = holders.stream().flatMap(holder -> holder.values().stream()).filter(JsonNode::isContainer).toList();",
   "        }",
+  "        return !holders.isEmpty();",
   "    }",
 ];
 
@@ -910,10 +984,17 @@ const READ_MEETING = [
   "    /** Reads {@code node} with {@code member}, and refuses a value that breaks a constraint of the member. */",
   "    private static <T> T meeting(Reader<T> member, JsonNode node) throws Mismatch {",
   "        T value = member.read(node);",
+  "        judged(value);",
+  "        return value;",
+  "    }",
+];
+
+const READ_JUDGED = [
+  "    /** Refuses a value that breaks a constraint of its record. */",
+  "    private static void judged(Object value) throws Mismatch {",
   "        if (value != null && !VALIDATOR.validate(value).isEmpty()) {",
   "            throw new Mismatch();",
   "        }",
-  "        return value;",
   "    }",
 ];
 
@@ -928,6 +1009,63 @@ const READ_ANY_OF = [
   "            }",
   "        }",
   "        throw new Mismatch();",
+  "    }",
+];
+
+const READ_BOUNDED = [
+  "    /** Refuses a node that is no object, and an object with fewer than {@code min} or more than {@code max} properties, the key __proto__ counted. */",
+  "    private static void bounded(JsonNode node, int min, int max) throws Mismatch {",
+  "        if (!node.isObject() || node.size() < min || node.size() > max) {",
+  "            throw new Mismatch();",
+  "        }",
+  "    }",
+];
+
+const READ_PATTERNED = [
+  "    private record Judge(Pattern pattern, Reader<?> reader) {}",
+  "",
+  "    /**",
+  "     * Reads the properties of an object outside {@code names}: each is judged by the reader of every pattern that its name",
+  "     * matches, else by {@code other} when there is one. A name that nothing judges is refused when {@code closed}.",
+  "     * The key __proto__ matches no pattern. The result holds the properties that a reader judged.",
+  "     */",
+  "    private static Map<String, JsonNode> patterned(JsonNode node, List<Judge> judges, Reader<?> other, boolean closed, String... names) throws Mismatch {",
+  "        if (!node.isObject()) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        Map<String, JsonNode> values = new LinkedHashMap<>();",
+  "        for (Map.Entry<String, JsonNode> property : node.properties()) {",
+  "            String key = property.getKey();",
+  "            if (List.of(names).contains(key)) {",
+  "                continue;",
+  "            }",
+  '            boolean proto = key.equals("__proto__");',
+  "            List<Reader<?>> judging = proto ? List.of() : judges.stream().filter(judge -> judge.pattern().matcher(key).find()).<Reader<?>>map(Judge::reader).toList();",
+  "            if (judging.isEmpty()) {",
+  "                if (closed) {",
+  "                    throw new Mismatch();",
+  "                }",
+  "                if (other == null || proto) {",
+  "                    continue;",
+  "                }",
+  "                judging = List.of(other);",
+  "            }",
+  "            for (Reader<?> reader : judging) {",
+  "                judged(reader.read(property.getValue()));",
+  "            }",
+  "            values.put(key, property.getValue());",
+  "        }",
+  "        return values;",
+  "    }",
+];
+
+const READ_NOT = [
+  "    /** Reads {@code node} as it is, and refuses a node that {@code excluded} reads. */",
+  "    private static JsonNode except(Reader<?> excluded, JsonNode node) throws Mismatch {",
+  "        if (accepts(excluded, node)) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        return node;",
   "    }",
 ];
 
@@ -950,10 +1088,12 @@ const READ_ONE_OF = [
   "        }",
   "        throw new Mismatch();",
   "    }",
-  "",
+];
+
+const READ_ACCEPTS = [
   "    private static boolean accepts(Reader<?> member, JsonNode node) {",
   "        try {",
-  "            meeting(member, node);",
+  "            judged(member.read(node));",
   "            return true;",
   "        } catch (Mismatch refused) {",
   "            return false;",
@@ -1054,6 +1194,20 @@ const READ_INTEGER = [
   "    }",
 ];
 
+const READ_INTEGER64 = [
+  "    /** Reads a number without a fraction that a long holds. */",
+  "    static Long integer64(JsonNode node) throws Mismatch {",
+  "        if (!node.isNumber()) {",
+  "            throw new Mismatch();",
+  "        }",
+  "        try {",
+  "            return node.decimalValue().longValueExact();",
+  "        } catch (RuntimeException notLong) {",
+  "            throw new Mismatch();",
+  "        }",
+  "    }",
+];
+
 const READ_NUMBER = [
   "    /** Reads a number as a finite double. */",
   "    static Double number(JsonNode node) throws Mismatch {",
@@ -1087,7 +1241,20 @@ const READ_ARRAY = [
 ];
 
 /** The record options of an object whose `additionalProperties` is `judged`: closed for `false`, else the schema of the other properties. */
-const objectOptions = (judged: false | Schema | undefined): { closed: boolean; additional?: Schema } => ({ closed: judged === false, ...(judged ? { additional: judged } : {}) });
+const objectOptions = (schema: ObjectSchema) => {
+  const judged = schema.additionalProperties;
+  return {
+    closed: judged === false,
+    // With patterns, one map holds the properties that a pattern or `additionalProperties` judges.
+    ...(schema.patternProperties
+      ? { patterns: { entries: schema.patternProperties, ...(judged ? { other: judged } : {}) } }
+      : judged
+        ? { additional: judged }
+        : {}),
+    ...(schema.minProperties === undefined ? {} : { minProperties: schema.minProperties }),
+    ...(schema.maxProperties === undefined ? {} : { maxProperties: schema.maxProperties }),
+  };
+};
 
 /** The types of the schemas at or under the input items of `spec`. */
 const inputTypes = (spec: Spec): Set<Schema["type"]> => new Set(spec.items.flatMap((item) => schemasOf(item.schema)).map((schema) => schema.type));
@@ -1115,9 +1282,10 @@ function rulesCheck(spec: Spec): string[] {
     "    private static String brokenRule(Input input) {",
   ];
   for (const rule of spec.rules) {
-    const when = rule.when.map(({ item, value }) => {
+    const when = rule.when.map(({ item, value, present }) => {
       const accessor = accessors.get(item) as string;
       const schema = spec.items.find((candidate) => candidate.name === item)?.schema as Schema;
+      if (present !== undefined) return `${accessor} ${present ? "!=" : "=="} null`;
       if (typeof value === "string") return `${quote(value)}.equals(${accessor})`;
       if (typeof value === "boolean") return `Boolean.${value ? "TRUE" : "FALSE"}.equals(${accessor})`;
       return `${accessor} != null && ${accessor} == ${schema.type === "integer" ? `${value}L` : double(value)}`;
@@ -1158,6 +1326,13 @@ function declareTypes(spec: Spec, owner: string) {
   const definitionRecords = types.records.splice(0);
 
   const locationProperties = spec.locations.map((location) => {
+    // The item `$root` is the body itself: the component `body` has the schema of the item.
+    const root = location === "body" ? rootItem(spec) : undefined;
+    if (root) {
+      const schema = refersToItself(root.schema) ? { ...root.schema } : root.schema;
+      if (schema !== root.schema) types.limited.add(schema);
+      return { name: location, schema };
+    }
     const items = spec.items.filter((item) => item.location === location).map((item) => {
       // A copy tells the item from the other places that share the schema of a definition.
       const schema = refersToItself(item.schema) ? { ...item.schema } : item.schema;
@@ -1173,6 +1348,7 @@ function declareTypes(spec: Spec, owner: string) {
       },
     };
   });
+  const inputSchema: Schema = { type: "object", properties: locationProperties, required: spec.locations };
   types.record(["Input"], locationProperties, spec.locations, "read", {
     name: "Input",
     doc: "The input of the endpoint: each location with its items.",
@@ -1182,39 +1358,42 @@ function declareTypes(spec: Spec, owner: string) {
   const inputUses = { ...types.uses };
 
   const outputs = new Map<string, { name: string; schema: Schema }>();
-  const output = (target: string, name: string, doc: string, schema: Schema | undefined): void => {
-    if (schema === undefined) return;
+  const output = (target: string, name: string, doc: string, def: ResponseDef): void => {
+    const schema = def.schema;
+    // The callback of a binary response returns `byte[]`, which needs no record.
+    if (schema === undefined || bodyForm(def) === "binary") return;
     outputs.set(target, { name, schema });
     if (schema.type === "object") {
-      const judged = schema.additionalProperties;
-      types.record([name], schema.properties, schema.required, "write", { name, doc, ...(judged ? { additional: judged } : {}) });
+      types.record([name], schema.properties, schema.required, "write", { name, doc, ...objectOptions(schema) });
     } else {
       types.record([name], [{ name: "value", schema }], ["value"], "write", { name, doc, wrapped: true });
     }
   };
-  output("accepted", "Accepted", `The response body of status ${spec.output.accepted.status} for an accepted input.`, spec.output.accepted.schema);
-  output("rejected", "Rejected", `The response body of status ${spec.output.rejected.status} for a rejected input.`, spec.output.rejected.schema);
+  output("accepted", "Accepted", `The response body of status ${spec.output.accepted.status} for an accepted input.`, spec.output.accepted);
+  output("rejected", "Rejected", `The response body of status ${spec.output.rejected.status} for a rejected input.`, spec.output.rejected);
   const responses: Array<{ target: string; record: string }> = [];
   for (const rule of spec.rules) {
     if (!rule.response) continue;
     const stem = upperCamel(rule.id);
     const name = types.reserve(`${/^[A-Za-z]/.test(stem) ? stem : `Rule${stem}`}Response`);
     responses.push({ target: `rule:${rule.id}`, record: name });
-    output(`rule:${rule.id}`, name, `The response body of status ${rule.response.status} for a violation of a rule.`, rule.response.schema);
+    output(`rule:${rule.id}`, name, `The response body of status ${rule.response.status} for a violation of a rule.`, rule.response);
   }
   for (const other of spec.output.others) {
     const name = types.reserve(`${camelName(other.name)}Response`);
     responses.push({ target: other.name, record: name });
-    output(other.name, name, `The response body of the response ${other.name}, status ${other.status}.`, other.schema);
+    output(other.name, name, `The response body of the response ${other.name}, status ${other.status}.`, other);
   }
   const outputRecords = types.records.splice(0);
   types.finish();
-  return { types, inputRecords, definitionRecords, inputUses, outputRecords, outputs, responses };
+  return { types, inputSchema, inputRecords, definitionRecords, inputUses, outputRecords, outputs, responses };
 }
 
-/** Whether the validator of `spec` has the `bool` reader and the `integer` reader. */
-function readersOf(reached: Set<Schema["type"]>): { bool: boolean; integer: boolean } {
-  return { bool: reached.has("boolean"), integer: reached.has("integer") };
+/** Whether the validator of `spec` has the `bool` reader, the `integer` reader and the `integer64` reader. */
+function readersOf(spec: Spec): { bool: boolean; integer: boolean; integer64: boolean; number: boolean } {
+  const schemas = spec.items.flatMap((item) => schemasOf(item.schema));
+  const integers = schemas.filter((schema) => schema.type === "integer");
+  return { bool: schemas.some((schema) => schema.type === "boolean"), number: schemas.some((schema) => schema.type === "number"), integer: integers.some((schema) => !isInt64(schema)), integer64: integers.some(isInt64) };
 }
 
 function validatorFile(spec: Spec): GeneratedFile {
@@ -1226,7 +1405,7 @@ function validatorFile(spec: Spec): GeneratedFile {
   const uses = types.uses;
   const reached = inputTypes(spec);
   const needsString = reached.has("string");
-  const { bool: needsBoolean, integer: needsInteger } = readersOf(reached);
+  const { bool: needsBoolean, integer: needsInteger, integer64: needsInteger64 } = readersOf(spec);
   const needsNumber = reached.has("number");
   const needsArray = reached.has("array");
   const customConstraint = uses.unique || uses.oneOfIntegers || uses.oneOfNumbers || uses.oneOf || uses.matches || uses.date || uses.uuid || uses.multiple || uses.decimalMultiple || uses.wellFormed || uses.finite || hasRules;
@@ -1244,14 +1423,14 @@ function validatorFile(spec: Spec): GeneratedFile {
     for (const name of ["Documented", "ElementType", "Retention", "RetentionPolicy", "Target"]) imports.add(`java.lang.annotation.${name}`);
   }
   if (needsInteger || uses.decimalMultiple) imports.add("java.math.BigDecimal");
-  if (uses.list || inputUses.closed || inputUses.additional || inputUses.levels || inputUses.readAnyOf || inputUses.readOneOf) imports.add("java.util.List");
+  if (uses.list || inputUses.closed || inputUses.additional || inputUses.patterned || inputUses.levels || inputUses.readAnyOf || inputUses.readOneOf) imports.add("java.util.List");
   if (inputUses.closed || uses.map) imports.add("java.util.Map");
-  if (inputUses.additional) imports.add("java.util.LinkedHashMap");
+  if (inputUses.additional || inputUses.patterned) imports.add("java.util.LinkedHashMap");
   if (needsArray) imports.add("java.util.ArrayList");
   if (uses.oneOf) imports.add("java.util.Set");
   if (uses.oneOfIntegers) imports.add("java.util.stream.LongStream");
   if (uses.oneOfNumbers) imports.add("java.util.stream.DoubleStream");
-  if (uses.matches || uses.date || uses.uuid) imports.add("java.util.regex.Pattern");
+  if (uses.matches || uses.date || uses.uuid || inputUses.patterned) imports.add("java.util.regex.Pattern");
   if (uses.date) imports.add("java.util.regex.Matcher");
 
   const w = new CodeWriter();
@@ -1318,18 +1497,26 @@ function validatorFile(spec: Spec): GeneratedFile {
     if (used) section(CONSTRAINTS[name]);
   };
   section(READ_HELPERS);
+  if (inputUses.required) section(READ_REQUIRED);
+  if (inputUses.optional) section(READ_OPTIONAL);
   if (inputUses.levels) section(READ_LEVELS);
+  if (inputUses.meeting || inputUses.judged) section(READ_JUDGED);
   if (inputUses.meeting) section(READ_MEETING);
   if (inputUses.readAnyOf) section(READ_ANY_OF);
   if (inputUses.readOneOf) section(READ_ONE_OF);
+  if (inputUses.readOneOf || inputUses.not) section(READ_ACCEPTS);
+  if (inputUses.not) section(READ_NOT);
   if (inputUses.nullable) section(READ_NULLABLE);
   if (inputUses.any) section(READ_ANY);
+  if (inputUses.bounded) section(READ_BOUNDED);
   if (inputUses.closed) section(READ_CLOSED);
   if (inputUses.additional) section(READ_ADDITIONAL);
+  if (inputUses.patterned) section(READ_PATTERNED);
   if (inputUses.emptyObject) section(READ_OBJECT);
   if (needsString) section(READ_STRING);
   if (needsBoolean) section(READ_BOOLEAN);
   if (needsInteger) section(READ_INTEGER);
+  if (needsInteger64) section(READ_INTEGER64);
   if (needsNumber) section(READ_NUMBER);
   if (needsArray) section(READ_ARRAY);
   if (hasRules) section(rulesCheck(spec));
@@ -1351,9 +1538,9 @@ function validatorFile(spec: Spec): GeneratedFile {
   return w.file(`main/java/${PACKAGE_PATH}/${owner}.java`);
 }
 
-const long = (value: number): string => `${value}L`;
+const long = (value: Num): string => `${value}L`;
 
-function double(value: number): string {
+function double(value: Num): string {
   const text = String(value);
   return /^-?[0-9]+$/.test(text) ? `${text}.0` : text;
 }
@@ -1374,9 +1561,9 @@ function generator(gen: Gen, indent: string): string {
     case "notIn":
       return `notIn(${gen.members.map(quote).join(", ")})`;
     case "const":
-      return `constant(${quote(JSON.stringify(gen.value))})`;
+      return `constant(${quote(toText(gen.value))})`;
     case "oneOf":
-      return `oneOf(${gen.values.map((value: Json) => quote(JSON.stringify(value))).join(", ")})`;
+      return `oneOf(${gen.values.map((value: Json) => quote(toText(value))).join(", ")})`;
     case "date":
       return "dates()";
     case "dateTime":
@@ -1399,7 +1586,28 @@ function generator(gen: Gen, indent: string): string {
   }
 }
 
-const TEST_HELPERS = [
+const BETWEEN = [
+  "    private static long between(Random random, long min, long max) {",
+  "        return min + random.nextLong(max - min + 1);",
+  "    }",
+];
+
+/** The draw of a range of 2^63 values or more, whose size overflows a long. */
+const BETWEEN_WIDE = [
+  "    private static long between(Random random, long min, long max) {",
+  "        long span = max - min + 1;",
+  "        if (span > 0) {",
+  "            return min + random.nextLong(span);",
+  "        }",
+  "        long value;",
+  "        do {",
+  "            value = random.nextLong();",
+  "        } while (value < min || value > max);",
+  "        return value;",
+  "    }",
+];
+
+const TEST_HELPERS = (wide: boolean): string[] => [
   "    @FunctionalInterface",
   "    private interface Gen {",
   "        JsonNode next(Random random);",
@@ -1411,10 +1619,7 @@ const TEST_HELPERS = [
   "        return MAPPER.readTree(text);",
   "    }",
   "",
-  "    private static long between(Random random, long min, long max) {",
-  "        return min + random.nextLong(max - min + 1);",
-  "    }",
-  "",
+  "@@between",
   "    private static Gen integers(long min, long max, long times) {",
   "        return random -> NODES.numberNode(between(random, min, max) * times);",
   "    }",
@@ -1572,7 +1777,7 @@ const TEST_HELPERS = [
   "    private static boolean isBoolean(JsonNode node, boolean value) {",
   "        return node != null && node.isBoolean() && node.booleanValue() == value;",
   "    }",
-];
+].flatMap((line) => (line === "@@between" ? [...(wide ? BETWEEN_WIDE : BETWEEN), ""] : [line]));
 
 const UNIQUE_HELPERS = [
   "",
@@ -1601,7 +1806,7 @@ const UNIQUE_HELPERS = [
  */
 function construct(value: Json, schema: Schema, path: string[], types: Types, owner: string, top = false): string {
   const record = (recordPath: string[]): string => `${owner}.${types.byPath.get(JSON.stringify(recordPath)) as string}`;
-  const mismatch = (): Error => new Error(`value ${JSON.stringify(value)} does not fit the ${schema.type} schema`);
+  const mismatch = (): Error => new Error(`value ${toText(value)} does not fit the ${schema.type} schema`);
   if (value === null && schema.nullable) return "null";
   if (schema.definition !== undefined && !top) {
     const { name, wrapped } = types.defined.get(schema.definition) as Defined;
@@ -1611,12 +1816,12 @@ function construct(value: Json, schema: Schema, path: string[], types: Types, ow
   }
   switch (schema.type) {
     case "any":
-      return `json(${quote(JSON.stringify(value))})`;
+      return `json(${quote(toText(value))})`;
     case "string":
       if (typeof value !== "string") throw mismatch();
       return quote(value);
     case "integer":
-      if (typeof value !== "number") throw mismatch();
+      if (typeof value !== "number" && typeof value !== "bigint") throw mismatch();
       // The exact value of the double: `String` would round a value above 2^53 to its shortest digits.
       return `${BigInt(value)}L`;
     case "number":
@@ -1639,7 +1844,10 @@ function construct(value: Json, schema: Schema, path: string[], types: Types, ow
         Object.hasOwn(own, property.name) ? construct(own[property.name] as Json, property.schema, [...path, property.name], types, owner) : "null",
       );
       const judged = schema.additionalProperties;
-      if (judged) {
+      if (schema.patternProperties) {
+        const others = Object.keys(own).filter((key) => !schema.properties.some((property) => property.name === key));
+        components.push(`java.util.Map.of(${others.map((key) => `${quote(key)}, json(${quote(toText(own[key]))})`).join(", ")})`);
+      } else if (judged) {
         const others = Object.keys(own).filter((key) => !schema.properties.some((property) => property.name === key));
         const pairs = others.map((key) => `${quote(key)}, ${construct(own[key] as Json, judged, [...path, "additional"], types, owner)}`);
         // `Map.of` refuses a null value, and the rows give an object one undeclared property.
@@ -1677,6 +1885,14 @@ function memberFor(value: Json, schema: UnionSchema): number | undefined {
   return chosen !== undefined && (findViolation(schema, value) !== null || holds(chosen)) ? chosen : undefined;
 }
 
+/** Whether a generator draws from a range of 2^63 values or more. */
+function isWide(gen: Gen): boolean {
+  if (gen.g === "int") return BigInt(gen.max) - BigInt(gen.min) >= INT64_MAX;
+  if (gen.g === "array") return isWide(gen.item) || (gen.head !== undefined && isWide(gen.head));
+  if (gen.g === "object") return gen.fields.some((field) => isWide(field.gen));
+  return false;
+}
+
 function usesUnique(gen: Gen): boolean {
   if (gen.g === "array") return gen.unique === true || usesUnique(gen.item);
   if (gen.g === "object") return gen.fields.some((field) => usesUnique(field.gen));
@@ -1690,10 +1906,12 @@ function fits(value: Json, schema: Schema): boolean {
   if (value === null && schema.nullable) return true;
   switch (schema.type) {
     case "any":
-      return true;
+      // The node of a response is not judged by the schema under `not`, so only a value that meets it is held.
+      return schema.not === undefined || findViolation(schema, value) === null;
     case "string":
       return typeof value === "string";
     case "integer":
+      if (isInt64(schema)) return (typeof value === "bigint" || (typeof value === "number" && Number.isInteger(value))) && BigInt(value) <= INT64_MAX && BigInt(value) >= INT64_MIN;
       return typeof value === "number" && Number.isInteger(value) && BigInt(value) <= MAX_LONG && BigInt(value) >= -MAX_LONG;
     case "number":
       return typeof value === "number" && Number.isFinite(value);
@@ -1706,12 +1924,18 @@ function fits(value: Json, schema: Schema): boolean {
       const own = value as { [key: string]: Json };
       // A record holds null for a missing component, which a required nullable property cannot tell from the value null.
       if (schema.properties.some((property) => property.schema.nullable && schema.required.includes(property.name) && !Object.hasOwn(own, property.name))) return false;
+      // A record neither counts properties nor judges the properties of a pattern, so only a value that meets them is held.
+      const counted = schema.patternProperties !== undefined || schema.minProperties !== undefined || schema.maxProperties !== undefined;
+      if (counted && findViolation(schema, value) !== null) return false;
       const judged = schema.additionalProperties;
       return Object.keys(own).every((key) => {
         const property = schema.properties.find((candidate) => candidate.name === key);
+        if (property !== undefined) return fits(own[key] as Json, property.schema);
         // A record that a mapper fills holds the key `__proto__` as it holds the other keys.
-        if (property === undefined) return judged !== undefined && judged !== false && key !== "__proto__" && fits(own[key] as Json, judged);
-        return fits(own[key] as Json, property.schema);
+        if (key === "__proto__") return false;
+        if (schema.patternProperties?.some(({ pattern }) => compilePattern(pattern).test(key))) return true;
+        if (judged === undefined || judged === false) return false;
+        return schema.patternProperties !== undefined || fits(own[key] as Json, judged);
       });
     }
     case "anyOf":
@@ -1741,20 +1965,98 @@ function outputCases(spec: Spec, owner: string, declared: ReturnType<typeof decl
   return cases;
 }
 
-function testFile(spec: Spec): GeneratedFile {
+/** The places of `value` that its readers give a value: each path with the kind of the value there, and the member of a union that holds it. */
+function placesOf(value: Json, schema: Schema, path: string): string[] {
+  if (value === null && schema.nullable) return [`${path}:null`];
+  switch (schema.type) {
+    case "object": {
+      const own = value as { [key: string]: Json };
+      return Object.keys(own).flatMap((key) => {
+        const property = schema.properties.find((candidate) => candidate.name === key);
+        const judged = property?.schema ?? (typeof schema.additionalProperties === "object" ? schema.additionalProperties : undefined);
+        return [`${path}.${property === undefined ? "*" : key}`, ...(judged === undefined ? [] : placesOf(own[key] as Json, judged, `${path}.${property === undefined ? "*" : key}`))];
+      });
+    }
+    case "array":
+      return [`${path}[]`, ...(value as Json[]).flatMap((item) => placesOf(item, schema.items, `${path}[]`))];
+    case "anyOf":
+    case "oneOf": {
+      const index = memberFor(value, schema) as number;
+      return [`${path}:member${index}`, ...placesOf(value, schema.members[index] as Schema, `${path}:member${index}`)];
+    }
+    default:
+      return [`${path}:${typeof value}`];
+  }
+}
+
+/** `value` without the properties of an object that no schema judges: the reading leaves them out of the record. */
+function declaredOnly(value: Json, schema: Schema): Json {
+  if (schema.type === "array" && Array.isArray(value)) return value.map((item) => declaredOnly(item, schema.items));
+  if (schema.type !== "object" || typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const judged = schema.additionalProperties !== undefined || schema.patternProperties !== undefined;
+  const own = value as { [key: string]: Json };
+  const kept: { [key: string]: Json } = {};
+  for (const key of Object.keys(own)) {
+    const property = schema.properties.find((candidate) => candidate.name === key);
+    if (property !== undefined) kept[key] = declaredOnly(own[key] as Json, property.schema);
+    else if (judged) kept[key] = own[key] as Json;
+  }
+  return kept;
+}
+
+/**
+ * The accepted patterns that the Input record can hold, each with the expression that builds the record the reading must
+ * give. A pattern is kept when it holds a place that no earlier one holds. The expected record comes from the pattern,
+ * so that a reader which drops or alters a value gives another record.
+ */
+function inputCases(spec: Spec, patterns: string, owner: string, declared: ReturnType<typeof declareTypes>): Array<{ id: string; text: string; expression: string }> {
+  const { types, inputSchema } = declared;
+  const covered = new Set<string>();
+  const cases: Array<{ id: string; text: string; expression: string }> = [];
+  for (const pattern of fromText(patterns) as Array<{ id: string; input: Json; expected: string }>) {
+    const input = declaredOnly(pattern.input, inputSchema) as { [key: string]: Json };
+    if (pattern.expected !== "accept" || !spec.locations.every((location) => Object.hasOwn(input, location)) || !fits(input, inputSchema)) continue;
+    const places = placesOf(input, inputSchema, "");
+    if (places.every((place) => covered.has(place))) continue;
+    const expression = construct(input, inputSchema, ["Input"], types, owner, true);
+    const text = toText(pattern.input);
+    if (expression.length + text.length > MAX_EXPRESSION) continue;
+    for (const place of places) covered.add(place);
+    cases.push({ id: pattern.id, text, expression });
+  }
+  return cases;
+}
+
+function testFile(spec: Spec, patterns: string): GeneratedFile {
   const plan = testPlan(spec);
   const owner = `${className(spec.endpoint)}Validator`;
   const testClass = `${owner}Test`;
   const declared = declareTypes(spec, owner);
   const outputs = outputCases(spec, owner, declared);
+  const inputs = inputCases(spec, patterns, owner, declared);
   const finite = declared.types.uses.finite;
   const unique = declared.types.uses.unique;
+  const wide = [...plan.items.map(({ gen }) => gen), ...plan.violations.flatMap(({ gen }) => (gen === null ? [] : [gen]))].some(isWide);
   const w = new CodeWriter();
-  const readers = readersOf(inputTypes(spec));
+  const readers = readersOf(spec);
   const outputParts = Array.from({ length: Math.ceil(outputs.length / CASES_PER_METHOD) }, (_, index) => `outputs${index + 1}`);
-  const methodNames = new Names(["patterns", "decidesPattern", "check", "outputs", ...outputParts, "decidesOutput", "returnsTemplateUnchanged", "readsBoolean", "readsSafeIntegers", "refusesUnsafeIntegers", "refusesNonFiniteNumbers", "comparesElements"]);
+  const methodNames = new Names(["patterns", "decidesPattern", "inputs", "readsInput", "check", "outputs", ...outputParts, "decidesOutput", "returnsTemplateUnchanged", "readsBoolean", "readsSafeIntegers", "refusesUnsafeIntegers", "readsLongIntegers", "refusesBeyondLong", "readsNumbers", "refusesNonFiniteNumbers", "comparesElements"]);
   const locationOf = (name: string): string => spec.items.find((item) => item.name === name)?.location as string;
   const node = (name: string): string => `input.get(${quote(locationOf(name))}).get(${quote(name)})`;
+  // The item `$root` is the body of the input, so it is set and removed without a name.
+  let setsBody = false;
+  let removesBody = false;
+  let comparesExactly = false;
+  const setItem = (input: string, item: { location: string; name: string }, value: string): string => {
+    if (item.name !== ROOT) return `withItem(${input}, ${quote(item.location)}, ${quote(item.name)}, ${value})`;
+    setsBody = true;
+    return `withBody(${input}, ${value})`;
+  };
+  const removeItem = (input: string, item: { location: string; name: string }): string => {
+    if (item.name !== ROOT) return `withoutItem(${input}, ${quote(item.location)}, ${quote(item.name)})`;
+    removesBody = true;
+    return `withoutBody(${input})`;
+  };
 
   w.line(header(spec));
   w.line(`package ${PACKAGE};`);
@@ -1762,14 +2064,15 @@ function testFile(spec: Spec): GeneratedFile {
   for (const name of [
     "static org.junit.jupiter.api.Assertions.assertEquals",
     ...(finite || unique ? ["static org.junit.jupiter.api.Assertions.assertFalse", "static org.junit.jupiter.api.Assertions.assertTrue"] : []),
-    ...(readers.integer ? ["static org.junit.jupiter.api.Assertions.assertThrows"] : []),
+    ...(readers.integer || readers.integer64 ? ["static org.junit.jupiter.api.Assertions.assertThrows"] : []),
     "static org.junit.jupiter.api.Assertions.fail",
   ]) {
     w.line(`import ${name};`);
   }
   w.line();
   for (const name of [
-    ...(outputs.length > 0 ? ["jakarta.validation.Validation", "jakarta.validation.Validator", "java.util.function.Supplier"] : []),
+    ...(outputs.length > 0 ? ["jakarta.validation.Validation", "jakarta.validation.Validator"] : []),
+    ...(outputs.length > 0 || inputs.length > 0 ? ["java.util.function.Supplier"] : []),
     "java.io.IOException",
     "java.io.InputStream",
     "java.math.BigDecimal",
@@ -1821,6 +2124,10 @@ function testFile(spec: Spec): GeneratedFile {
   spec.locations.forEach((location, index) => {
     const own = spec.items.filter((item) => item.location === location);
     const end = index === spec.locations.length - 1 ? ");" : ",";
+    if (own[0]?.name === ROOT) {
+      w.line(`            field(${quote(location)}, ITEMS.get(${quote(ROOT)}), true)${end}`);
+      return;
+    }
     if (own.length === 0) {
       w.line(`            field(${quote(location)}, objects(), true)${end}`);
       return;
@@ -1839,9 +2146,16 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("        return true;");
   } else {
     spec.rules.forEach((rule, index) => {
-      const when = rule.when.map(({ item, value }) =>
-        typeof value === "string" ? `isString(${node(item)}, ${quote(value)})` : typeof value === "boolean" ? `isBoolean(${node(item)}, ${value})` : `isNumber(${node(item)}, ${double(value)})`,
-      );
+      const when = rule.when.map(({ item, value, present }) => {
+        if (present !== undefined) return `${node(item)} ${present ? "!=" : "=="} null`;
+        if (typeof value === "string") return `isString(${node(item)}, ${quote(value)})`;
+        if (typeof value === "boolean") return `isBoolean(${node(item)}, ${value})`;
+        if (isInt64(spec.items.find((candidate) => candidate.name === item)?.schema as Schema)) {
+          comparesExactly = true;
+          return `isExactly(${node(item)}, ${long(value)})`;
+        }
+        return `isNumber(${node(item)}, ${double(value)})`;
+      });
       const then = [...rule.require.map((name) => `${node(name)} != null`), ...rule.forbid.map((name) => `${node(name)} == null`)];
       const clause = `(!(${when.join(" && ")}) || (${then.join(" && ")}))`;
       const end = index === spec.rules.length - 1 ? ";" : "";
@@ -1890,6 +2204,22 @@ function testFile(spec: Spec): GeneratedFile {
   w.line(`        assertEquals(accepted, ${owner}.validate(input), id);`);
   w.line("    }");
   w.line();
+  if (inputs.length > 0) {
+    w.line("    /** Accepted inputs with the typed input that the reading must give, built from the input. */");
+    w.line("    static Stream<Arguments> inputs() {");
+    w.line("        return Stream.of(");
+    inputs.forEach(({ id, text, expression }, index) => {
+      w.line(`            Arguments.of(${quote(id)}, json(${quote(text)}), (Supplier<Object>) () -> ${expression})${index === inputs.length - 1 ? ");" : ","}`);
+    });
+    w.line("    }");
+    w.line();
+    w.line('    @ParameterizedTest(name = "{0}")');
+    w.line('    @MethodSource("inputs")');
+    w.line("    void readsInput(String id, JsonNode input, Supplier<Object> expected) {");
+    w.line(`        assertEquals(expected.get(), ${owner}.check(input).input(), id);`);
+    w.line("    }");
+    w.line();
+  }
   if (outputs.length > 0) {
     w.line("    private static final Validator OUTPUT_VALIDATOR =");
     w.line("        Validation.byDefaultProvider()");
@@ -1958,6 +2288,31 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("    }");
     w.line();
   }
+  if (readers.integer64) {
+    w.line("    @Test");
+    w.line('    @DisplayName("reads an integer that a long holds")');
+    w.line("    void readsLongIntegers() throws " + owner + ".Mismatch {");
+    w.line(`        assertEquals(9223372036854775807L, ${owner}.integer64(json("9223372036854775807")));`);
+    w.line(`        assertEquals(-9223372036854775808L, ${owner}.integer64(json("-9223372036854775808")));`);
+    w.line("    }");
+    w.line();
+    w.line("    @Test");
+    w.line('    @DisplayName("refuses an integer that no long holds")');
+    w.line("    void refusesBeyondLong() {");
+    w.line(`        assertThrows(${owner}.Mismatch.class, () -> ${owner}.integer64(json("9223372036854775808")));`);
+    w.line(`        assertThrows(${owner}.Mismatch.class, () -> ${owner}.integer64(json("-9223372036854775809")));`);
+    w.line("    }");
+    w.line();
+  }
+  if (readers.number) {
+    w.line("    @Test");
+    w.line('    @DisplayName("reads a number as a double")');
+    w.line("    void readsNumbers() throws " + owner + ".Mismatch {");
+    w.line(`        assertEquals(1.5, ${owner}.number(json("1.5")));`);
+    w.line(`        assertEquals(-2.0, ${owner}.number(json("-2")));`);
+    w.line("    }");
+    w.line();
+  }
   if (finite) {
     w.line("    @Test");
     w.line('    @DisplayName("refuses NaN and the infinities as a finite number")');
@@ -1990,8 +2345,6 @@ function testFile(spec: Spec): GeneratedFile {
   w.line("    }");
 
   for (const violation of plan.violations) {
-    const location = quote(violation.item.location);
-    const name = quote(violation.item.name);
     w.line();
     w.line("    @Test");
     if (violation.keyword === "required") {
@@ -2002,10 +2355,10 @@ function testFile(spec: Spec): GeneratedFile {
       w.line(`    void ${methodNames.take(`rejectsAnInputWhose${upperCamel(violation.node) || "Item"}Violates${upperCamel(violation.keyword)}`)}() {`);
     }
     if (violation.gen === null) {
-      w.line(`        check(false, (input, random) -> withoutItem(input, ${location}, ${name}));`);
+      w.line(`        check(false, (input, random) -> ${removeItem("input", violation.item)});`);
     } else {
       w.line(`        Gen invalid = ${generator(violation.gen, "        ")};`);
-      w.line(`        check(false, (input, random) -> withItem(input, ${location}, ${name}, invalid.next(random)));`);
+      w.line(`        check(false, (input, random) -> ${setItem("input", violation.item, "invalid.next(random)")});`);
     }
     w.line("    }");
   }
@@ -2019,18 +2372,18 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("            false,");
     w.line("            (input, random) -> {");
     w.line("                JsonNode changed = input;");
-    for (const { item, value } of rule.when) {
-      w.line(`                changed = withItem(changed, ${quote(locationOf(item))}, ${quote(item)}, json(${quote(JSON.stringify(value))}));`);
+    for (const entry of rule.when) {
+      const value = whenValue(spec, entry);
+      const place = { location: locationOf(entry.item), name: entry.item };
+      w.line(`                changed = ${value === undefined ? removeItem("changed", place) : setItem("changed", place, `json(${quote(toText(value))})`)};`);
     }
     w.line(`                int way = random.nextInt(${options.length});`);
     options.forEach((option, index) => {
-      const location = quote(option.item.location);
-      const name = quote(option.item.name);
       w.line(`                if (way == ${index}) {`);
       w.line(
         option.kind === "remove"
-          ? `                    changed = withoutItem(changed, ${location}, ${name});`
-          : `                    changed = withItem(changed, ${location}, ${name}, ITEMS.get(${name}).next(random));`,
+          ? `                    changed = ${removeItem("changed", option.item)};`
+          : `                    changed = ${setItem("changed", option.item, `ITEMS.get(${quote(option.item.name)}).next(random)`)};`,
       );
       w.line("                }");
     });
@@ -2039,7 +2392,22 @@ function testFile(spec: Spec): GeneratedFile {
     w.line("    }");
   }
   w.line();
-  w.block(TEST_HELPERS);
+  if (setsBody) {
+    w.block(["    private static JsonNode withBody(JsonNode input, JsonNode value) {", "        ObjectNode changed = (ObjectNode) input.deepCopy();", '        changed.set("body", value);', "        return changed;", "    }", ""]);
+  }
+  if (removesBody) {
+    w.block(["    private static JsonNode withoutBody(JsonNode input) {", "        ObjectNode changed = (ObjectNode) input.deepCopy();", '        changed.remove("body");', "        return changed;", "    }", ""]);
+  }
+  w.block(TEST_HELPERS(wide));
+  if (comparesExactly) {
+    w.block([
+      "",
+      "    /** Whether {@code node} is a number equal to {@code value}; a double would round an integer above 2^53. */",
+      "    private static boolean isExactly(JsonNode node, long value) {",
+      "        return node != null && node.isNumber() && node.decimalValue().compareTo(BigDecimal.valueOf(value)) == 0;",
+      "    }",
+    ]);
+  }
   if (plan.items.some(({ gen }) => usesUnique(gen))) w.block(UNIQUE_HELPERS);
   w.line("}");
   return w.file(`test/java/${PACKAGE_PATH}/${testClass}.java`);
@@ -2047,7 +2415,7 @@ function testFile(spec: Spec): GeneratedFile {
 
 export const javaEmitter: Emitter = {
   stubs: (spec) => [validatorFile(spec)],
-  tests: (spec, patterns) => [testFile(spec), { path: `test/resources/${PACKAGE_PATH}/${spec.endpoint}.patterns.json`, content: patterns }],
+  tests: (spec, patterns) => [testFile(spec, patterns), { path: `test/resources/${PACKAGE_PATH}/${spec.endpoint}.patterns.json`, content: patterns }],
   handler: handlerFiles,
   handlerTests: handlerTestFiles,
 };

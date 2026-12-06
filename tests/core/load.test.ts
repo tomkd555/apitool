@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as load from "../../src/core/load.js";
-import { type ArraySchema, hasReplies, type ObjectSchema, type Spec } from "../../src/core/schema.js";
+import { type ArraySchema, bodyForm, hasReplies, headerTypeOf, type ObjectSchema, type Spec } from "../../src/core/schema.js";
 import { fixtureText } from "../helpers.js";
 
 const OUTPUT = `
@@ -674,7 +674,7 @@ describe("parseSpec with the keys of a response", () => {
     { name: "a header of the type array", lines: "  made: { status: 201, headers: { X-Tags: { required: true, schema: { type: array, items: { type: string } } } } }", error: formatError("output.made.headers.X-Tags.schema.type") },
     { name: "a header without required", lines: "  made: { status: 201, headers: { X-Count: { schema: { type: integer } } } }", error: formatError("output.made.headers.X-Count.required") },
     { name: "a header without a schema", lines: "  made: { status: 201, headers: { X-Count: { required: true } } }", error: formatError("output.made.headers.X-Count") },
-    { name: "a content type outside JSON", lines: "  failed: { status: 500, contentType: text/plain, schema: { type: string } }", error: formatError("output.failed.contentType") },
+    { name: "a content type outside JSON", lines: "  failed: { status: 500, contentType: text/html, schema: { type: string } }", error: formatError("output.failed.contentType") },
     { name: "a content type for a response without a body", lines: "  failed: { status: 500, contentType: application/json }", error: formatError("output.failed.contentType") },
     { name: "the status default on two responses", lines: "  first: { status: default }\n  second: { status: default }", error: formatError("output.second.status") },
     { name: "a status range", lines: "  first: { status: 4XX }", error: formatError("output.first.status") },
@@ -943,7 +943,7 @@ describe("parseSpec requestContentType", () => {
   });
 
   it.each([
-    { name: "a type outside the list", text: typed("multipart/form-data"), error: formatError("requestContentType") },
+    { name: "a type outside the list", text: typed("text/xml"), error: formatError("requestContentType") },
     {
       name: "the form type for a spec without a body",
       text: `endpoint: sample.check\nmethod: GET\npath: /sample\nrequestContentType: application/x-www-form-urlencoded\n${OUTPUT}`,
@@ -1213,5 +1213,435 @@ describe("parseSpec anyOf, oneOf and discriminator", () => {
     const text = `${using("{ anyOf: [{ type: string }, { type: integer }] }")}rules:\n  - id: r\n    when: { a: x }\n    require: [a]\n`;
 
     expect(() => load.parseSpec(text)).toThrow(formatError("rules[0].when.a"));
+  });
+});
+
+describe("parseSpec const", () => {
+  it.each([
+    { name: "the value of a string", schema: "{ type: string, const: aaa }", expected: { type: "string", const: "aaa" } },
+    { name: "the value of an integer beside a bound", schema: "{ type: integer, minimum: 1, const: 2 }", expected: { type: "integer", minimum: 1, const: 2 } },
+    { name: "the value of a number", schema: "{ type: number, const: 0.5 }", expected: { type: "number", const: 0.5 } },
+    { name: "the value false of a boolean", schema: "{ type: boolean, const: false }", expected: { type: "boolean", const: false } },
+  ])("keeps $name", ({ schema, expected }) => {
+    expect(load.parseSpec(schemaOf(schema)).items[0]?.schema).toEqual(expected);
+  });
+
+  it.each([
+    { name: "a number as the const of a string", text: schemaOf("{ type: string, const: 1 }"), error: formatError("input.body.target.schema.const") },
+    { name: "null as the const of a nullable string", text: schemaOf("{ type: string, nullable: true, const: }"), error: formatError("input.body.target.schema.const") },
+    { name: "a string as the const of an integer", text: schemaOf('{ type: integer, const: "1" }'), error: formatError("input.body.target.schema.const") },
+    { name: "a fraction as the const of an integer", text: schemaOf("{ type: integer, const: 1.5 }"), error: formatError("input.body.target.schema.const") },
+    { name: "9007199254740992 as the const of an integer", text: schemaOf("{ type: integer, const: 9007199254740992 }"), error: formatError("input.body.target.schema.const") },
+    { name: "a string as the const of a boolean", text: schemaOf('{ type: boolean, const: "true" }'), error: formatError("input.body.target.schema.const") },
+    { name: "const beside the enum of a string", text: schemaOf("{ type: string, enum: [aaa, bbb], const: aaa }"), error: formatError("input.body.target.schema.const") },
+    { name: "const beside the enum of a number", text: schemaOf("{ type: number, enum: [1, 2], const: 1 }"), error: formatError("input.body.target.schema.const") },
+    { name: "a const longer than maxLength", text: schemaOf("{ type: string, maxLength: 2, const: aaa }"), error: formatError("input.body.target.schema.const") },
+    { name: "a const below minimum", text: schemaOf("{ type: integer, minimum: 1, const: 0 }"), error: formatError("input.body.target.schema.const") },
+    { name: "a const that is no multiple of multipleOf", text: schemaOf("{ type: number, multipleOf: 0.5, const: 0.25 }"), error: formatError("input.body.target.schema.const") },
+    { name: "const on an array", text: schemaOf("{ type: array, items: { type: string }, const: [] }"), error: formatError("input.body.target.schema.const") },
+    { name: "const on an object", text: schemaOf("{ type: object, const: {} }"), error: formatError("input.body.target.schema.const") },
+    {
+      name: "a valid example other than the const",
+      text: schemaOf('{ type: string, pattern: "^[a-z]+$", const: ab }', "  examples: { valid: abc, invalid: A1 }"),
+      error: formatError("input.body.target.examples.valid"),
+    },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec minProperties and maxProperties", () => {
+  const AB = "properties: { a: { type: string }, b: { type: string } }";
+
+  it.each([
+    { name: "both bounds of an object without properties", schema: "{ type: object, minProperties: 1, maxProperties: 2 }", expected: { minProperties: 1, maxProperties: 2 } },
+    { name: "minProperties 0", schema: "{ type: object, minProperties: 0 }", expected: { minProperties: 0 } },
+    { name: "maxProperties at the number of required properties", schema: `{ type: object, required: [a, b], ${AB}, maxProperties: 2 }`, expected: { maxProperties: 2 } },
+    { name: "maxProperties one above the number of required properties beside an optional one", schema: `{ type: object, required: [a], ${AB}, maxProperties: 2 }`, expected: { maxProperties: 2 } },
+    { name: "minProperties at the number of properties of a closed object", schema: `{ type: object, additionalProperties: false, ${AB}, minProperties: 2 }`, expected: { minProperties: 2 } },
+  ])("keeps $name", ({ schema, expected }) => {
+    expect(load.parseSpec(schemaOf(schema)).items[0]?.schema).toMatchObject(expected);
+  });
+
+  it.each([
+    { name: "a fraction as minProperties", text: schemaOf("{ type: object, minProperties: 1.5 }"), error: formatError("input.body.target.schema.minProperties") },
+    { name: "a string as minProperties", text: schemaOf('{ type: object, minProperties: "1" }'), error: formatError("input.body.target.schema.minProperties") },
+    { name: "maxProperties -1", text: schemaOf("{ type: object, maxProperties: -1 }"), error: formatError("input.body.target.schema.maxProperties") },
+    { name: "minProperties above maxProperties", text: schemaOf("{ type: object, minProperties: 2, maxProperties: 1 }"), error: formatError("input.body.target.schema.maxProperties") },
+    { name: "maxProperties below the number of required properties", text: schemaOf(`{ type: object, required: [a, b], ${AB}, maxProperties: 1 }`), error: formatError("input.body.target.schema.maxProperties") },
+    { name: "maxProperties without room for an optional property", text: schemaOf(`{ type: object, required: [a], ${AB}, maxProperties: 1 }`), error: formatError("input.body.target.schema.maxProperties") },
+    { name: "minProperties above the number of properties of a closed object", text: schemaOf(`{ type: object, additionalProperties: false, ${AB}, minProperties: 3 }`), error: formatError("input.body.target.schema") },
+    { name: "minProperties on an array", text: schemaOf("{ type: array, items: { type: string }, minProperties: 1 }"), error: formatError("input.body.target.schema.minProperties") },
+    { name: "minProperties in a member of allOf", text: schemaOf("{ allOf: [{ type: object, minProperties: 1 }, { type: object }] }"), error: formatError("input.body.target.schema.allOf[0]") },
+    { name: "maxProperties in a member of allOf", text: schemaOf("{ allOf: [{ type: object }, { type: object, maxProperties: 1 }] }"), error: formatError("input.body.target.schema.allOf[1]") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec patternProperties", () => {
+  const under = (patterns: string, more = ""): string => schemaOf(`{ type: object, ${more}patternProperties: ${patterns} }`);
+  const decoded = (lines: string): string => `endpoint: sample.check\nmethod: POST\npath: /sample\n${lines}\n      schema: { type: object, patternProperties: { "^x-": { type: string } } }\n${OUTPUT}`;
+
+  it.each([
+    { name: "one pattern with its schema", text: under('{ "^x-": { type: string } }'), expected: [{ pattern: "^x-", schema: { type: "string" }, sample: expect.stringMatching(/^x-/) }] },
+    {
+      name: "the patterns in file order",
+      text: under('{ "^b": { type: integer }, "^a": { type: boolean } }'),
+      expected: [
+        { pattern: "^b", schema: { type: "integer" }, sample: expect.stringMatching(/^b/) },
+        { pattern: "^a", schema: { type: "boolean" }, sample: expect.stringMatching(/^a/) },
+      ],
+    },
+    {
+      name: "a name of one or more characters for a pattern that the empty name matches too",
+      text: under('{ "^[0-9]*$": { type: integer } }'),
+      expected: [{ pattern: "^[0-9]*$", schema: { type: "integer" }, sample: expect.stringMatching(/^[0-9]+$/) }],
+    },
+  ])("keeps $name", ({ text, expected }) => {
+    expect((load.parseSpec(text).items[0]?.schema as ObjectSchema).patternProperties).toEqual(expected);
+  });
+
+  it.each([
+    { name: "a list as patternProperties", text: under("[]"), error: formatError("input.body.target.schema.patternProperties") },
+    { name: "patternProperties without a pattern", text: under("{}"), error: formatError("input.body.target.schema.patternProperties") },
+    { name: "a pattern outside the supported subset", text: under('{ "(?=a)": { type: string } }'), error: formatError("input.body.target.schema.patternProperties.(?=a)") },
+    { name: "a schema with an unknown type under a pattern", text: under('{ "^x-": { type: text } }'), error: formatError("input.body.target.schema.patternProperties.^x-.type") },
+    {
+      name: "a string pattern without examples under a pattern",
+      text: under('{ "^x-": { type: string, pattern: "^a$" } }'),
+      error: formatError("input.body.target.schema.patternProperties.^x-.examples"),
+    },
+    {
+      name: "a pattern that matches a name of properties",
+      text: under('{ "^x-": { type: string } }', "properties: { x-id: { type: string } }, "),
+      error: formatError("input.body.target.schema.patternProperties.^x-"),
+    },
+    { name: "a pattern that the empty name alone matches", text: under('{ "^$": { type: string } }'), error: formatError("input.body.target.schema.patternProperties.^$") },
+    { name: "a pattern that matches every name", text: under('{ ".*": { type: string } }'), error: formatError("input.body.target.schema.patternProperties") },
+    { name: "patternProperties on an array", text: schemaOf('{ type: array, items: { type: string }, patternProperties: { "^x-": { type: string } } }'), error: formatError("input.body.target.schema.patternProperties") },
+    {
+      name: "patternProperties in a member of allOf",
+      text: schemaOf('{ allOf: [{ type: object, patternProperties: { "^x-": { type: string } } }, { type: object }] }'),
+      error: formatError("input.body.target.schema.allOf[0]"),
+    },
+    { name: "patternProperties under an item of the style deepObject", text: decoded("input:\n  query:\n    a:\n      required: false\n      style: deepObject"), error: formatError("input.query.a.schema") },
+    {
+      name: "patternProperties in a form field",
+      text: decoded("requestContentType: application/x-www-form-urlencoded\ninput:\n  body:\n    a:\n      required: false"),
+      error: formatError("input.body.a.schema"),
+    },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec not", () => {
+  const referring = (definition: string): string =>
+    `endpoint: sample.check\nmethod: POST\npath: /sample\ndefinitions:\n  A: ${definition}\ninput:\n  body:\n    target: { required: false, schema: { $ref: "#/definitions/A" } }\n${OUTPUT}`;
+  const decoded = (lines: string): string => `endpoint: sample.check\nmethod: POST\npath: /sample\n${lines}\n      schema: { type: object, properties: { b: { not: { type: string } } } }\n${OUTPUT}`;
+
+  it.each([
+    { name: "the schema under not", schema: "{ not: { type: string } }", expected: { type: "any", not: { type: "string" } } },
+    { name: "the keys for the documents beside not", schema: "{ not: { type: integer, minimum: 0 }, description: aaa }", expected: { type: "any", not: { type: "integer", minimum: 0 }, description: "aaa" } },
+    { name: "a definition under not that refers to itself outside not", schema: "{ not: { type: array, items: { not: { type: boolean } } } }", expected: { type: "any", not: { type: "array", items: { type: "any", not: { type: "boolean" } } } } },
+  ])("keeps $name", ({ schema, expected }) => {
+    expect(load.parseSpec(schemaOf(schema)).items[0]?.schema).toEqual(expected);
+  });
+
+  it.each([
+    { name: "nullable beside not", text: schemaOf("{ not: { type: string }, nullable: true }"), error: formatError("input.body.target.schema.nullable") },
+    { name: "type beside not", text: schemaOf("{ type: object, not: { type: string } }"), error: formatError("input.body.target.schema.type") },
+    { name: "a list under not", text: schemaOf("{ not: [{ type: string }] }"), error: formatError("input.body.target.schema.not") },
+    { name: "an unknown type under not", text: schemaOf("{ not: { type: text } }"), error: formatError("input.body.target.schema.not.type") },
+    { name: "examples beside an item written as not", text: schemaOf("{ not: { type: string } }", "  examples: { valid: a, invalid: b }"), error: formatError("input.body.target.examples") },
+    { name: "a schema under not that each value meets", text: schemaOf("{ not: { type: any } }"), error: formatError("input.body.target.schema") },
+    { name: "a definition that is its own schema under not", text: referring('{ not: { $ref: "#/definitions/A" } }'), error: formatError("definitions.A") },
+    {
+      name: "a definition that leads back to itself under the not of a property",
+      text: referring('{ type: object, properties: { a: { not: { $ref: "#/definitions/A" } } } }'),
+      error: formatError("definitions.A"),
+    },
+    { name: "not under an item of the style deepObject", text: decoded("input:\n  query:\n    a:\n      required: false\n      style: deepObject"), error: formatError("input.query.a.schema") },
+    { name: "not in a form field", text: decoded("requestContentType: application/x-www-form-urlencoded\ninput:\n  body:\n    a:\n      required: false"), error: formatError("input.body.a.schema") },
+    {
+      name: "an item written as not in when",
+      text: ruleWith("id: r\nwhen: { coupon: a }\nforbid: [tags]").replace("schema: { type: string }", "schema: { not: { type: integer } }"),
+      error: formatError("rules[0].when.coupon"),
+    },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec method QUERY", () => {
+  const querying = (more = ""): string => `endpoint: sample.check\nmethod: QUERY\npath: /sample\n${more}input:\n  body:\n    a:\n      required: true\n      schema: { type: boolean }\n${OUTPUT}`;
+
+  it.each([
+    { name: "QUERY without a platform", text: querying() },
+    { name: "QUERY under aws-lambda", text: querying("language: typescript\nplatform: aws-lambda\n") },
+  ])("returns the method of $name", ({ text }) => {
+    expect(load.parseSpec(text).method).toBe("QUERY");
+  });
+
+  it("raises the method QUERY under azure-functions", () => {
+    expect(() => load.parseSpec(querying("language: typescript\nplatform: azure-functions\n"))).toThrow(formatError("method"));
+  });
+});
+
+describe("parseSpec servers", () => {
+  const serving = (servers: string): string => specWith("a:\n  required: true\n  schema: { type: boolean }", `servers: ${servers}\n`);
+
+  it.each([
+    { name: "the URLs in file order", text: serving("[https://bbb.example/v1, https://aaa.example]"), expected: ["https://bbb.example/v1", "https://aaa.example"] },
+    { name: "a URL that is a path", text: serving("[/v1]"), expected: ["/v1"] },
+    { name: "undefined for a spec without the key", text: specWith("a:\n  required: true\n  schema: { type: boolean }"), expected: undefined },
+  ])("returns $name", ({ text, expected }) => {
+    expect(load.parseSpec(text).servers).toEqual(expected);
+  });
+
+  it.each([
+    { name: "a string as servers", text: serving("https://aaa.example"), error: formatError("servers") },
+    { name: "servers without a URL", text: serving("[]"), error: formatError("servers") },
+    { name: "a URL written twice", text: serving("[https://aaa.example, https://aaa.example]"), error: formatError("servers") },
+    { name: "a number among the URLs", text: serving("[https://aaa.example, 1]"), error: formatError("servers") },
+    { name: "an empty URL", text: serving('[""]'), error: formatError("servers") },
+    { name: "a mapping as a URL", text: serving("[{ url: https://aaa.example }]"), error: formatError("servers") },
+    { name: "a URL with a space", text: serving('["https://aaa.example/a b"]'), error: formatError("servers[0]") },
+    { name: "a URL with a variable in braces", text: serving('[https://aaa.example, "https://{region}.aaa.example"]'), error: formatError("servers[1]") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec cookie", () => {
+  const cookied = (item: string, more = ""): string => `endpoint: sample.check\nmethod: GET\npath: /sample\n${more}input:\n  cookie:\n    ${item}\n${OUTPUT}`;
+
+  it.each([
+    { name: "a string item", text: cookied("a: { required: true, schema: { type: string } }"), expected: { name: "a", location: "cookie", required: true, schema: { type: "string" } } },
+    { name: "a nullable boolean item", text: cookied("a: { required: false, schema: { type: boolean, nullable: true } }"), expected: { name: "a", location: "cookie", required: false, schema: { type: "boolean", nullable: true } } },
+    { name: "an item whose name holds a space, without a platform", text: cookied('"a b": { required: false, schema: { type: integer } }'), expected: { name: "a b", location: "cookie", required: false, schema: { type: "integer" } } },
+  ])("returns $name under the location cookie", ({ text, expected }) => {
+    const spec = load.parseSpec(text);
+
+    expect({ locations: spec.locations, item: spec.items[0] }).toEqual({ locations: ["cookie"], item: expected });
+  });
+
+  it.each([
+    { name: "an array item under cookie", text: cookied("a: { required: false, schema: { type: array, items: { type: string } } }"), error: formatError("input.cookie.a.schema") },
+    { name: "an object item under cookie", text: cookied("a: { required: false, schema: { type: object } }"), error: formatError("input.cookie.a.schema") },
+    { name: "an item of the type any under cookie", text: cookied("a: { required: false, schema: { type: any } }"), error: formatError("input.cookie.a.schema") },
+    {
+      name: "a header item named Cookie beside the location cookie",
+      text: cookied("a: { required: false, schema: { type: string } }\n  header:\n    Cookie: { required: false, schema: { type: string } }"),
+      error: formatError("input.header.Cookie"),
+    },
+    {
+      name: "an item whose name holds a space, for a handler",
+      text: cookied('"a b": { required: false, schema: { type: integer } }', "language: typescript\nplatform: aws-lambda\n"),
+      error: formatError("input.cookie.a b"),
+    },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec of the item $root", () => {
+  const bodied = (items: string, more = ""): string => `endpoint: sample.check\nmethod: POST\npath: /sample\n${more}input:\n${items}\n${OUTPUT}`;
+  const ROOT = "    $root: { required: true, schema: { type: array, items: { type: string } } }";
+
+  it("returns the item $root under body", () => {
+    expect(load.parseSpec(bodied(`  body:\n${ROOT}`)).items).toEqual([{ name: "$root", location: "body", required: true, schema: { type: "array", items: { type: "string" } } }]);
+  });
+
+  it.each([
+    { name: "the item $root with required false", text: bodied("  body:\n    $root: { required: false, schema: { type: object } }"), error: formatError("input.body.$root.required") },
+    { name: "the item $root under query", text: bodied("  query:\n    $root: { required: true, schema: { type: string } }"), error: formatError("input.query.$root") },
+    { name: "an item beside the item $root", text: bodied(`  body:\n${ROOT}\n    a: { required: false, schema: { type: string } }`), error: formatError("input.body.a") },
+    { name: "the item $root in a form body", text: bodied(`  body:\n${ROOT}`, "requestContentType: application/x-www-form-urlencoded\n"), error: formatError("input.body.$root") },
+    {
+      name: "the item $root in the when of a rule",
+      text: bodied("  query:\n    q: { required: false, schema: { type: string } }\n  body:\n    $root: { required: true, schema: { type: string } }", "rules:\n  - id: r\n    when: { $root: a }\n    require: [q]\n"),
+      error: formatError("rules[0].when.$root"),
+    },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec present in when", () => {
+  const coupon = (schema: string, rule: string): string => ruleWith(rule).replace("schema: { type: string }", `schema: ${schema}`);
+
+  it.each([
+    { name: "an item that the input holds", rule: "id: r\nwhen: { coupon: { present: true } }\nforbid: [tags]", expected: [{ item: "coupon", present: true }] },
+    { name: "an item that the input lacks", rule: "id: r\nwhen: { coupon: { present: false } }\nrequire: [tags]", expected: [{ item: "coupon", present: false }] },
+    { name: "an array item", rule: "id: r\nwhen: { tags: { present: true } }\nforbid: [coupon]", expected: [{ item: "tags", present: true }] },
+    { name: "a value and a presence in file order", rule: "id: r\nwhen: { coupon: { present: false }, plan: pro }\nrequire: [tags]", expected: [{ item: "coupon", present: false }, { item: "plan", value: "pro" }] },
+  ])("returns $name as an entry of when", ({ rule, expected }) => {
+    expect(load.parseSpec(ruleWith(rule)).rules[0]?.when).toEqual(expected);
+  });
+
+  it.each([
+    { name: "a number as present", text: ruleWith("id: r\nwhen: { coupon: { present: 1 } }\nforbid: [tags]"), error: formatError("rules[0].when.coupon.present") },
+    { name: "a mapping without present", text: ruleWith("id: r\nwhen: { coupon: {} }\nforbid: [tags]"), error: formatError("rules[0].when.coupon.present") },
+    { name: "a key beside present", text: ruleWith("id: r\nwhen: { coupon: { present: true, value: a } }\nforbid: [tags]"), error: formatError("rules[0].when.coupon.value") },
+    { name: "present for a required item", text: ruleWith("id: r\nwhen: { plan: { present: true } }\nforbid: [tags]"), error: formatError("rules[0].when.plan") },
+    { name: "present for a nullable item", text: coupon("{ type: string, nullable: true }", "id: r\nwhen: { coupon: { present: true } }\nforbid: [tags]"), error: formatError("rules[0].when.coupon") },
+    { name: "present for an item of the type any", text: coupon("{ type: any }", "id: r\nwhen: { coupon: { present: false } }\nforbid: [tags]"), error: formatError("rules[0].when.coupon") },
+    { name: "present for an item that is also forbidden", text: ruleWith("id: r\nwhen: { coupon: { present: true } }\nforbid: [coupon]"), error: formatError("rules[0].forbid[0]") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec of an item that takes null in require and forbid", () => {
+  const coupon = (schema: string, key: string): string => ruleWith(`id: r\nwhen: { plan: pro }\n${key}: [coupon]`).replace("schema: { type: string }", `schema: ${schema}`);
+
+  it("returns the rule for an item written as not whose schema rejects null", () => {
+    expect(load.parseSpec(coupon("{ not: { type: string, nullable: true } }", "forbid")).rules[0]?.forbid).toEqual(["coupon"]);
+  });
+
+  it.each([
+    { name: "an item of the type any in forbid", text: coupon("{ type: any }", "forbid"), error: formatError("rules[0].forbid[0]") },
+    { name: "an item of the type any in require", text: coupon("{ type: any }", "require"), error: formatError("rules[0].require[0]") },
+    { name: "an item written as not that leaves null valid in forbid", text: coupon("{ not: { type: string } }", "forbid"), error: formatError("rules[0].forbid[0]") },
+    { name: "a union with a nullable member in require", text: coupon("{ anyOf: [{ type: string }, { type: integer, nullable: true }] }", "require"), error: formatError("rules[0].require[0]") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec with a content type of text or bytes", () => {
+  const other = (lines: string): string => `${BASIC}${lines}\n`;
+  const failed = (type: string, schema: string): string => other(`  failed: { status: 500, contentType: ${type}, schema: ${schema} }`);
+
+  it.each([
+    { name: "text/plain with a string schema", text: failed("text/plain", "{ type: string }"), expected: { contentType: "text/plain", schema: { type: "string" } } },
+    { name: "text/plain with a keyword on the string", text: failed("text/plain", "{ type: string, minLength: 1 }"), expected: { contentType: "text/plain", schema: { type: "string", minLength: 1 } } },
+    { name: "application/octet-stream with a string schema", text: failed("application/octet-stream", "{ type: string }"), expected: { contentType: "application/octet-stream", schema: { type: "string" } } },
+    {
+      name: "application/octet-stream with the format binary",
+      text: failed("application/octet-stream", "{ type: string, format: binary }"),
+      expected: { contentType: "application/octet-stream", schema: { type: "string", formatHint: "binary" } },
+    },
+  ])("returns $name", ({ text, expected }) => {
+    expect(load.parseSpec(text).output.others).toStrictEqual([{ name: "failed", status: 500, ...expected }]);
+  });
+
+  it.each([
+    { name: "text/plain with an integer schema", text: failed("text/plain", "{ type: integer }"), error: formatError("output.failed.schema") },
+    { name: "text/plain with a nullable string", text: failed("text/plain", "{ type: string, nullable: true }"), error: formatError("output.failed.schema") },
+    { name: "application/octet-stream with an object schema", text: failed("application/octet-stream", "{ type: object }"), error: formatError("output.failed.schema") },
+    { name: "application/octet-stream with a nullable string", text: failed("application/octet-stream", "{ type: string, nullable: true }"), error: formatError("output.failed.schema") },
+    { name: "application/octet-stream with a length", text: failed("application/octet-stream", "{ type: string, maxLength: 0 }"), error: formatError("output.failed.schema") },
+    { name: "application/octet-stream with a validated format", text: failed("application/octet-stream", "{ type: string, format: uuid }"), error: formatError("output.failed.schema") },
+    { name: "application/octet-stream with another format", text: failed("application/octet-stream", "{ type: string, format: byte }"), error: formatError("output.failed.schema") },
+    { name: "text/plain with parameters", text: failed('"text/plain; charset=utf-8"', "{ type: string }"), error: formatError("output.failed.contentType") },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("bodyForm and headerTypeOf", () => {
+  const schema = { type: "string" } as const;
+
+  it.each([
+    { name: "json and application/json for a response without a content type", def: { schema }, expected: ["json", "application/json"] },
+    { name: "json and the type as written for a type that ends in +json", def: { schema, contentType: "application/problem+json" }, expected: ["json", "application/problem+json"] },
+    { name: "text and the type with the charset utf-8 for text/plain", def: { schema, contentType: "text/plain" }, expected: ["text", "text/plain; charset=utf-8"] },
+    { name: "binary and the type as written for application/octet-stream", def: { schema, contentType: "application/octet-stream" }, expected: ["binary", "application/octet-stream"] },
+  ])("return $name", ({ def, expected }) => {
+    expect([bodyForm(def), headerTypeOf(def)]).toEqual(expected);
+  });
+});
+
+describe("parseSpec with a body of parts or of bytes", () => {
+  const spec = (type: string, body: string, header = ""): string => `endpoint: sample.check\nmethod: POST\npath: /sample\nrequestContentType: ${type}\ninput:\n${header}  body:\n${body}\n${OUTPUT}`;
+  const FILE = "    a: { required: true, schema: { type: string, format: binary } }";
+  const ROOT = "    $root: { required: true, schema: { type: string, format: binary } }";
+  const root = (schema: string): string => spec("application/octet-stream", `    $root: { required: true, schema: ${schema} }`);
+  const part = (schema: string): string => spec("multipart/form-data", `    a: { required: false, schema: ${schema} }`);
+
+  it.each([
+    { name: "multipart/form-data for a spec with body items", text: spec("multipart/form-data", FILE), expected: "multipart/form-data" },
+    { name: "multipart/form-data for an array of bytes", text: part("{ type: array, items: { type: string, format: binary } }"), expected: "multipart/form-data" },
+    { name: "multipart/form-data for a part with an object", text: part("{ type: object, properties: { b: { type: string, format: binary, minLength: 1 } } }"), expected: "multipart/form-data" },
+    { name: "application/octet-stream for the item $root of bytes", text: spec("application/octet-stream", ROOT), expected: "application/octet-stream" },
+  ])("returns $name", ({ text, expected }) => {
+    expect(load.parseSpec(text).requestContentType).toBe(expected);
+  });
+
+  it.each([
+    { name: "the item $root in a multipart body", text: spec("multipart/form-data", ROOT), error: formatError("input.body.$root") },
+    { name: "a multipart body beside the header item Content-Type", text: spec("multipart/form-data", FILE, "  header:\n    content-type: { required: false, schema: { type: string } }\n"), error: formatError("input.header.content-type") },
+    { name: "a part of bytes with a length", text: part("{ type: string, format: binary, maxLength: 4 }"), error: formatError("input.body.a.schema") },
+    { name: "a nullable part of bytes", text: part("{ type: string, format: binary, nullable: true }"), error: formatError("input.body.a.schema") },
+    { name: "an array of bytes with an enum", text: part("{ type: array, items: { type: string, format: binary, enum: [a] } }"), error: formatError("input.body.a.schema") },
+    { name: "application/octet-stream for a body of items", text: spec("application/octet-stream", FILE), error: formatError("requestContentType") },
+    { name: "application/octet-stream for a root string without the format binary", text: root("{ type: string }"), error: formatError("input.body.$root.schema") },
+    { name: "application/octet-stream for a root object", text: root("{ type: object }"), error: formatError("input.body.$root.schema") },
+    {
+      name: "application/octet-stream for root bytes with a pattern",
+      text: spec("application/octet-stream", '    $root: { required: true, examples: { valid: a, invalid: b }, schema: { type: string, format: binary, pattern: "^a" } }'),
+      error: formatError("input.body.$root.schema"),
+    },
+    {
+      name: "multipart/form-data for a spec without a body",
+      text: `endpoint: sample.check\nmethod: GET\npath: /sample\nrequestContentType: multipart/form-data\n${OUTPUT}`,
+      error: formatError("requestContentType"),
+    },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec of an integer with the format int64", () => {
+  const numeric = (schema: string) => load.parseSpec(schemaOf(schema)).items[0]?.schema;
+
+  it.each([
+    { name: "the largest bound as a bigint", schema: "{ type: integer, format: int64, maximum: 9223372036854775807 }", expected: { type: "integer", formatHint: "int64", maximum: 9223372036854775807n } },
+    { name: "the smallest bound as a bigint", schema: "{ type: integer, format: int64, minimum: -9223372036854775808 }", expected: { type: "integer", formatHint: "int64", minimum: -9223372036854775808n } },
+    { name: "the integer that the file writes where the nearest double is another one", schema: "{ type: integer, format: int64, exclusiveMinimum: 9007199254740993 }", expected: { type: "integer", formatHint: "int64", exclusiveMinimum: 9007199254740993n } },
+    { name: "a bound that a double holds as a number", schema: "{ type: integer, format: int64, minimum: 9007199254740992 }", expected: { type: "integer", formatHint: "int64", minimum: 9007199254740992 } },
+    { name: "a const above the integers of a double", schema: "{ type: integer, format: int64, const: 9007199254740993 }", expected: { type: "integer", formatHint: "int64", const: 9007199254740993n } },
+    { name: "the members of an enum as the integers written", schema: "{ type: integer, format: int64, enum: [1, 9007199254740993, 9007199254740992] }", expected: { type: "integer", formatHint: "int64", enum: [1, 9007199254740993n, 9007199254740992] } },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(numeric(schema)).toStrictEqual(expected);
+  });
+
+  it.each([
+    { name: "a bound above the largest integer of 64 bits", schema: "{ type: integer, format: int64, maximum: 9223372036854775808 }", error: formatError("input.body.target.schema.maximum") },
+    { name: "a bound below the smallest integer of 64 bits", schema: "{ type: integer, format: int64, minimum: -9223372036854775809 }", error: formatError("input.body.target.schema.minimum") },
+    { name: "a fractional bound", schema: "{ type: integer, format: int64, minimum: 1.5 }", error: formatError("input.body.target.schema.minimum") },
+    { name: "a multipleOf above the integers of a double", schema: "{ type: integer, format: int64, multipleOf: 9007199254740992 }", error: formatError("input.body.target.schema.multipleOf") },
+    { name: "two members that are one integer", schema: "{ type: integer, format: int64, enum: [9007199254740993, 9007199254740993] }", error: formatError("input.body.target.schema.enum") },
+    { name: "a member above the largest integer of 64 bits", schema: "{ type: integer, format: int64, enum: [1, 9223372036854775808] }", error: formatError("input.body.target.schema.enum[1]") },
+    { name: "a bound above the integers of a double under another format", schema: "{ type: integer, format: int32, maximum: 9007199254740992 }", error: formatError("input.body.target.schema.maximum") },
+    { name: "a lower bound above the upper bound past the integers of a double", schema: "{ type: integer, format: int64, minimum: 9007199254740994, maximum: 9007199254740993 }", error: formatError("input.body.target.schema") },
+  ])("raises $name", ({ schema, error }) => {
+    expect(() => load.parseSpec(schemaOf(schema))).toThrow(error);
+  });
+
+  it("returns two members whose nearest doubles are one number", () => {
+    expect(numeric("{ type: integer, format: int64, enum: [9007199254740993, 9007199254740992] }")).toHaveProperty("enum", [9007199254740993n, 9007199254740992]);
+  });
+});
+
+describe("parseSpec of a when value for an integer with the format int64", () => {
+  const ruled = (value: string): string =>
+    `endpoint: sample.check\nmethod: POST\npath: /sample\ninput:\n  body:\n    a: { required: false, schema: { type: integer, format: int64 } }\n    b: { required: false, schema: { type: string } }\nrules:\n  - id: r\n    when: { a: ${value} }\n    forbid: [b]\n${OUTPUT}`;
+
+  it.each([
+    { name: "the integer that the file writes where the nearest double is another one", value: "9007199254740993", expected: 9007199254740993n },
+    { name: "a number for an integer that a double holds", value: "5", expected: 5 },
+  ])("returns $name", ({ value, expected }) => {
+    expect(load.parseSpec(ruled(value)).rules[0]?.when).toStrictEqual([{ item: "a", value: expected }]);
+  });
+
+  it.each([
+    { name: "a value above the largest integer of 64 bits", value: "9223372036854775808" },
+    { name: "a value with a fraction", value: "1.5" },
+  ])("raises $name", ({ value }) => {
+    expect(() => load.parseSpec(ruled(value))).toThrow(formatError("rules[0].when.a"));
   });
 });

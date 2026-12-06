@@ -23,6 +23,7 @@ import {
   type ItemDraft,
   type LocationDraft,
   type NamedResponseDraft,
+  type PatternDraft,
   type PropertyDraft,
   type ResponseDraft,
   type RuleDraft,
@@ -50,14 +51,14 @@ const unknownKey = (key: string): string => `The form has no field for the key "
 const duplicateKey = (key: string): string => `The key "${key}" is written twice.`
 const yamlError = (detail: string): string => `Could not read the file as YAML. ${detail}`
 
-const NUMERIC_KEYWORDS = ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'enum', 'format']
+const NUMERIC_KEYWORDS = ['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'enum', 'format', 'const']
 const KEYWORDS: Record<TypeName, readonly string[]> = {
-  string: ['minLength', 'maxLength', 'enum', 'pattern', 'format', 'nullable'],
+  string: ['minLength', 'maxLength', 'enum', 'pattern', 'format', 'const', 'nullable'],
   integer: [...NUMERIC_KEYWORDS, 'nullable'],
   number: [...NUMERIC_KEYWORDS, 'nullable'],
-  boolean: ['nullable'],
+  boolean: ['const', 'nullable'],
   array: ['items', 'minItems', 'maxItems', 'uniqueItems', 'nullable'],
-  object: ['properties', 'required', 'additionalProperties', 'nullable'],
+  object: ['properties', 'required', 'additionalProperties', 'patternProperties', 'minProperties', 'maxProperties', 'nullable'],
   any: []
 }
 /** The keys of every type. */
@@ -272,6 +273,13 @@ class Reader {
     return this.json(node, location)
   }
 
+  /** The `const` of a schema of `type`, in the form the draft holds it; null where the value cannot be shown. */
+  private constant(node: unknown, location: string, type: 'string' | 'integer' | 'number' | 'boolean'): string | null {
+    if (type !== 'boolean') return this.value(node, location, type)
+    const flag = this.flag(node, location)
+    return flag === null ? null : String(flag)
+  }
+
   private examples(node: unknown, location: string): ExamplesDraft {
     const before = this.problems.length
     const map = this.formatMap(node, location, ['valid', 'invalid'])
@@ -302,10 +310,11 @@ class Reader {
     }
   }
 
-  /** A schema written as `$ref`, `allOf`, `anyOf` or `oneOf`, with the keys beside it. */
+  /** A schema written as `$ref`, `allOf`, `anyOf`, `oneOf` or `not`, with the keys beside it. */
   private form(out: SchemaDraft, form: FormName, node: unknown, location: string, depth: number): SchemaDraft {
     out.type = form
-    const map = this.formatMap(node, location, [form, ...(form === 'oneOf' ? ['discriminator'] : []), 'nullable', ...COMMON])
+    // A `not` takes no `nullable`: the form shows none beside it.
+    const map = this.formatMap(node, location, [form, ...(form === 'oneOf' ? ['discriminator'] : []), ...(form === 'not' ? [] : ['nullable']), ...COMMON])
     const at = (key: string): string => join(location, key)
     if (map.has('title')) out.title = this.filled(map.get('title'), at('title'))
     if (map.has('description')) out.description = this.filled(map.get('description'), at('description'))
@@ -317,6 +326,8 @@ class Reader {
     }
     if (form === '$ref') {
       if (map.has('$ref')) out.ref = this.reference(map.get('$ref'), at('$ref'))
+    } else if (form === 'not') {
+      out.not = this.schema(map.get('not'), at('not'), true, depth + 1)
     } else {
       out.members = this.list(map.get(form), at(form)).map((member, index) => this.schema(member, join(at(form), index), true, depth + 1))
       if (map.has('discriminator')) out.discriminator = this.discriminator(map.get('discriminator'), at('discriminator'))
@@ -346,7 +357,7 @@ class Reader {
     ]
     const map = this.formatMap(node, location, allowed)
     const at = (key: string): string => join(location, key)
-    const numeric = (key: 'minLength' | 'maxLength' | 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum' | 'multipleOf' | 'minItems' | 'maxItems'): void => {
+    const numeric = (key: 'minLength' | 'maxLength' | 'minimum' | 'maximum' | 'exclusiveMinimum' | 'exclusiveMaximum' | 'multipleOf' | 'minItems' | 'maxItems' | 'minProperties' | 'maxProperties'): void => {
       if (map.has(key)) out[key] = this.number(map.get(key), at(key))
     }
     // The form writes no key for an empty title, description or format, so a file that holds one cannot be shown.
@@ -372,6 +383,9 @@ class Reader {
         if (value !== undefined && (out.type === 'string' || value !== '')) out.enum.push(value)
       })
     }
+    if (map.has('const') && (out.type === 'string' || out.type === 'integer' || out.type === 'number' || out.type === 'boolean')) {
+      out.const = this.constant(map.get('const'), at('const'), out.type)
+    }
     if (out.type === 'string') {
       numeric('minLength')
       numeric('maxLength')
@@ -394,6 +408,19 @@ class Reader {
           ? this.schema(additional, at('additionalProperties'), true, depth + 1)
           : this.flag(additional, at('additionalProperties'))
       }
+      if (map.has('patternProperties')) {
+        const patternsAt = at('patternProperties')
+        // The form writes no key for an empty list, so a file that holds one cannot be shown.
+        if (this.isEmpty(map.get('patternProperties'))) this.bad(patternsAt, map.get('patternProperties'))
+        out.patternProperties = this.names(map.get('patternProperties'), patternsAt).map(
+          (entry): PatternDraft => ({
+            pattern: entry.name,
+            schema: this.schema(entry.value, join(patternsAt, entry.name), true, depth + 1)
+          })
+        )
+      }
+      numeric('minProperties')
+      numeric('maxProperties')
       if (map.has('properties')) {
         const propertiesAt = at('properties')
         out.properties = this.names(map.get('properties'), propertiesAt).map(
@@ -475,6 +502,7 @@ class Reader {
     return this.names(node, location).flatMap((entry): WhenDraft[] => {
       const scalar = this.res(entry.value)
       const at = join(location, entry.name)
+      const before = this.problems.length
       if (isScalar(scalar)) {
         if (typeof scalar.value === 'string') return [{ item: entry.name, value: scalar.value, kind: 'string' }]
         if (typeof scalar.value === 'number' && Number.isFinite(scalar.value)) {
@@ -482,6 +510,14 @@ class Reader {
           return [{ item: entry.name, value, kind: NUMBER_TEXT.test(value) ? 'number' : 'string' }]
         }
         if (typeof scalar.value === 'boolean') return [{ item: entry.name, value: String(scalar.value), kind: 'boolean' }]
+      } else if (isMap(scalar)) {
+        const present = this.formatMap(scalar, at, ['present'])
+        if (present.has('present')) {
+          const held = this.flag(present.get('present'), join(at, 'present'))
+          return held === null ? [] : [{ item: entry.name, value: String(held), kind: 'present' }]
+        }
+        if (this.problems.length === before) this.bad(at, entry.value)
+        return []
       }
       this.bad(at, entry.value)
       return []
@@ -567,6 +603,7 @@ class Reader {
       'tags',
       'deprecated',
       'security',
+      'servers',
       'requestContentType',
       'combination',
       'language',
@@ -594,6 +631,10 @@ class Reader {
       const schemes = this.list(root.get('security'), 'security')
       if (this.isEmpty(root.get('security'))) this.bad('security', root.get('security'))
       out.security = schemes.map((scheme, index) => this.scheme(scheme, join('security', index)))
+    }
+    if (root.has('servers')) {
+      out.servers = this.strings(root.get('servers'), 'servers')
+      if (this.isEmpty(root.get('servers'))) this.bad('servers', root.get('servers'))
     }
     if (root.has('requestContentType')) {
       const type = this.select(root.get('requestContentType'), 'requestContentType', REQUEST_TYPES, false)

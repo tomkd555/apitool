@@ -26,6 +26,11 @@ function propertyDuplicates(schema: SchemaDraft, location: string, out: CheckErr
   }
   for (const property of schema.properties) propertyDuplicates(property.schema, `${location}.properties.${property.name}`, out)
   if (schema.items) propertyDuplicates(schema.items, `${location}.items`, out)
+  for (const pattern of repeated(schema.patternProperties.map((p) => p.pattern))) {
+    out.push({ location: `${location}.patternProperties.${pattern}`, message: `The pattern "${pattern}" appears more than once.` })
+  }
+  for (const entry of schema.patternProperties) propertyDuplicates(entry.schema, `${location}.patternProperties.${entry.pattern}`, out)
+  if (schema.not) propertyDuplicates(schema.not, `${location}.not`, out)
   schema.members.forEach((member, index) => propertyDuplicates(member, `${location}.${schema.type}[${index}]`, out))
   if (schema.discriminator) {
     for (const key of repeated(schema.discriminator.mapping.map((row) => row.key))) {

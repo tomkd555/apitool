@@ -87,7 +87,8 @@ output:
 | `tags` | no | The tags that group the endpoint in the documents |
 | `deprecated` | no | `true` or `false`: whether the endpoint is deprecated |
 | `security` | no | The security schemes that grant access to the endpoint |
-| `requestContentType` | no | `application/json`, which is the default, or `application/x-www-form-urlencoded`: the form of the request body |
+| `servers` | no | The URLs of the servers that offer the endpoint |
+| `requestContentType` | no | The form of the request body: `application/json`, which is the default, `application/x-www-form-urlencoded`, `multipart/form-data` or `application/octet-stream` |
 | `combination` | no | `2` or `3`; the default is `2` |
 | `language` | no | `typescript`, `python` or `java`: the language of the generated code |
 | `platform` | no | `aws-lambda` or `azure-functions`: the platform of the generated handler |
@@ -107,8 +108,10 @@ The spec file and the generated files take their names from this identifier, and
 An HTTP method in upper case, one of:
 
 ```text
-GET  PUT  POST  DELETE  OPTIONS  HEAD  PATCH  TRACE
+GET  PUT  POST  DELETE  OPTIONS  HEAD  PATCH  TRACE  QUERY
 ```
+
+`QUERY` is a method of OpenAPI 3.2. When a registered endpoint has it, `export-openapi` writes the document as OpenAPI 3.2.0.
 
 ### `path`
 
@@ -188,15 +191,35 @@ Each scope under the `scopes` of an `oauth2` scheme is a scope that one of its f
 
 `export-openapi` writes each scheme once under `components.securitySchemes`, and the `security` of the operation holds the schemes of the endpoint with their scopes. It fails when two endpoints define one `id` in different ways.
 
+### `servers`
+
+`servers` lists the URLs of the servers that offer the endpoint. The key goes to the documents, and the generated code is the same with and without it.
+
+```yaml
+servers:
+  - https://api.example.com/v1
+  - https://sandbox.example.com/v1
+```
+
+- The value is a list of one or more strings that differ from each other. A URL with white space, `{` or `}` is an error.
+- `export-openapi` writes the URLs of all registered endpoints under `servers` of the OpenAPI document. Each URL appears once, in the order of the endpoints.
+- The Markdown document lists the URLs of an endpoint in the section of that endpoint.
+
 ### `requestContentType`
 
-The form of the request body. The default is `application/json`. With `application/x-www-form-urlencoded`, a handler reads the body as form text, and the validation code is the same for both values. A spec with this key has `body` under `input`.
+The form of the request body. The default is `application/json`. The other values are these 3:
+
+- `application/x-www-form-urlencoded`
+- `multipart/form-data`
+- `application/octet-stream`
+
+A handler reads the body in the form of the value, and the validation code judges the same input under each value. A spec with this key has `body` under `input`.
 
 ```yaml
 requestContentType: application/x-www-form-urlencoded
 ```
 
-A handler reads form text by this decoding rule:
+**Form text.** With `application/x-www-form-urlencoded`, a handler reads the body by this decoding rule:
 
 | Part | Rule |
 | --- | --- |
@@ -217,6 +240,59 @@ The rule cannot read these bodies, and the handler then answers as for a JSON bo
 - array indices with a gap, such as `a[1]=1` without `a[0]`
 
 A name outside the bracket form, such as `a[b`, is a field with that whole name. A form body has no text for `null`, an empty array, an empty object, and a property name that is empty, that is a number or that holds `[` or `]`.
+
+**Parts.** With `multipart/form-data`, each item under `body` is a part of the body, under the name of the item.
+
+```yaml
+requestContentType: multipart/form-data
+input:
+  body:
+    file:
+      required: true
+      schema: { type: string, format: binary }
+    title:
+      required: true
+      schema: { type: string }
+    tags:
+      required: false
+      schema: { type: array, items: { type: string } }
+```
+
+- An item of bytes has the schema `{ type: string, format: binary }`, written without other keywords and without `nullable`. The validator input holds the bytes of its part as Base64 text.
+- The content of another part is read as UTF-8 text by the schema of its item. Under the type `string` the text stays as received, and under another type it is read as JSON.
+- An array item takes one element from each part of its name, in the order of the parts. Its `items` schema reads each part.
+- A part whose name matches no item is left out.
+- The item `$root` is an error in such a spec, and so is a header item named `Content-Type`.
+
+A handler reads the body by this rule:
+
+| Part | Rule |
+| --- | --- |
+| Boundary | The parameter `boundary` of the request header `Content-Type`, whose type is `multipart/form-data`. The type and the parameter name match without regard to case, and quotes around the boundary are removed. |
+| Boundary line | A line that holds `--` and the boundary. The lines of the body end with CR LF. |
+| Parts | A part starts after a boundary line and ends before the next one. The text before the first boundary line is left out, and so is the text after the boundary line that ends with `--`. |
+| Headers of a part | The lines up to the first empty line. The first header `Content-Disposition` names `form-data` and holds the name of the part as `name="..."`. Its other parameters, such as `filename`, and the other headers are left out. |
+| Content | The bytes after the empty line, up to the line end before the next boundary line |
+
+The rule cannot read these bodies, and the handler then answers as for a JSON body that fails to parse:
+
+- a request without the header `Content-Type`, with another type or without a boundary
+- a request without a body, and a body without the boundary line that ends with `--`
+- a boundary line with other text after the boundary
+- a part without the header `Content-Disposition`, with another disposition than `form-data` or without a name in quotes
+- a second part for an item of another type than array
+- a part of text, or a name, whose bytes are no UTF-8 text
+
+**Bytes.** With `application/octet-stream`, the body is bytes. The spec has the item [`$root`](#input) with the schema `{ type: string, format: binary }`, and the validator input holds the bytes as Base64 text under `body`. A request without a body, or with an empty one, has no `body`.
+
+```yaml
+requestContentType: application/octet-stream
+input:
+  body:
+    $root:
+      required: true
+      schema: { type: string, format: binary }
+```
 
 ### `combination`
 
@@ -250,7 +326,7 @@ Any other value is a `spec_format` error with the message `Write one of aws-lamb
 
 ## `input`
 
-`input` maps a location to its items. The locations are `path`, `query`, `header` and `body`. A location maps an item name to an item definition, and a location with no items is written as `{}`.
+`input` maps a location to its items. The locations are `path`, `query`, `header`, `cookie` and `body`. A location maps an item name to an item definition, and a location with no items is written as `{}`.
 
 ```yaml
 input:
@@ -276,6 +352,32 @@ An item definition has these keys:
 | `style` | no | For an item under `query`: the written form of an array or an object. See [Styles of a query item](#styles-of-a-query-item). |
 
 `description` and `deprecated` go to the documents, as the [keys for the documents](#keys-for-the-documents) of a schema do. For an item outside `body`, `export-openapi` writes them on the parameter. For an item under `body`, it writes them on the property of the body schema. Such an item therefore takes each of the two keys in one place, either on the item or on its schema.
+
+An item under `cookie` is one cookie of the request. Its schema has the type `string`, `integer`, `number` or `boolean`. A spec with the location `cookie` writes the cookies as items of that location, and a `header` item named `Cookie` is an error in it.
+
+```yaml
+input:
+  cookie:
+    session:
+      required: true
+      schema: { type: string, minLength: 1 }
+```
+
+An item named `$root` under `body` stands for the whole body. Its schema judges the body value, whatever its JSON type, and the reasons use the name, as in `minItems:$root` and `required:$root[].name`.
+
+```yaml
+input:
+  body:
+    $root:
+      required: true
+      schema: { type: array, minItems: 1, items: { type: object } }
+```
+
+- `$root` is the one item under `body`, and its `required` is `true`.
+- The name `$root` is an error under another location, and so is a `$root` with the `requestContentType` of a form.
+- `$root` is an error in the `when` of a rule.
+- The validator input holds the value of the item under `body` itself, as in `{ "body": [{ "name": "a" }] }`. An input without `body` is rejected with `required:$root`.
+- `export-openapi` writes the schema of the item as the schema of the request body.
 
 ### Styles of a query item
 
@@ -311,19 +413,19 @@ Hyphens, spaces and upper-case letters are valid, as in `X-Request-Date` and `fr
 
 ## Schemas
 
-A schema is a mapping with a `type` and the keywords of that type. The keywords follow JSON Schema, and the set is limited to this table and the keys of the three sections after it. Any other keyword, such as `const`, is an error.
+A schema is a mapping with a `type` and the keywords of that type. The keywords follow JSON Schema, and the set is limited to this table and the keys of the three sections after it. Any other keyword, such as `contains`, is an error.
 
 | `type` | Keywords |
 | --- | --- |
-| `string` | `minLength`, `maxLength`, `enum`, `pattern`, `format` |
-| `integer` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `enum`, `format` |
-| `number` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `enum`, `format` |
-| `boolean` | none |
+| `string` | `minLength`, `maxLength`, `enum`, `pattern`, `format`, `const` |
+| `integer` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `enum`, `format`, `const` |
+| `number` | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`, `enum`, `format`, `const` |
+| `boolean` | `const` |
 | `array` | `items`, `minItems`, `maxItems`, `uniqueItems` |
-| `object` | `properties`, `required`, `additionalProperties` |
+| `object` | `properties`, `required`, `additionalProperties`, `patternProperties`, `minProperties`, `maxProperties` |
 | `any` | none |
 
-Schemas nest to any depth through `items` and `properties`. A schema is also written as a `$ref` to one of the [definitions](#definitions-and-ref) of the file, or as [`allOf`](#allof), [`anyOf` or `oneOf`](#anyof-and-oneof).
+Schemas nest to any depth through `items` and `properties`. A schema is also written as a `$ref` to one of the [definitions](#definitions-and-ref) of the file, or as [`allOf`](#allof), [`anyOf` or `oneOf`](#anyof-and-oneof), or [`not`](#not).
 
 ### `title`
 
@@ -386,6 +488,7 @@ A string schema takes the keywords of the table below, alone or together. The va
 | `enum` | A list of one or more distinct strings. The value must equal one member exactly, including its case. |
 | `pattern` | A regular expression in the subset under [Patterns](#patterns) |
 | `format` | A string of one or more characters. The validators check `date`, `date-time` and `uuid`. |
+| `const` | A string. The value must equal it exactly, including its case. |
 
 Quote an `enum` member that YAML would read as another type, such as `"1"`, `"true"` and `"null"`.
 
@@ -393,10 +496,11 @@ In a schema under `input`, `maxLength: 0` needs `minLength: 0` beside it.
 
 These rules hold for a schema with several keywords:
 
-- Each member of `enum` meets the other keywords of the schema.
+- Each member of `enum` meets the other keywords of the schema, and so does the `const`.
+- A schema takes `enum` or `const`, and both together are an error.
 - In a schema under `input`, the `valid` string of `examples` meets the other keywords too.
 - A schema under `input` leaves at least one valid string: `{ type: string, format: date, maxLength: 9 }` is an error.
-- A rejected value has the reason of the first keyword it breaks. The order is `minLength`, `maxLength`, `enum`, `pattern`, `format`.
+- A rejected value has the reason of the first keyword it breaks. The order is `minLength`, `maxLength`, `enum`, `pattern` and `format`, then `const`.
 
 ```yaml
 code:
@@ -419,7 +523,7 @@ A string value with a surrogate outside a pair violates `type` under every strin
 
 ### `integer` and `number`
 
-An `integer` value is a number with no fraction whose absolute value is at most 9007199254740991. A `number` value is any finite number.
+An `integer` value is a number with no fraction whose absolute value is at most 9007199254740991. With `format: int64`, it is an integer from -9223372036854775808 to 9223372036854775807. A `number` value is any finite number.
 
 | Keyword | Value |
 | --- | --- |
@@ -427,21 +531,38 @@ An `integer` value is a number with no fraction whose absolute value is at most 
 | `exclusiveMinimum`, `exclusiveMaximum` | The bound; the bound itself is rejected |
 | `multipleOf` | A value above 0. The value under test must be a multiple of it. |
 | `enum` | A list of one or more distinct numbers. The value must equal one member. `2` and `2.0` are the same number. |
-| `format` | A string of one or more characters, such as `int64` or `double`. It is a note for the documents. |
+| `format` | A string of one or more characters, such as `int32` or `double`. It is a note for the documents. The one exception is `int64` on an `integer`, which widens the range of the value. |
+| `const` | A number. The value must equal it. `2` and `2.0` are the same number. |
 
 - A schema takes one lower bound and one upper bound: `minimum` and `exclusiveMinimum` exclude each other, and so do `maximum` and `exclusiveMaximum`. The lower bound is at most the upper bound.
 - Write bounds and `multipleOf` in decimal notation, such as `18`, `-1.5` and `1e3`. `0x10`, `.inf` and `.nan` are errors.
 - For `integer`, each bound and `multipleOf` is an integer with an absolute value of at most 9007199254740991.
+- With `format: int64`, a bound, a member of `enum` and the `const` are integers from -9223372036854775808 to 9223372036854775807. `multipleOf` keeps the limit of 9007199254740991.
+- The generated code holds an integer of the format `int64` as a `bigint` in TypeScript, an `int` in Python and a `Long` in Java, and reads and writes it in JSON text with every digit. In TypeScript, the generated code of a spec with such an integer needs Node.js 22 or later.
 - For `number`, each bound and `multipleOf` is written with at most 15 digits, counted from its first non-zero digit to its last one, and `multipleOf` has at most 6 decimal places.
 - With `multipleOf`, every bound is itself a multiple of it: `{ type: integer, minimum: 1, multipleOf: 5 }` is an error.
 - A schema under `input` leaves at least one valid value: `{ type: integer, exclusiveMinimum: 0, exclusiveMaximum: 1 }` is an error.
 - Each member of `enum` meets the other keywords of the schema. A member of an `integer` schema is an integer.
+- The `const` meets the other keywords of the schema and is written as a bound is. A schema takes `enum` or `const`, and both together are an error.
+- A value other than the `const` is rejected with the reason `const:<name>`. A reason of another keyword of the schema comes first.
 
 `multipleOf` is judged in exact decimal arithmetic on the shortest decimal form of the value. With `multipleOf: 0.1`, the value `0.3` is valid and `0.15` is rejected.
 
 ### `boolean`
 
 The values are `true` and `false`. The number `1` and the string `"true"` violate `type`.
+
+The keyword `const` takes `true` or `false`. The other value is then rejected with the reason `const:<name>`.
+
+```yaml
+agreed:
+  required: true
+  schema: { type: boolean, const: true }
+```
+
+With `nullable: true` beside a `const` of any type, `null` is valid too. `export-openapi` writes such a schema with an `enum` of the value and `null`.
+
+The generated code gives a `const` a literal type in TypeScript, and in Python for a string. A `const` of another type in Python, and each `const` in Java, keeps the type of its schema.
 
 ### `array`
 
@@ -468,6 +589,8 @@ In a schema under `input`, `maxItems` is at least 1.
 | `properties` | no | A mapping from a property name to its schema |
 | `required` | no | A list of property names that must be present. Each name is a key of `properties` and appears once. |
 | `additionalProperties` | no | `true`, `false` or a schema for the properties that `properties` leaves out. `true` is the default. |
+| `patternProperties` | no | A mapping from a pattern to a schema, for the properties outside `properties` whose name matches the pattern |
+| `minProperties`, `maxProperties` | no | Integers from 0 to 9007199254740991, with `minProperties` at most `maxProperties`. They bound the number of properties of a value. |
 
 A property outside `required` is optional. `additionalProperties` decides the verdict of a property that `properties` leaves out:
 
@@ -507,6 +630,46 @@ address:
           lat: { type: number, minimum: -90, maximum: 90 }
 ```
 
+`minProperties` and `maxProperties` count every property of the value. A property outside `properties` counts too, and so does the key `__proto__`.
+
+```yaml
+changes:
+  required: true
+  schema:
+    type: object
+    minProperties: 1
+    properties:
+      name: { type: string }
+      size: { type: integer }
+```
+
+- An object with fewer properties than `minProperties` is rejected with the reason `minProperties:<name>`. One with more than `maxProperties` has the reason `maxProperties:<name>`. Both come before a reason of a property.
+- In a schema under `input`, `maxProperties` is at least the number of required properties. Where the schema has an optional property, it is at least one more.
+- A schema under `input` leaves at least one valid object. With `additionalProperties: false`, a `minProperties` above the number of `properties` is an error.
+
+A pattern of `patternProperties` is a regular expression in the subset under [Patterns](#patterns). It matches a name that holds a match at any place, as the `pattern` of a string does.
+
+```yaml
+attributes:
+  required: false
+  schema:
+    type: object
+    additionalProperties: false
+    patternProperties:
+      "^x-": { type: string, minLength: 1 }
+```
+
+- A value under a matching name is judged by the schema of the pattern. A value that fails has the reason of its keyword and its key, as in `minLength:attributes.x-id`.
+- A name that 2 patterns match is judged by both schemas, in file order.
+- `additionalProperties` decides the verdict of a name that `properties` leaves out and no pattern matches.
+- A pattern that matches a name of `properties` is an error. So is a pattern that the empty name alone matches.
+- The patterns leave some names to `additionalProperties`. Patterns that match every name, such as `.*`, are an error.
+- The validators judge the key `__proto__` as a name outside the patterns.
+- In a schema under `input`, a `pattern` of a schema under `patternProperties` has its `examples` inside that schema.
+- An item of the style `deepObject` and a field of a form body take a schema without `patternProperties`.
+- In TypeScript, the generated code holds the properties that matched a pattern as the remaining keys of the object, beside its other properties outside `properties`. Python holds a `dict` field for each pattern, named `pattern_1`, `pattern_2` and so on. Java holds one `Map` component named `patternProperties`, which also takes the properties that a schema of `additionalProperties` judged.
+- In Java, the validator of the input checks `patternProperties`, `minProperties` and `maxProperties`. A record of a response holds its properties as given, and the generated tests give it the values that meet these keywords.
+
 ### `any`
 
 A schema with `type: any` accepts a JSON value of each type, from a string or `null` to an array or an object. It takes the [keys for the documents](#keys-for-the-documents) alone, and `nullable` is an error because `null` is already a value.
@@ -518,7 +681,7 @@ metadata:
 ```
 
 - A required item or property of the type `any` accepts `null` and rejects an input without its key.
-- An item of the type `any` is an error in the `when` of a rule.
+- An item of the type `any` is an error in the `when`, the `require` and the `forbid` of a rule.
 - `export-openapi` writes the schema without a `type`.
 - The generated code holds the value as `unknown` in TypeScript, as `Any` in Python and as a `JsonNode` in Java.
 
@@ -595,7 +758,12 @@ definitions:
 
 - A member is a schema of the type `object`, a `$ref` to such a schema, or a schema written as `allOf`.
 - The property names of the members differ from each other. A property name in 2 members is an error.
-- `nullable` and the [keys for the documents](#keys-for-the-documents) stand beside `allOf`. A member with `nullable` or with `additionalProperties` is an error.
+- `nullable` and the [keys for the documents](#keys-for-the-documents) stand beside `allOf`. A member takes none of these keys, and each of them is an error there:
+  - `nullable`
+  - `additionalProperties`
+  - `patternProperties`
+  - `minProperties`
+  - `maxProperties`
 - apitool judges the value as one object with the properties and the required names of every member. A rejected value has the reason of the first member that rejects it, in the order of the list, such as `required:dog.name`.
 - The generated code has one data type with the properties of every member, and `export-openapi` writes the members under `allOf`.
 
@@ -663,6 +831,26 @@ source:
 - A value without the property, a text outside `mapping` and a value of another type than `object` are rejected with `discriminator:<name>`.
 
 The test patterns hold the row `value:<name>:mapped-<key>` for each key, with the base value of its member. The row `value:<name>:not-mapped` holds the text `__invalid__` in the property, and `value:<name>:no-property` leaves the property out. Both rows take the base value of the first member, and each further member has the same 2 rows under `not-mapped:member-<n>` and `no-property:member-<n>`. The properties of the members have rows of their own under the name of the item, such as `value:source.number:min-1`.
+
+### `not`
+
+A schema written as `not` accepts a value of any type that fails the schema under the key. A value that meets that schema is rejected with the reason `not:<name>`.
+
+```yaml
+reference:
+  required: false
+  schema: { not: { type: string, enum: [none, unknown] } }
+```
+
+- The schema takes `not` and the [keys for the documents](#keys-for-the-documents). `type` and `nullable` beside `not` are errors.
+- `null` is judged as the other values are. It is valid where the schema under `not` rejects it, and `nullable: true` in that schema rejects it.
+- In a schema under `input`, a `pattern` under `not` has its `examples` inside its schema.
+- A schema under `input` leaves a valid value among the test values: `{ not: { type: any } }` is an error.
+- A schema under `not` that leads back to itself through a `$ref` is an error.
+- An item of the style `deepObject` and a field of a form body take a schema without `not`.
+- An item written as `not` is an error in the `when` of a rule.
+- `export-openapi` writes the schema with the keyword `not`.
+- The generated code holds the value as it holds a value of the type [`any`](#any). In Java, the validator of the input checks `not`, and a record of a response holds the value as given.
 
 ## Patterns
 
@@ -749,14 +937,24 @@ rules:
 | Key | Required | Value |
 | --- | --- | --- |
 | `id` | yes | A string of at least one character without `:`, unique among the rules. Quote an id that YAML would read as a number. |
-| `when` | yes | A mapping from an item name to a value, with at least one entry |
+| `when` | yes | A mapping from an item name to a value or to `{ present: true }` or `{ present: false }`, with at least one entry |
 | `require` | one of the two | A list of optional items that must be specified |
 | `forbid` | one of the two | A list of optional items that must be left out |
 | `response` | no | The response for an input that breaks this rule, with the keys of a response under [`output`](#output). Its `status` is an integer. The default is `output.rejected`. |
 
 - A rule applies to an input in which every item of `when` is specified and equals the value written for it. When one of them is left out or has another value, the input meets the rule.
 - An item in `when` has the type `string`, `integer`, `number` or `boolean`, and its value is valid under the item's schema.
-- `require` and `forbid` together name at least one item. Each of their items is optional, that is, defined with `required: false`. An item with `nullable: true` is an error in both lists.
+- An entry of `when` written as `{ present: true }` holds for an input that specifies the item, and `{ present: false }` for an input that leaves it out. The item of such an entry has any type.
+
+  ```yaml
+  rules:
+    - id: one-way-to-name-the-customer
+      when: { customer: { present: true } }
+      forbid: [customer_email]
+  ```
+
+- `require` and `forbid` together name at least one item. Each of their items is optional, that is, defined with `required: false`. The same holds for an item with `present` in `when`.
+- An item of `require`, of `forbid` or with `present` has a schema that rejects `null`, because the generated code holds `null` and a missing item as one state there. An item with `nullable: true`, of the type `any` or written as `not` with a schema that leaves `null` valid is an error in these places.
 - An item of `when` with `nullable: true` matches its written value alone. The value `null` leaves the rule unapplied.
 - An item appears once in a rule, across `when`, `require` and `forbid`.
 - An input that breaks one of the rules is rejected.
@@ -783,7 +981,7 @@ A response has these keys:
 | `description` | no | The words for the response in the documents, a string of at least one character. The default is a text that says which response it is, such as `Response for an accepted input`. |
 | `schema` | no | The [schema](#schemas) of the response body. A response without `schema` has no body. |
 | `headers` | no | The headers of the response. Each header name maps to `required`, which is `true` or `false`, and to a `schema` of the type `string`, `integer`, `number` or `boolean`. |
-| `contentType` | no | The content type of the body: `application/json`, which is the default, or a type that ends in `+json`, such as `application/problem+json`. A response with `contentType` has a `schema`. |
+| `contentType` | no | The content type of the body. A response with `contentType` has a `schema`. The default is `application/json`. The other values are a type that ends in `+json`, such as `application/problem+json`, and the two types `text/plain` and `application/octet-stream`. |
 
 ```yaml
 output:
@@ -812,6 +1010,8 @@ These rules apply to the responses of one spec:
 - A status range such as `4XX` is an error.
 - A header name holds the characters of an HTTP header name, and the header names of one response differ without regard to case.
 - `content-type` as a header name is an error. The handler writes that header from `contentType`.
+- A response with the `contentType` `text/plain` has a text as its body. Its `schema` has the type `string` and is written without `nullable`.
+- A response with the `contentType` `application/octet-stream` has bytes as its body. Its `schema` is `{ type: string }` or `{ type: string, format: binary }`.
 
 The schemas become the response sections of the OpenAPI and Markdown documents and the output types in the generated code. The generated tests give each output type a valid value and values that violate its constraints. The tool generates this test for each output type that has at least one valid value. Each generated test pattern records the `status` of the response it expects.
 
@@ -849,6 +1049,7 @@ A rejected input has one reason for each item that fails and one for each rule i
 | `uniqueItems:<name>` | The array has two equal elements |
 | `anyOf:<name>` | No member of the `anyOf` accepts the value |
 | `oneOf:<name>` | No member of the `oneOf` accepts the value, or 2 members accept it |
+| `not:<name>` | The value meets the schema under `not` |
 | `discriminator:<name>` | The property of the `discriminator` selects no member |
 | `depth:<name>` | The value of an item with a definition that refers to itself has more than 100 levels of arrays and objects |
 | `rule:<id>` | The input breaks that rule |
@@ -879,10 +1080,16 @@ A `platform` argument outside the two values fails with the `argument` error `Sp
 The handler builds the input object of [Input validation](#input-validation), with one key for each location the spec declares.
 
 - `path`, `query` and `header` each become an object with the declared items found in the request. The handler looks up a path or query item by its exact name. For a header item, the lookup ignores ASCII case, and the value is stored under the name the spec writes. An item missing from the request is left out of the object.
-- An item whose schema `type` is `string` takes the text as received. An item of any other type takes the text read as JSON: `limit=5` gives the number `5`, `dry_run=true` the boolean `true`, and `tags=["a","b"]` an array. When the text of such an item fails to parse as JSON, the validator rejects the item for `type`.
+- An item whose schema `type` is `string` takes the text as received. An item of any other type takes the text read as JSON: `limit=5` gives the number `5`, `dry_run=true` the boolean `true`, and `tags=["a","b"]` an array. When the text of such an item fails to parse as JSON, the item takes the text itself. The validator then rejects the item for `type`. An item of the type `any`, or one written as `not`, takes that text as a string value.
+- `cookie` becomes an object with the declared items found in the `Cookie` header. The handler splits the text of the header at each `;` and removes the spaces and tabs around each part. A part is split at its first `=` into a name and a text, and the handler skips a part without `=`. The handler looks up a cookie by its exact name, and a name that the header repeats takes its last text. Quotes and percent sequences in a text stay as they are.
+- The AWS Lambda handler takes the cookies from `cookies` in payload version 2.0 and from the header `Cookie` in version 1.0.
 - A query item with a [style](#styles-of-a-query-item) is read by its style. The styles `form` and `deepObject` read every pair of the query. The AWS Lambda handler takes the pairs from `rawQueryString` in payload version 2.0 and from `multiValueQueryStringParameters` in version 1.0. The Azure Functions handlers take them from the URL of the request.
-- `body`: a request whose body is absent, `null` or empty text gives `{}`. Other body text is read as JSON, and the value is used as it is. When the text fails to parse as JSON, the handler omits the `body` key. The validator then rejects the input with `type:body`.
+- `body`: a request whose body is absent, `null` or empty text gives `{}`. Other body text is read as JSON, and the value is used as it is. When the text fails to parse as JSON, the handler omits the `body` key. The validator then rejects the input with `type:body`. In a spec with a required body item, the handler omits the `body` key for a request without a body as well: the input is rejected in both forms, for the missing item or for `type:body`.
+- `body` with the item `$root`: the JSON value of the body text becomes the value of `body`. The handler leaves the `body` key out for a request whose body is absent, `null` or empty text, and for text that fails to parse as JSON. The validator then rejects the input with `required:$root`.
 - `body` with the [`requestContentType`](#requestcontenttype) `application/x-www-form-urlencoded`: other body text is read by the decoding rule. A body that the rule cannot read counts as text that fails to parse as JSON.
+- `body` with the `requestContentType` `multipart/form-data`: the bytes of the body are read by the rule for parts. A body that the rule cannot read counts as text that fails to parse as JSON, and so does a request without a body.
+- `body` with the `requestContentType` `application/octet-stream`: the Base64 text of the bytes of the body becomes the value of `body`.
+- For a body of parts or of bytes, the AWS Lambda handler takes the bytes that the Base64 text holds when `isBase64Encoded` is `true`, and the bytes of the body text in UTF-8 otherwise. The Azure Functions handlers of the three languages read such a body as bytes.
 - AWS Lambda: when `isBase64Encoded` is `true`, the handler first decodes the body from Base64 and then decodes the bytes as UTF-8 text. The handler decodes text in the standard Base64 alphabet with padding, whose length is a multiple of 4. Any other text, and bytes that fail to decode as UTF-8, count as text that fails to parse as JSON.
 - Azure Functions: the TypeScript and Python handlers read the body as bytes and decode them as UTF-8 text. Bytes that fail to decode as UTF-8 count as text that fails to parse as JSON. The Java handler takes the body as the `String` that the Azure Functions host has decoded, and doesn't run a UTF-8 check of its own.
 
@@ -912,7 +1119,7 @@ Every callback also receives the request object and the context of the platform,
 - Every response of the spec has a `schema`, the `response` of a rule included.
 - The spec has no response with `headers`.
 
-The response then has the status of the table, the header `content-type` with the `contentType` of the response, and a body with the return value written as JSON.
+The response then has the status of the table, the header `content-type` with the `contentType` of the response, and a body with the return value. The handler writes that value as JSON, or as the text or the bytes of the two content types below.
 
 **A reply.** In every other spec, the callbacks return a reply. A reply holds these parts of its response:
 
@@ -923,6 +1130,8 @@ The response then has the status of the table, the header `content-type` with th
 The reply of `accepted` also names its response: `accepted`, `rejected` or a response under a name of your own. `rejected` and the callback of a rule answer with their own response. The handler writes a reply by these rules:
 
 - A response with a `schema` has the body as JSON and the header `content-type` with its `contentType`. A response without a `schema` has no body, and the handler leaves `content-type` out. For such a response, the AWS Lambda handler returns `""` as `body`, and the Azure Functions handler returns a response without a body. In Python, the `azure-functions` library then adds the header `content-type: text/plain; charset=utf-8` to it.
+- For a response of `text/plain`, the callback returns the text. In Java, it returns the record of the response, whose component `value` holds the text. The handler writes the text as the body in UTF-8, with the header `content-type: text/plain; charset=utf-8`.
+- For a response of `application/octet-stream`, the callback returns the bytes: a `Uint8Array` in TypeScript, `bytes` in Python and `byte[]` in Java. The AWS Lambda handler returns them as Base64 text in `body` with `isBase64Encoded: true`. The Azure Functions handler returns them as the body.
 - A header value of the type string is written as it is. A value of another type is written as JSON text, such as `5` or `true`.
 - A header may be missing from the reply, or the reply may hold `null` for it. When its `required` is `false`, the handler leaves the header out of the response. When its `required` is `true`, the handler raises an error.
 - For the response with the status `default`, the handler raises an error for a status code outside the integers from 100 to 599.
@@ -940,15 +1149,16 @@ A handler requires item names that the platform accepts in a URL path or a heade
 | A `path` item name matches `^[A-Za-z_][A-Za-z0-9_]*$` | `Name a path item with letters, digits and "_" for a handler: <name>` |
 | A `header` item name holds only the characters of an HTTP header name: letters, digits and ``!#$%&'*+-.^_`\|~`` | `Name a header item with the characters of an HTTP header name for a handler: <name>` |
 | Two `header` item names differ without regard to ASCII case | `Give header items names that differ without regard to case for a handler: <name>` |
+| A `cookie` item name holds only the characters of a cookie name, which are the ones of an HTTP header name | `Name a cookie item with the characters of a cookie name for a handler: <name>` |
 
 An Azure Functions handler also requires a method and a body that the platform accepts. Each condition that the spec breaks gives one `spec_format` error:
 
 | Condition | Location | Message |
 | --- | --- | --- |
-| `method` is a method other than `TRACE` | `method` | `Write a method other than TRACE for an Azure Functions handler.` |
+| `method` is a method other than `TRACE` and `QUERY` | `method` | `Write a method other than <method> for an Azure Functions handler.` |
 | A spec whose `method` is `GET` or `HEAD` leaves `body` out of `input` | `input.body` | `Leave "body" out of a GET or HEAD endpoint for an Azure Functions handler.` |
 
-These two conditions apply to `azure-functions` alone. For `aws-lambda`, a spec with `TRACE`, or with `GET` or `HEAD` and a `body`, gets a handler.
+These two conditions apply to `azure-functions` alone. For `aws-lambda`, a spec with `TRACE` or `QUERY`, or with `GET` or `HEAD` and a `body`, gets a handler.
 
 `register-endpoint` and every other operation that reads the spec check the conditions for the `platform` that the spec file declares, and they report the errors with `line`. When the `platform` argument chooses the platform, `generate-stubs`, `generate-tests` and `verify` check the conditions for that platform and report the errors without `line`.
 
@@ -1179,9 +1389,9 @@ A project that uses a handler needs the library of its platform, besides the lib
 }
 ```
 
-- `responses` holds one sample body for each response of the spec that has a body: `accepted`, `rejected`, `rule:<id>` for each rule with a `response`, and each response under a name of your own by that name.
+- `responses` holds one sample body for each response of the spec that has a body: `accepted`, `rejected`, `rule:<id>` for each rule with a `response`, and each response under a name of your own by that name. The sample of a response of `application/octet-stream` is the Base64 text of its bytes.
 - `headers`, present for a spec with response headers, holds one sample value for each header of each response, under the same names as `responses`.
-- In each case, `request` holds the text of the path, query and header items by name, and `body` holds the body text or `null` for no body. In a spec with a styled query item, a query name that the request repeats has a list of texts. `base64: true` marks a case whose body is sent as Base64 text. `status` is the status that the handler must give, and `response` names the callback that must answer. `input`, present on accepted cases, is the validator input the request must produce.
+- In each case, `request` holds the text of the path, query and header items by name, and `body` holds the body text or `null` for no body. The cookies of a request are the text of its header `Cookie`. In a spec with a styled query item, a query name that the request repeats has a list of texts. `base64: true` marks a case whose body is sent as Base64 text. With `bytes: true` in `request`, `body` holds the Base64 text of the bytes of a body that is no UTF-8 text. `status` is the status that the handler must give, and `response` names the callback that must answer. `input`, present on accepted cases, is the validator input the request must produce.
 - `select`, present where the callbacks return a reply, names the response of `output` that `accepted` returns in the case.
 - The cases start with the test patterns that can be sent as an HTTP request. The cases built for the handler follow in this order:
   - the first case rejected for header items alone, with the header name in upper case and in lower case
@@ -1190,7 +1400,18 @@ A project that uses a handler needs the library of its platform, besides the lib
   - the text `1` for the first item outside the body whose type is `string`
   - for each item outside the body whose type is `string`, its value in an accepted case written as a JSON string with its quotes, and the text `1`; each of them is kept when a handler that read the item as JSON would give another response
   - an unknown query parameter and an unknown header
+  - for a spec with the location `cookie`, these forms of the `Cookie` header:
+    - the header name in lower case
+    - parts without spaces between them, and parts with spaces and tabs around them
+    - empty parts, and a part without `=`
+    - a name written twice
+    - a text with `=`, with quotes and with a percent sequence
+    - a name in another case, and the empty header
+    - a text that is no JSON for a cookie of another type than `string`
   - the bodies `null`, empty text, `{` and `[]`, and a body in Base64
+  - for a body of bytes, a body of text
+  - for a spec with an integer of the format `int64`, an integer above 9007199254740991 as the text of an item of the type `number`
+  - for a multipart body, one case for each row of its rule and for each kind of body that the rule cannot read, parts of other names, a second part of each item, and a body whose files hold text
   - the empty text for each query item of the style `csv`, and a place written twice for each query item of the style `deepObject`
   - the text `null` under the item name for each query item of the style `deepObject` whose schema has `nullable: true`
   - for each query item of the style `deepObject` and for a form body, one case for each row of the decoding rule. The cases start from a value that holds every declared property and 2 elements in each array. When the handler rejects a request with that value, they start from the value of the first accepted case.
@@ -1266,7 +1487,7 @@ When the spec declares `platform`, `export-openapi` writes a path, query or head
 
 `schema` and `examples` move into the media type object. Every other parameter, and every parameter of a spec without `platform`, is written with `schema`.
 
-The document is OpenAPI 3.1.0, and some keys of a spec take another form in it:
+The document is OpenAPI 3.1.0, or 3.2.0 when an endpoint has the method `QUERY`. Some keys of a spec take another form in it:
 
 | In the spec | In the OpenAPI document |
 | --- | --- |
@@ -1285,7 +1506,7 @@ The document is OpenAPI 3.1.0, and some keys of a spec take another form in it:
 | `contentType` of a response | The media type under `content` |
 | `status: default` | The response `default` |
 | `style` of a query item | `style` and `explode` of the parameter: `style: form` with `explode: true` for `form`, `style: form` with `explode: false` for `csv`, and `style: deepObject` with `explode: true` for `deepObject` |
-| `requestContentType` | The media type of the request body. Each field of the type object or array has `style: deepObject` and `explode: true` in the `encoding` of that media type. |
+| `requestContentType` | The media type of the request body. For a form body, each field of the type object or array has `style: deepObject` and `explode: true` in the `encoding` of that media type. A body that holds bytes is written without examples. |
 | `summary`, `tags` and `deprecated` of the endpoint | The same keys of the operation |
 | `description` of the endpoint | The start of the `description` of the operation, before the pattern table |
 | `description` of a response | The `description` of the response |
