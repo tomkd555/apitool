@@ -207,14 +207,11 @@ const MULTIPART_HELPERS = [
   "        }",
   "    }",
   "",
-  "    /** The boundary of a multipart body, from the text of the header {@code Content-Type}, as a text with one character for each byte of its UTF-8 form. Null where the text names another type or no boundary. */",
+  "    /** The boundary of a multipart body, from the text of the header {@code Content-Type}, as a text with one character for each byte of its UTF-8 form. Empty where the text names another type or no boundary. */",
   "    private static String boundaryOf(String type) {",
-  "        if (type == null) {",
-  "            return null;",
-  "        }",
   '        String[] pieces = type.split(";", -1);',
   '        if (!sameName(trimmed(pieces[0]), "multipart/form-data")) {',
-  "            return null;",
+  '            return "";',
   "        }",
   "        for (int i = 1; i < pieces.length; i++) {",
   "            String piece = trimmed(pieces[i]);",
@@ -223,20 +220,20 @@ const MULTIPART_HELPERS = [
   String.raw`                if (boundary.length() >= 2 && boundary.startsWith("\"") && boundary.endsWith("\"")) {`,
   "                    boundary = boundary.substring(1, boundary.length() - 1);",
   "                }",
-  "                return boundary.isEmpty() ? null : new String(boundary.getBytes(StandardCharsets.UTF_8), StandardCharsets.ISO_8859_1);",
+  "                return new String(boundary.getBytes(StandardCharsets.UTF_8), StandardCharsets.ISO_8859_1);",
   "            }",
   "        }",
-  "        return null;",
+  '        return "";',
   "    }",
   "",
   "    /** The name of a part, from the lines of its headers: the parameter {@code name} of the first header {@code Content-Disposition}, which names {@code form-data}. Null where there is none. */",
   "    private static String partName(String head) {",
   String.raw`        for (String line : head.split("\r\n", -1)) {`,
-  "            int colon = line.indexOf(':');",
-  '            if (colon < 0 || !sameName(line.substring(0, colon), "content-disposition")) {',
+  '            String[] field = line.split(":", 2);',
+  '            if (field.length != 2 || !sameName(field[0], "content-disposition")) {',
   "                continue;",
   "            }",
-  '            String[] pieces = line.substring(colon + 1).split(";", -1);',
+  '            String[] pieces = field[1].split(";", -1);',
   '            if (!sameName(trimmed(pieces[0]), "form-data")) {',
   "                return null;",
   "            }",
@@ -274,7 +271,7 @@ function multipartBlocks(spec: Spec, readDeclared: boolean): string[][] {
     "    /** The fields of a multipart body; null where the body cannot be read. */",
     "    private static ObjectNode multipart(byte[] body, String type) {",
     "        String boundary = boundaryOf(type);",
-    "        if (boundary == null) {",
+    "        if (boundary.isEmpty()) {",
     "            return null;",
     "        }",
     "        ObjectNode fields = MAPPER.createObjectNode();",
@@ -592,9 +589,9 @@ const COOKIE_TEXTS = [
   "        Map<String, String> texts = new HashMap<>();",
   "        for (String part : parts) {",
   '            String pair = part.replaceAll("^[ \\t]+|[ \\t]+$", "");',
-  "            int at = pair.indexOf('=');",
-  "            if (at >= 0) {",
-  "                texts.put(pair.substring(0, at), pair.substring(at + 1));",
+  '            String[] cookie = pair.split("=", 2);',
+  "            if (cookie.length == 2) {",
+  "                texts.put(cookie[0], cookie[1]);",
   "            }",
   "        }",
   "        return texts;",
@@ -611,18 +608,29 @@ const COOKIE_PARTS_LAMBDA = [
   "            }",
   "            return parts;",
   "        }",
-  '        String header = headerText(event.path("headers"), "Cookie");',
-  '        return header == null ? List.of() : List.of(header.split(";"));',
+  '        return List.of(headerText(event.path("headers"), "Cookie").split(";"));',
   "    }",
 ];
+
+/** The reader of the {@code Cookie} header where an item of the header is read too: a request without the header has no parts. */
+const COOKIE_PARTS_LAMBDA_ITEMS = COOKIE_PARTS_LAMBDA.flatMap((line) =>
+  line.includes('return List.of(headerText(')
+    ? ['        String header = headerText(event.path("headers"), "Cookie");', '        return header == null ? List.of() : List.of(header.split(";"));']
+    : [line],
+);
 
 const COOKIE_PARTS_AZURE = [
   '    /** The parts of the {@code Cookie} header of the request, split at ";". */',
   "    private static List<String> cookieParts(HttpRequestMessage<Optional<String>> request) {",
-  '        String header = headerText(request.getHeaders(), "Cookie");',
-  '        return header == null ? List.of() : List.of(header.split(";"));',
+  '        return List.of(headerText(request.getHeaders(), "Cookie").split(";"));',
   "    }",
 ];
+
+const COOKIE_PARTS_AZURE_ITEMS = COOKIE_PARTS_AZURE.flatMap((line) =>
+  line.includes('return List.of(headerText(')
+    ? ['        String header = headerText(request.getHeaders(), "Cookie");', '        return header == null ? List.of() : List.of(header.split(";"));']
+    : [line],
+);
 
 const PAIR = ["    /** A name and a text of a query or of form text, after decoding. */", "    private record Pair(String name, String text) {}"];
 
@@ -914,7 +922,8 @@ function lambdaFile(spec: Spec): GeneratedFile {
   const features = featuresOf(spec);
   const styles = stylesOf(spec);
   const hasBody = spec.locations.includes("body");
-  const hasHeader = itemsOf(spec, "header").length > 0 || hasMultipart(spec);
+  const hasHeaderItems = itemsOf(spec, "header").length > 0;
+  const hasHeader = hasHeaderItems || hasMultipart(spec);
   const hasCookie = itemsOf(spec, "cookie").length > 0;
   const root = rootItem(spec) !== undefined;
   // The empty object fails a required item as a missing body does, so no branch gives it.
@@ -1037,20 +1046,20 @@ function lambdaFile(spec: Spec): GeneratedFile {
   }
   if (hasCookie) {
     w.line();
-    w.block(COOKIE_PARTS_LAMBDA);
+    w.block(hasHeaderItems ? COOKIE_PARTS_LAMBDA_ITEMS : COOKIE_PARTS_LAMBDA);
     w.line();
     w.block(COOKIE_TEXTS);
   }
   if (hasHeader || hasCookie) {
     w.line();
-    w.line("    /** The text of the first header whose name equals {@code name} without regard to ASCII case. */");
+    w.line(`    /** The text of the first header whose name equals {@code name} without regard to ASCII case${hasHeaderItems ? "" : "; the empty text where there is none"}. */`);
     w.line("    private static String headerText(JsonNode headers, String name) {");
     w.line("        for (Map.Entry<String, JsonNode> entry : headers.properties()) {");
     w.line("            if (sameName(entry.getKey(), name)) {");
-    w.line("                return text(entry.getValue());");
+    w.line(`                return ${hasHeaderItems ? "text(entry.getValue())" : "entry.getValue().asString()"};`);
     w.line("            }");
     w.line("        }");
-    w.line("        return null;");
+    w.line(`        return ${hasHeaderItems ? "null" : '""'};`);
     w.line("    }");
     w.line();
     w.block(SAME_NAME);
@@ -1138,7 +1147,8 @@ function azureFile(spec: Spec): GeneratedFile {
   const features = featuresOf(spec);
   const styles = stylesOf(spec);
   const hasBody = spec.locations.includes("body");
-  const hasHeader = itemsOf(spec, "header").length > 0 || hasMultipart(spec);
+  const hasHeaderItems = itemsOf(spec, "header").length > 0;
+  const hasHeader = hasHeaderItems || hasMultipart(spec);
   const hasCookie = itemsOf(spec, "cookie").length > 0;
   const root = rootItem(spec) !== undefined;
   // The empty object fails a required item as a missing body does, so no branch gives it.
@@ -1287,13 +1297,13 @@ function azureFile(spec: Spec): GeneratedFile {
   }
   if (hasCookie) {
     w.line();
-    w.block(COOKIE_PARTS_AZURE.map((line) => line.replace("Optional<String>", `Optional<${model.wire}>`)));
+    w.block((hasHeaderItems ? COOKIE_PARTS_AZURE_ITEMS : COOKIE_PARTS_AZURE).map((line) => line.replace("Optional<String>", `Optional<${model.wire}>`)));
     w.line();
     w.block(COOKIE_TEXTS);
   }
   if (hasHeader || hasCookie) {
     w.line();
-    w.line("    /** The text of the first header whose name equals {@code name} without regard to ASCII case. */");
+    w.line(`    /** The text of the first header whose name equals {@code name} without regard to ASCII case${hasHeaderItems ? "" : "; the empty text where there is none"}. */`);
     w.line("    private static String headerText(Map<String, String> headers, String name) {");
     w.line("        if (headers != null) {");
     w.line("            for (Map.Entry<String, String> entry : headers.entrySet()) {");
@@ -1302,7 +1312,7 @@ function azureFile(spec: Spec): GeneratedFile {
     w.line("                }");
     w.line("            }");
     w.line("        }");
-    w.line("        return null;");
+    w.line(`        return ${hasHeaderItems ? "null" : '""'};`);
     w.line("    }");
     w.line();
     w.block(SAME_NAME);
