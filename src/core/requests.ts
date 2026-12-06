@@ -1003,11 +1003,12 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
   ]) {
     out.push(swapped({ head: head.join("\r\n"), content: chosen.content }));
   }
-  // One more piece in three forms: a part without a disposition whose content is the head of a part, a piece without an empty line after its head, and a part whose name starts with a colon.
+  // One more piece in four forms: a part without a disposition whose content is the head of a part, a piece without an empty line after its head, with and without a letter at its end, and a part whose name starts with a colon.
   const extra = partHead("apitool_x");
   out.push(
     send([...parts, { head: "Content-Type: text/plain", content: extra }]),
     body(`${raw.slice(0, -last.length)}--${BOUNDARY}\r\n${extra}Z\r\n${last}`),
+    body(`${raw.slice(0, -last.length)}--${BOUNDARY}\r\n${extra}\r\n${last}`),
     send([...parts, { head: `Content-Disposition: form-data; name=":${name}"`, content: "a" }]),
   );
   // A part that names no item, for each way a part can lack a name: the reading refuses the body whatever the other parts hold.
@@ -1018,7 +1019,7 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
   for (const part of parts) {
     if (!isFile(part)) out.push(send(parts.map((other) => (other === part ? { head: part.head, content: "ÿ" } : other))));
   }
-  for (const content of ["", `${chosen.content}\r\n`, `${chosen.content}\r\n--`, `a--${BOUNDARY}`, "ÿ", toBytes("aé"), toBytes("﻿a"), "abc", '"1"', "1"]) {
+  for (const content of ["", `${chosen.content}\r\n`, `${chosen.content}\r\n--`, `a--${BOUNDARY}`, "ÿ", toBytes("aé"), toBytes("﻿a"), "abc", '"1"', "1", "a\r\n\r\na"]) {
     out.push(swapped({ head: chosen.head, content }));
   }
 
