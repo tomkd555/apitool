@@ -3,6 +3,7 @@
 // Usage: node scripts/mutation-report.mjs <typescript|python|java>...
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 
 const TOOLS = { typescript: "Stryker", python: "mutmut", java: "PIT" };
 
@@ -51,11 +52,42 @@ const RUNNERS = {
     const modules = files.filter((name) => /_(validator|aws_lambda|azure_functions)\.py$/.test(name) && !name.startsWith("test_"));
     const patterns = files.filter((name) => name.endsWith(".patterns.json") || name.endsWith(".requests.json"));
     const list = (names) => `[${names.map((name) => JSON.stringify(name)).join(", ")}]`;
+    // mutmut names each test of a mutation in its own argument, and pytest resolves the arguments one at a time.
+    // The hooks collect the files of those tests once and keep the named tests in the order given.
+    writeFileSync(
+      `${dir}/conftest.py`,
+      `"""Collects the test files that the arguments of a run name, and keeps the tests that they name."""
+
+import pytest
+
+NAMED = {}
+
+
+def pytest_configure(config):
+    named = [arg for arg in config.args if "::" in arg]
+    NAMED.update((nodeid, at) for at, nodeid in enumerate(named))
+    if named:
+        config.args[:] = list(dict.fromkeys(arg.split("::")[0] for arg in config.args))
+
+
+def pytest_collection_modifyitems(config, items):
+    if not NAMED:
+        return
+    missing = NAMED.keys() - {item.nodeid for item in items}
+    if missing:
+        raise pytest.UsageError(f"not found: {sorted(missing)[:3]}")
+    config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in NAMED])
+    items[:] = sorted((item for item in items if item.nodeid in NAMED), key=lambda item: NAMED[item.nodeid])
+`,
+    );
+    patterns.push("conftest.py");
     writeFileSync(
       `${dir}/pyproject.toml`,
       `[tool.mutmut]
 source_paths = ${list(modules)}
 pytest_add_cli_args_test_selection = ["."]
+# Each mutation runs in its own process, and none reads the cache of an earlier run.
+pytest_add_cli_args = ["-p", "no:cacheprovider"]
 also_copy = ${list(patterns)}
 # No mutation of the generated code loops, so a run that reaches the limit is a slow machine:
 # the limit is (the time of the tests + timeout_constant) * timeout_multiplier seconds.
@@ -71,7 +103,7 @@ timeout_multiplier = 15.0
   },
 
   java() {
-    run("node", ["scripts/java-build.mjs", "test-compile", "org.pitest:pitest-maven:mutationCoverage"]);
+    run("node", ["scripts/java-build.mjs", "test-compile", "org.pitest:pitest-maven:mutationCoverage", `-Dthreads=${availableParallelism()}`]);
     const xml = readFileSync(`${generated("java")}/target/pit-reports/mutations.xml`, "utf8");
     const text = (body, tag) => new RegExp(`<${tag}>(.*?)</${tag}>`, "s").exec(body)[1];
     const results = { KILLED: "detected", SURVIVED: "undetected", NO_COVERAGE: "no coverage", TIMED_OUT: "timeout" };
