@@ -9,7 +9,7 @@
 !/tsconfig.json
 !/src/
 
-# デスクトップアプリ（Electron）のソース、ビルド設定、CI が実行するテスト
+# デスクトップアプリ（Electron）のソース、ビルド設定、テスト
 !/desktop/
 
 # デスクトップアプリの設計メモ
@@ -19,6 +19,9 @@
 
 # 利用者が読むドキュメント
 !/docs/
+
+# 実装前の設計メモ
+/docs/composition-design.md
 
 # CI が実行するテストと、その実行に必要なファイル
 !/vitest.config.ts
@@ -36,6 +39,7 @@ __pycache__/
 *.log
 .env
 .env.*
+!.env.example
 
 # OS が作成するファイル
 .DS_Store

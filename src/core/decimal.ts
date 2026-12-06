@@ -27,8 +27,8 @@ export function decParse(text: string): Dec {
   return normalize(m, frac.length - Number(exp));
 }
 
-/** The shortest decimal that reads back as the double `x`. */
-export function decOf(x: number): Dec {
+/** The shortest decimal that reads back as the double `x`, or the decimal of the integer `x`. */
+export function decOf(x: number | bigint): Dec {
   return decParse(String(x));
 }
 

@@ -26,10 +26,26 @@ function propertyDuplicates(schema: SchemaDraft, location: string, out: CheckErr
   }
   for (const property of schema.properties) propertyDuplicates(property.schema, `${location}.properties.${property.name}`, out)
   if (schema.items) propertyDuplicates(schema.items, `${location}.items`, out)
+  for (const pattern of repeated(schema.patternProperties.map((p) => p.pattern))) {
+    out.push({ location: `${location}.patternProperties.${pattern}`, message: `The pattern "${pattern}" appears more than once.` })
+  }
+  for (const entry of schema.patternProperties) propertyDuplicates(entry.schema, `${location}.patternProperties.${entry.pattern}`, out)
+  if (schema.not) propertyDuplicates(schema.not, `${location}.not`, out)
+  schema.members.forEach((member, index) => propertyDuplicates(member, `${location}.${schema.type}[${index}]`, out))
+  if (schema.discriminator) {
+    for (const key of repeated(schema.discriminator.mapping.map((row) => row.key))) {
+      out.push({ location: `${location}.discriminator.mapping.${key}`, message: `The mapping key "${key}" appears more than once.` })
+    }
+  }
 }
 
 function duplicates(draft: SpecDraft): CheckError[] {
   const out: CheckError[] = []
+  const definitions = draft.definitions ?? []
+  for (const name of repeated(definitions.map((definition) => definition.name))) {
+    out.push({ location: `definitions.${name}`, message: `The definition name "${name}" appears more than once.` })
+  }
+  for (const definition of definitions) propertyDuplicates(definition.schema, `definitions.${definition.name}`, out)
   for (const location of draft.input) {
     for (const name of repeated(location.items.map((i) => i.name))) {
       out.push({
@@ -48,11 +64,38 @@ function duplicates(draft: SpecDraft): CheckError[] {
     }
     if (rule.response) propertyDuplicates(rule.response.schema, `rules[${index}].response.schema`, out)
   })
-  const responses: Array<[string, ResponseDraft]> = [
+  const schemes = draft.security ?? []
+  schemes.forEach((scheme, index) => {
+    for (const flow of scheme.flows) {
+      for (const name of repeated(flow.scopes.map((scope) => scope.name))) {
+        out.push({
+          location: `security[${index}].flows.${flow.name}.scopes.${name}`,
+          message: `The scope "${name}" appears more than once in one flow.`
+        })
+      }
+    }
+  })
+  const others = draft.output.others ?? []
+  for (const name of repeated(['accepted', 'rejected', ...others.map((other) => other.name)])) {
+    out.push({ location: `output.${name}`, message: `The response name "${name}" appears more than once.` })
+  }
+  const outputs: Array<[string, ResponseDraft]> = [
     ['output.accepted', draft.output.accepted],
-    ['output.rejected', draft.output.rejected]
+    ['output.rejected', draft.output.rejected],
+    ...others.map((other): [string, ResponseDraft] => [`output.${other.name}`, other])
   ]
-  for (const [location, response] of responses) propertyDuplicates(response.schema, `${location}.schema`, out)
+  const responses = [...outputs]
+  draft.rules.forEach((rule, index) => {
+    if (rule.response) responses.push([`rules[${index}].response`, rule.response])
+  })
+  for (const [location, response] of responses) {
+    for (const name of repeated((response.headers ?? []).map((header) => header.name))) {
+      out.push({ location: `${location}.headers.${name}`, message: `The header name "${name}" appears more than once.` })
+    }
+  }
+  for (const [location, response] of outputs) {
+    propertyDuplicates(response.schema, `${location}.schema`, out)
+  }
   return out
 }
 

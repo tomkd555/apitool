@@ -3,7 +3,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { useStrings } from '@/i18n'
 import { emptyResponse, type RuleDraft, type SpecDraft, type WhenDraft } from '../../../../shared/spec/draft'
 import { checklistNames, itemSchemaOf, itemTitleOf, newRule, toggleName, whenItemNames, whenKind } from './edits'
-import { ActionButton, BlockErrors, EmptyText, RemoveButton, SelectField, Section, TextField, useNewRow, type Change } from './fields'
+import { ActionButton, BlockErrors, CheckField, EmptyText, RemoveButton, SelectField, Section, TextField, useNewRow, type Change } from './fields'
 import { ResponseEditor } from './ResponseEditor'
 
 const ROW = 'flex flex-wrap items-start gap-2'
@@ -79,8 +79,9 @@ function WhenRow({
   const schema = itemSchemaOf(draft, row.item)
   const type = schema?.type ?? ''
   const at = `${location}.${row.item}`
-  const names = whenItemNames(draft, row.item).map((name) => ({ value: name, label: itemLabel(draft, name) }))
-  const members = schema?.type === 'string' ? schema.enum : []
+  const names = whenItemNames(draft, row.item, row.kind === 'present').map((name) => ({ value: name, label: itemLabel(draft, name) }))
+  const present = row.kind === 'present'
+  const members = !present && schema?.type === 'string' ? schema.enum : []
   const setValue = (value: string, key?: string) => onChange({ ...row, value, kind: whenKind(type, value) }, key)
   return (
     <div className={ROW}>
@@ -91,12 +92,12 @@ function WhenRow({
         location={`${at}#item`}
         onChange={(item) => {
           const next = itemSchemaOf(draft, item)
-          onChange({ item, value: '', kind: whenKind(next?.type ?? '', '') })
+          onChange(present ? { ...row, item } : { item, value: '', kind: whenKind(next?.type ?? '', '') })
         }}
         triggerRef={firstField}
         className="min-w-36 max-w-xs flex-1"
       />
-      {type === 'boolean' ? (
+      {present || type === 'boolean' ? (
         <SelectField
           label={form.whenValue}
           value={row.value}
@@ -127,6 +128,14 @@ function WhenRow({
           className="min-w-36 max-w-xs flex-1"
         />
       )}
+      <div className={BESIDE}>
+        <CheckField
+          label="present"
+          checked={present}
+          location={`${at}#present`}
+          onChange={(checked) => onChange(checked ? { ...row, value: 'true', kind: 'present' } : { ...row, value: '', kind: whenKind(type, '') })}
+        />
+      </div>
       <div className={BESIDE}>
         <RemoveButton name={row.item === '' ? form.whenItem : row.item} onClick={onRemove} />
       </div>

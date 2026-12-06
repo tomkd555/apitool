@@ -213,7 +213,7 @@ test.describe('input', () => {
     await expect(yamlPane()).toContainText('format: date')
   })
 
-  test('offers the nine data types', async () => {
+  test('offers the data types', async () => {
     const row = await addBodyItem()
     await row.getByRole('combobox', { name: 'データ型' }).click()
 
@@ -227,7 +227,13 @@ test.describe('input', () => {
       'boolean',
       'uuid',
       'array',
-      'object'
+      'object',
+      'any',
+      '$ref',
+      'allOf',
+      'anyOf',
+      'oneOf',
+      'not'
     ])
   })
 
@@ -296,6 +302,34 @@ test.describe('input', () => {
     await expect(yamlPane()).toContainText('title: あああ')
   })
 
+  test('writes the description, the format and nullable set in the detail of a string', async () => {
+    const row = await addBodyItem()
+    await row.getByRole('textbox', { name: '物理名' }).fill('abc')
+    await chooseType(row, 'string')
+    await row.getByRole('button', { name: '詳細' }).click()
+    await row.getByRole('textbox', { name: 'description', exact: true }).fill('あああ')
+    await row.getByRole('textbox', { name: 'format', exact: true }).fill('email')
+    await row.getByRole('checkbox', { name: 'nullable' }).click()
+
+    await expect(yamlPane()).toContainText('description: あああ')
+    await expect(yamlPane()).toContainText('format: email')
+    await expect(yamlPane()).toContainText('nullable: true')
+  })
+
+  test('writes the schema of the other properties of an object', async () => {
+    const row = await addBodyItem()
+    await row.getByRole('textbox', { name: '物理名' }).fill('abc')
+    await chooseType(row, 'object')
+    await row.getByRole('button', { name: '詳細' }).click()
+    await row.getByRole('combobox', { name: 'additionalProperties' }).click()
+    await page.getByRole('option', { name: 'schema', exact: true }).click()
+    await row.getByRole('combobox', { name: 'データ型' }).nth(1).click()
+    await page.getByRole('option', { name: 'integer', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('additionalProperties:')
+    await expect(yamlPane()).toContainText('type: integer')
+  })
+
   test('takes the body out of the file once its last item is removed', async () => {
     const row = await addBodyItem()
     await expect(yamlPane()).toContainText('body:')
@@ -350,6 +384,54 @@ test.describe('output', () => {
 
     await expect(yamlPane()).toContainText('status: 201')
     await expect(yamlPane()).toContainText('type: object')
+  })
+
+  test('writes a response added beside the accepted and the rejected one under its name', async () => {
+    await category('レスポンス').click()
+    const output = page.locator('[data-category="output"]')
+    await output.getByRole('button', { name: 'レスポンスを追加' }).click()
+    await output.getByRole('textbox', { name: '物理名' }).fill('not_found')
+    await output.getByRole('textbox', { name: 'ステータスコード' }).nth(2).fill('404')
+    await output.getByRole('combobox', { name: 'データ型' }).nth(2).click()
+    await page.getByRole('option', { name: 'boolean', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('not_found:')
+    await expect(yamlPane()).toContainText('status: 404')
+    await expect(yamlPane()).toContainText('type: boolean')
+  })
+
+  test('writes a header and the content type of the accepted response', async () => {
+    await category('レスポンス').click()
+    const output = page.locator('[data-category="output"]')
+    await output.getByRole('button', { name: '行を追加' }).first().click()
+    await output.getByRole('textbox', { name: '物理名' }).fill('X-Count')
+    await output.getByRole('combobox', { name: 'データ型' }).first().click()
+    await page.getByRole('option', { name: 'integer', exact: true }).click()
+    await output.getByRole('textbox', { name: 'contentType' }).first().fill('application/problem+json')
+
+    await expect(yamlPane()).toContainText('contentType: application/problem+json')
+    await expect(yamlPane()).toContainText('headers:')
+    await expect(yamlPane()).toContainText('X-Count:')
+    await expect(yamlPane()).toContainText('type: integer')
+  })
+
+  test('adds a header row on one click right after a field that shows an error text', async () => {
+    await category('レスポンス').click()
+    const output = page.locator('[data-category="output"]')
+    await output.getByRole('textbox', { name: 'contentType' }).first().fill('application/problem+json')
+    await output.getByRole('button', { name: '行を追加' }).first().click()
+
+    await expect(output.getByRole('textbox', { name: '物理名' })).toBeVisible()
+    await expect(output.getByRole('alert').first()).toBeVisible()
+  })
+
+  test('writes no schema for a response whose data type stays unselected', async () => {
+    await category('レスポンス').click()
+    const output = page.locator('[data-category="output"]')
+    await output.getByRole('textbox', { name: 'ステータスコード' }).first().fill('204')
+
+    await expect(yamlPane()).toContainText('status: 204')
+    await expect(yamlPane()).not.toContainText('schema:')
   })
 })
 
@@ -453,5 +535,140 @@ test.describe('language', () => {
     await expect(page.getByRole('tab', { name: 'Home' })).toBeVisible()
     const accepted = await page.evaluate(() => (window as unknown as { api: { setLanguage: (value: string) => Promise<boolean> } }).api.setLanguage('xx'))
     expect(accepted).toBe(false)
+  })
+})
+
+test.describe('basic', () => {
+  const basic = () => page.locator('[data-category="basic"]')
+
+  test('writes the summary, a tag and the mark deprecated of the endpoint', async () => {
+    await basic().getByRole('textbox', { name: 'summary', exact: true }).fill('あああ')
+    await basic().getByRole('group', { name: 'tags' }).getByRole('button', { name: '値を追加' }).click()
+    await basic().getByRole('textbox', { name: 'tags 1', exact: true }).fill('いいい')
+    await basic().getByRole('checkbox', { name: 'deprecated' }).click()
+
+    await expect(yamlPane()).toContainText('summary: あああ')
+    await expect(yamlPane()).toContainText('- いいい')
+    await expect(yamlPane()).toContainText('deprecated: true')
+  })
+
+  test('writes an API key scheme added under security', async () => {
+    await basic().getByRole('button', { name: '行を追加' }).click()
+    await basic().getByRole('textbox', { name: 'id', exact: true }).fill('key')
+    await basic().getByRole('combobox', { name: 'type', exact: true }).click()
+    await page.getByRole('option', { name: 'apiKey', exact: true }).click()
+    await basic().getByRole('combobox', { name: 'in', exact: true }).click()
+    await page.getByRole('option', { name: 'header', exact: true }).click()
+    await basic().getByRole('textbox', { name: 'name', exact: true }).fill('X-Key')
+
+    await expect(yamlPane()).toContainText('- id: key')
+    await expect(yamlPane()).toContainText('type: apiKey')
+    await expect(yamlPane()).toContainText('in: header')
+    await expect(yamlPane()).toContainText('name: X-Key')
+  })
+
+  test('writes a flow of an OAuth 2.0 scheme with its token URL and a scope', async () => {
+    await basic().getByRole('button', { name: '行を追加' }).click()
+    await basic().getByRole('textbox', { name: 'id', exact: true }).fill('oauth')
+    await basic().getByRole('combobox', { name: 'type', exact: true }).click()
+    await page.getByRole('option', { name: 'oauth2', exact: true }).click()
+    await basic().getByRole('checkbox', { name: 'password' }).click()
+    await basic().getByRole('textbox', { name: 'tokenUrl', exact: true }).fill('https://a.example/t')
+    await basic().getByRole('button', { name: '行を追加' }).nth(1).click()
+    await basic().getByRole('textbox', { name: '物理名', exact: true }).fill('read')
+
+    await expect(yamlPane()).toContainText('type: oauth2')
+    await expect(yamlPane()).toContainText('password:')
+    await expect(yamlPane()).toContainText('tokenUrl: https://a.example/t')
+    await expect(yamlPane()).toContainText('read: ""')
+  })
+
+  test('writes the description of the accepted response', async () => {
+    await category('レスポンス').click()
+    const output = page.locator('[data-category="output"]')
+    await output.getByRole('textbox', { name: 'description', exact: true }).first().fill('ううう')
+
+    await expect(yamlPane()).toContainText('description: ううう')
+  })
+})
+
+test.describe('request forms', () => {
+  test('writes the style chosen in the detail of a query item of the type array', async () => {
+    await category('インプット').click()
+    const query = page.getByRole('region', { name: 'クエリパラメーター' })
+    await query.getByRole('button', { name: '項目を追加' }).click()
+    await query.getByRole('textbox', { name: '物理名' }).fill('ids')
+    await chooseType(query, 'array')
+    await query.getByRole('button', { name: '詳細' }).first().click()
+    await query.getByRole('combobox', { name: 'style', exact: true }).click()
+    await page.getByRole('option', { name: 'form', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('style: form')
+  })
+
+  test('writes the form of the request body chosen in the basic category', async () => {
+    await page.getByRole('combobox', { name: 'requestContentType', exact: true }).click()
+    await page.getByRole('option', { name: 'application/x-www-form-urlencoded', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('requestContentType: application/x-www-form-urlencoded')
+  })
+})
+
+test.describe('definitions and composition', () => {
+  test('writes a definition added in the input category and a $ref to it from a body item', async () => {
+    await category('インプット').click()
+    const definitions = page.getByRole('region', { name: 'definitions', exact: true })
+    await definitions.getByRole('button', { name: '行を追加' }).click()
+    await definitions.getByRole('textbox', { name: '物理名', exact: true }).fill('Abc')
+    await chooseType(definitions, 'object')
+    const row = await addBodyItem()
+    await row.getByRole('textbox', { name: '物理名', exact: true }).fill('def')
+    await chooseType(row, '$ref')
+    await row.getByRole('combobox', { name: '$ref', exact: true }).click()
+    await page.getByRole('option', { name: 'Abc', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('definitions:')
+    await expect(yamlPane()).toContainText('Abc:')
+    await expect(yamlPane()).toContainText('$ref: "#/definitions/Abc"')
+  })
+
+  test('shows the discriminator of a oneOf in an opened file with its members and mapping rows', async () => {
+    await answerOpenDialog(join(__dirname, '..', '..', '..', 'tests', 'fixtures', 'specs', 'composition.forms.yaml'))
+    await page.locator('[data-file-tab]').click()
+    await fileView().locator('[data-command="open"]').click()
+    await expect(endpointField()).toHaveValue('composition.forms')
+    await category('インプット').click()
+    const source = body().getByRole('listitem').nth(2)
+
+    await expect(source.getByRole('combobox', { name: 'データ型', exact: true }).first()).toContainText('oneOf')
+    await expect(source.getByText('oneOf[1]', { exact: true })).toBeVisible()
+    await expect(source.getByRole('textbox', { name: 'propertyName', exact: true })).toHaveValue('kind')
+    await expect(source.getByRole('textbox', { name: /^mapping \d$/ })).toHaveCount(3)
+    await expect(source.getByRole('textbox', { name: 'mapping 2', exact: true })).toHaveValue('credit')
+    await expect(source.getByRole('combobox', { name: 'mapping 3 $ref', exact: true })).toContainText('Bank')
+    await expect(yamlPane()).toContainText('propertyName: kind')
+  })
+
+  test('writes a not row and a patternProperties row of body items', async () => {
+    await category('インプット').click()
+    await body().getByRole('button', { name: '項目を追加' }).click()
+    await body().getByRole('button', { name: '項目を追加' }).click()
+    const [first, second] = [body().getByRole('listitem').nth(0), body().getByRole('listitem').nth(1)]
+    const choose = async (row: Locator, index: number, type: string): Promise<void> => {
+      await row.getByRole('combobox', { name: 'データ型' }).nth(index).click()
+      await page.getByRole('option', { name: type, exact: true }).click()
+    }
+    await first.getByRole('textbox', { name: '物理名', exact: true }).fill('abc')
+    await choose(first, 0, 'not')
+    await choose(first, 1, 'integer')
+    await second.getByRole('textbox', { name: '物理名', exact: true }).fill('def')
+    await choose(second, 0, 'object')
+    await second.getByRole('button', { name: '行を追加' }).click()
+    await second.getByRole('textbox', { name: '物理名', exact: true }).nth(1).fill('^x-')
+    await choose(second, 1, 'string')
+
+    await expect(yamlPane()).toContainText('not:')
+    await expect(yamlPane()).toContainText('patternProperties:')
+    await expect(yamlPane()).toContainText('^x-:')
   })
 })

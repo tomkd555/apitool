@@ -1,0 +1,114 @@
+endpoint: small.keywords
+method: POST
+path: /small
+input:
+  query:
+    marker:
+      required: false
+      schema: { not: { type: integer, minimum: 0 } }
+    version:
+      required: false
+      schema: { type: integer, const: 2 }
+    dry:
+      required: false
+      schema: { type: boolean, const: true }
+  body:
+    kind:
+      required: true
+      schema: { type: string, const: aaa }
+    code:
+      required: false
+      schema: { type: string, pattern: "^[a-z]+$", minLength: 2, const: ab, nullable: true }
+      examples: { valid: ab, invalid: A1 }
+    ratio:
+      required: false
+      schema: { type: number, minimum: 0, multipleOf: 0.5, const: 0.5 }
+    patch:
+      required: false
+      schema:
+        type: object
+        minProperties: 1
+        properties:
+          name: { type: string }
+          size: { type: integer }
+    choice:
+      required: false
+      schema:
+        type: object
+        additionalProperties: false
+        minProperties: 1
+        maxProperties: 1
+        properties:
+          a: { type: string }
+          b: { type: integer }
+    bag:
+      required: false
+      schema: { type: object, minProperties: 1, maxProperties: 2 }
+    counted:
+      required: false
+      schema:
+        type: object
+        required: [id]
+        minProperties: 2
+        maxProperties: 3
+        properties:
+          id: { type: integer }
+          note: { type: string }
+        additionalProperties: { type: integer, minimum: 0 }
+    headers:
+      required: false
+      schema:
+        type: object
+        patternProperties:
+          "^x-": { type: string, minLength: 1 }
+          "^_": { type: integer, minimum: 0 }
+    shared:
+      required: false
+      schema:
+        type: object
+        patternProperties:
+          "^x-": { type: string, minLength: 1 }
+          "^x-n": { type: string, maxLength: 2 }
+    strict:
+      required: false
+      schema:
+        type: object
+        additionalProperties: false
+        required: [id]
+        properties:
+          id: { type: integer }
+        patternProperties:
+          "^[a-z]+_at$": { type: string, minLength: 2 }
+    mixed:
+      required: false
+      schema:
+        type: object
+        additionalProperties: { type: boolean }
+        patternProperties:
+          "^n[0-9]$": { type: number, nullable: true }
+        maxProperties: 2
+    other:
+      required: false
+      schema: { not: { type: string } }
+    unlisted:
+      required: false
+      schema: { not: { type: string, enum: [aaa, bbb] }, description: A value other than the 2 texts }
+    filled:
+      required: false
+      schema: { not: { type: object, maxProperties: 0, nullable: true } }
+output:
+  accepted:
+    status: 200
+    schema:
+      type: object
+      required: [kind]
+      properties:
+        kind: { type: string, const: aaa }
+        done: { type: boolean, const: false }
+        count: { type: integer, const: 0, nullable: true }
+        links: { type: object, minProperties: 1, maxProperties: 2, additionalProperties: { type: string } }
+        extra: { type: object, patternProperties: { "^x-": { type: string } } }
+        tag: { not: { type: boolean } }
+  rejected:
+    status: 400
+    schema: { type: object, properties: { message: { type: string } } }

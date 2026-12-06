@@ -1,7 +1,8 @@
+import { toText } from "./json.js";
 import { PictRunner } from "@takeyaqa/pict-wasm";
 import { judgeInput, ruleSatisfied, type State, stateToInput } from "./judge.js";
 import { adjust, baseState, edgeRows, type Row } from "./matrix.js";
-import type { Item, Json, Spec } from "./schema.js";
+import { type Item, type Json, rootItem, type Spec } from "./schema.js";
 import { baseValue, validValues } from "./values.js";
 
 export interface Pattern {
@@ -52,7 +53,7 @@ function parameters(spec: Spec): Parameter[] {
 
 function sameSlot(a: Slot, b: Slot): boolean {
   if (a === UNSPECIFIED || b === UNSPECIFIED) return a === b;
-  return JSON.stringify(a) === JSON.stringify(b);
+  return toText(a) === toText(b);
 }
 
 function slotOf(state: State, item: Item): Slot {
@@ -167,9 +168,14 @@ function pictModel(spec: Spec, params: Parameter[]): { model: Array<{ name: stri
   const lines: string[] = [];
   for (const rule of spec.rules) {
     const conditions: string[] = [];
-    for (const { item, value } of rule.when) {
-      const p = index.get(item) as number;
-      const v = (params[p] as Parameter).values.findIndex((slot) => slot === value);
+    for (const entry of rule.when) {
+      if (entry.present !== undefined) {
+        // An item with a condition on its presence is optional, so "not specified" is its last value.
+        conditions.push(unspecified(entry.item).replace("{op}", entry.present ? "<>" : "="));
+        continue;
+      }
+      const p = index.get(entry.item) as number;
+      const v = (params[p] as Parameter).values.findIndex((slot) => slot === entry.value);
       if (v === -1) {
         conditions.length = 0;
         break;
@@ -225,8 +231,10 @@ function describeTuple(params: Parameter[], tuple: Tuple): Missing {
 function inputState(spec: Spec, input: Json): State {
   const state: State = new Map();
   if (typeof input !== "object" || input === null || Array.isArray(input)) return state;
+  const root = rootItem(spec);
+  if (root && Object.hasOwn(input, root.location)) state.set(root.name, input[root.location] as Json);
   for (const item of spec.items) {
-    const container = input[item.location];
+    const container = item === root ? undefined : input[item.location];
     if (typeof container === "object" && container !== null && !Array.isArray(container) && Object.hasOwn(container, item.name)) {
       state.set(item.name, container[item.name] as Json);
     }
@@ -299,5 +307,5 @@ export function checkCoverage(spec: Spec, rows: Row[], patterns: Pattern[]): Che
 
 /** The content of a `<endpoint>.patterns.json` file. */
 export function patternsJson(patterns: Pattern[]): string {
-  return `${JSON.stringify(patterns, null, 2)}\n`;
+  return `${toText(patterns, 2)}\n`;
 }

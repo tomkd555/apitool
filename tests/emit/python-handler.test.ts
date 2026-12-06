@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseSpec } from "../../src/core/load.js";
 import type { Json } from "../../src/core/schema.js";
-import { modelEntries } from "../../src/emit/python-handler.js";
+import { handlerFiles, modelEntries } from "../../src/emit/python-handler.js";
 
 const SPEC = parseSpec(`endpoint: sample.models
 method: POST
@@ -35,5 +35,27 @@ describe("modelEntries", () => {
     { name: "no response when no sample is valid", responses: { accepted: {}, rejected: 1, "rule:no-coupon": {} }, expected: [] },
   ])("returns $name", ({ responses, expected }) => {
     expect(modelEntries(SPEC, requestsWith(responses))).toEqual(expected);
+  });
+});
+
+const UNION_SPEC = parseSpec(`endpoint: sample.union
+method: GET
+path: /union
+input:
+  query:
+    aaa: { required: false, schema: { anyOf: [{ type: string }, { type: integer }] } }
+    is_string: { required: false, schema: { type: string } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 400, schema: { type: object } }
+`);
+
+describe("handlerFiles", () => {
+  it.each<{ name: string; platform: "aws-lambda" | "azure-functions" }>([
+    { name: "aws-lambda", platform: "aws-lambda" },
+    { name: "azure-functions", platform: "azure-functions" },
+  ])("keeps an item named is_string in the item table of a module with a union item for $name", ({ platform }) => {
+    const [module] = handlerFiles(UNION_SPEC, platform);
+    expect(module?.content).toContain('("is_string", "text")');
   });
 });

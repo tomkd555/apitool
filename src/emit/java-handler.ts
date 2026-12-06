@@ -1,29 +1,391 @@
-import { className, type Item, type Location, type Platform, type Spec } from "../core/schema.js";
-import { CodeWriter, type GeneratedFile } from "./code.js";
-import { header, lowerCamel, Names, PACKAGE, PACKAGE_PATH, quote, ruleRecords } from "./java.js";
+import { BINARY_TYPE, bodyForm, className, defaultResponse, hasFormBody, hasReplies, hasStyles, headerTypeOf, isBinary, type Item, type Location, MULTIPART_TYPE, partSchema, type Platform, type ResponseDef, responsesOf, rootItem, type Schema, type Spec, styleElement, targetParts } from "../core/schema.js";
+import { shapedDefinitions } from "../core/depth.js";
+import { CodeWriter, featuresOf, type Features, type GeneratedFile, replyHolds, stylesOf } from "./code.js";
+import { header, lowerCamel, Names, PACKAGE, PACKAGE_PATH, quote, responseRecords } from "./java.js";
+
+/** A response of the spec as a reply type of the handler. */
+interface Reply {
+  /** The target name of the response: `accepted`, `rejected`, `rule:<id>` or the name of another response. */
+  target: string;
+  /** The record that holds the reply, such as `AcceptedReply`. */
+  record: string;
+  def: ResponseDef;
+  status: number | "default";
+  /** The type of the body in the validator, such as `OrdersUpdateValidator.Accepted`; absent for a response without a body. */
+  body?: string;
+}
 
 interface Model {
   /** The class of the validator, such as `OrdersUpdateValidator`. */
   validator: string;
   /** The class of the handler. */
   owner: string;
-  rules: Array<{ id: string; record: string; method: string; status: number }>;
+  /** The type that the body of an Azure Functions request is read as: `String`, or `byte[]` for a multipart body and a body of bytes. */
+  wire: string;
+  /** The rules with a response. `reply` is the reply of the rule where the callbacks return a reply. */
+  rules: Array<{ id: string; record: string; method: string; status: number; def: ResponseDef; reply: Reply }>;
+  /** The reply of `rejected`. */
+  rejected: Reply;
+  /** Where the callbacks return a reply: the responses a `Reply` holds. */
+  replies: Reply[];
 }
+
+/** Whether the body of the request is a multipart body. */
+const hasMultipart = (spec: Spec): boolean => spec.locations.includes("body") && spec.requestContentType === MULTIPART_TYPE;
+/** Whether the body of the request is a body of bytes. */
+const isBinaryBody = (spec: Spec): boolean => spec.locations.includes("body") && spec.requestContentType === BINARY_TYPE;
+/** Whether the body of the request is bytes: a multipart body or a body of bytes. */
+const hasBytesBody = (spec: Spec): boolean => hasMultipart(spec) || isBinaryBody(spec);
+
+/** Which forms the bodies of the responses take. */
+function bodyForms(spec: Spec): { json: boolean; text: boolean; binary: boolean } {
+  const forms = responsesOf(spec).flatMap(({ def }) => (def.schema ? [bodyForm(def)] : []));
+  return { json: forms.includes("json"), text: forms.includes("text"), binary: forms.includes("binary") };
+}
+
+/** The Java type that a callback returns for a response of `def`, whose record in the validator is `record`. */
+const bodyType = (validator: string, def: ResponseDef, record: string): string => (bodyForm(def) === "binary" ? "byte[]" : `${validator}.${record}`);
+
+/** The expression of the body that the handler writes, from the expression `value` of what the callback returned: the text of a text response, else the value as it is. */
+const writtenBody = (def: ResponseDef, value: string): string => (bodyForm(def) === "text" ? `${value}.value()` : value);
 
 function names(spec: Spec, suffix: string): Model {
   const validator = `${className(spec.endpoint)}Validator`;
-  const rules = ruleRecords(spec).map(({ id, record }) => ({
-    id,
-    record,
-    method: lowerCamel(record),
-    status: (spec.rules.find((rule) => rule.id === id)?.response as { status: number }).status,
-  }));
-  return { validator, owner: `${className(spec.endpoint)}${suffix}`, rules };
+  const records = new Map(responseRecords(spec).map((entry) => [entry.target, entry]));
+  const taken = new Names(["Reply", "Plan", "Responses"]);
+  const reply = (target: string, def: ResponseDef, status: number | "default", wanted: string): Reply => {
+    const type = target === "accepted" ? "Accepted" : target === "rejected" ? "Rejected" : (records.get(target) as { record: string }).record;
+    const body = def.schema ? bodyType(validator, def, type) : undefined;
+    return { target, record: taken.take(wanted), def, status, ...(body ? { body } : {}) };
+  };
+  const { accepted, rejected, others } = spec.output;
+  const replies = [
+    reply("accepted", accepted, accepted.status, "AcceptedReply"),
+    reply("rejected", rejected, rejected.status, "RejectedReply"),
+    ...others.map((other) => reply(other.name, other, other.status, `${(records.get(other.name) as { record: string }).record.replace(/Response\d*$/, "")}Reply`)),
+  ];
+  const rules = spec.rules.flatMap((rule) => {
+    if (!rule.response) return [];
+    const record = records.get(`rule:${rule.id}`)?.record ?? "";
+    return [{ id: rule.id, record, method: lowerCamel(record), status: rule.response.status, def: rule.response, reply: reply(`rule:${rule.id}`, rule.response, rule.response.status, `${record.replace(/Response\d*$/, "")}Reply`) }];
+  });
+  return { validator, owner: `${className(spec.endpoint)}${suffix}`, wire: hasBytesBody(spec) ? "byte[]" : "String", rules, rejected: replies[1] as Reply, replies };
+}
+
+/** The components of the record of a reply, in order: the status the reply gives, the body and the header values. */
+function replyComponents(reply: Reply): string[] {
+  return [...(reply.status === "default" ? ["int status"] : []), ...(reply.body ? [`${reply.body} body`] : []), ...(reply.def.headers ? ["Map<String, Object> headers"] : [])];
+}
+
+/** The reply types: the sealed interface `Reply` with a record per response, and a record per rule with a response. */
+function replyTypes(w: CodeWriter, model: Model): void {
+  const record = (reply: Reply, doc: string, implement: boolean): void => {
+    w.line(`    /** ${doc} */`);
+    w.line(`    public record ${reply.record}(${replyComponents(reply).join(", ")})${implement ? " implements Reply" : ""} {}`);
+    w.line();
+  };
+  w.line("    /** What the callback {@code accepted} returns: the reply of one response of the spec. */");
+  w.line("    public sealed interface Reply {}");
+  w.line();
+  for (const reply of model.replies) record(reply, `The reply of the response {@code ${reply.target}}${replyHolds(reply.status, Boolean(reply.body), reply.def.headers !== undefined)}.`, true);
+  for (const { reply } of model.rules) record(reply, `The reply of the response of the rule {@code ${targetParts(reply.target).name}}${replyHolds(reply.status, Boolean(reply.body), reply.def.headers !== undefined)}.`, false);
+}
+
+/** The expression of the header names of a response, each with whether the reply must give it. */
+function headerNames(def: ResponseDef): string {
+  const entries = (def.headers ?? []).map((entry) => `Map.entry(${quote(entry.name)}, ${entry.required})`);
+  return entries.length === 0 ? "Map.of()" : `Map.ofEntries(${entries.join(", ")})`;
+}
+
+/** The expression that builds the plan of the reply held by the variable `value`. */
+function planOf(reply: Reply, features: Features, value: string): string {
+  const args = [reply.status === "default" ? `${value}.status()` : String(reply.status), reply.def.schema ? quote(headerTypeOf(reply.def)) : "null", reply.body ? writtenBody(reply.def, `${value}.body()`) : "null"];
+  if (features.headers) args.push(reply.def.headers ? `${value}.headers()` : "null", headerNames(reply.def));
+  return `new Plan(${args.join(", ")})`;
+}
+
+/** The record `Plan`, and the methods that turn a reply into a plan. */
+function planMethods(w: CodeWriter, model: Model, features: Features): void {
+  const fields = ["int status", "String type", "Object body", ...(features.headers ? ["Map<String, Object> values", "Map<String, Boolean> headers"] : [])];
+  w.line(`    /** What the handler writes for a reply: the status, the content type of the body (null for none), the body${features.headers ? " and the header values with the header names of the response" : ""}. */`);
+  w.line(`    private record Plan(${fields.join(", ")}) {}`);
+  w.line();
+  w.line("    private static Plan plan(Reply reply) {");
+  w.line("        return switch (reply) {");
+  for (const reply of model.replies) w.line(`            case ${reply.record} value -> ${planOf(reply, features, "value")};`);
+  w.line("        };");
+  w.line("    }");
+  for (const { reply } of model.rules) {
+    w.line();
+    w.line(`    private static Plan plan(${reply.record} value) {`);
+    w.line(`        return ${planOf(reply, features, "value")};`);
+    w.line("    }");
+  }
+  if (features.given) {
+    w.line();
+    w.line("    /** Throws when the status of the plan is outside 100 to 599. */");
+    w.line("    private static void checkStatus(Plan plan) {");
+    w.line("        if (plan.status() < 100 || plan.status() > 599) {");
+    w.line('            throw new IllegalArgumentException("The reply has the status " + plan.status() + ". Give an integer from 100 to 599.");');
+    w.line("        }");
+    w.line("    }");
+  }
+  if (features.headers) {
+    w.line();
+    w.line("    /** The header values of the plan as text. Throws when the reply lacks a required header. */");
+    w.line("    private static Map<String, String> headerTexts(Plan plan) {");
+    w.line("        Map<String, String> texts = new LinkedHashMap<>();");
+    w.line("        for (Map.Entry<String, Boolean> header : plan.headers().entrySet()) {");
+    w.line("            Object value = plan.values() == null ? null : plan.values().get(header.getKey());");
+    w.line("            if (value != null) {");
+    w.line(`                texts.put(header.getKey(), ${features.nonText ? "value instanceof String text ? text : MAPPER.writeValueAsString(value)" : "String.valueOf(value)"});`);
+    w.line("            } else if (header.getValue()) {");
+    w.line('                throw new IllegalArgumentException("The reply lacks the header " + header.getKey() + ".");');
+    w.line("            }");
+    w.line("        }");
+    w.line("        return texts;");
+    w.line("    }");
+  }
+}
+
+/** The statements that pick the plan of the response; `call` is the expression of a callback. */
+function planStatements(model: Model, call: (method: string, args: "typed" | "plain") => string): string[] {
+  const lines = ["        Plan plan;", "        if (checked.input() != null) {", `            plan = plan(${call("accepted", "typed")});`];
+  for (const rule of model.rules) {
+    lines.push(`        } else if (${quote(rule.id)}.equals(checked.brokenRule())) {`, `            plan = plan(${call(rule.method, "plain")});`);
+  }
+  lines.push("        } else {", `            plan = plan(${call("rejected", "plain")});`, "        }");
+  if (model.replies.some((reply) => reply.status === "default")) lines.push("        checkStatus(plan);");
+  return lines;
 }
 
 const itemsOf = (spec: Spec, location: Location): Item[] => spec.items.filter((item) => item.location === location);
 const isLiteral = (item: Item): boolean => item.schema.type === "string";
 const outside = (spec: Spec): Item[] => spec.items.filter((item) => item.location !== "body");
+
+/** What the parts of a multipart body ask of the reader: the kinds of the items. */
+function partKinds(spec: Spec): { items: Array<{ item: Item; kind: "bytes" | "text" | "json" }>; arrays: boolean; bytes: boolean; text: boolean; json: boolean } {
+  const items = itemsOf(spec, "body").map((item) => {
+    const schema = partSchema(item);
+    return { item, kind: isBinary(schema) ? ("bytes" as const) : schema.type === "string" ? ("text" as const) : ("json" as const) };
+  });
+  return {
+    items,
+    arrays: items.some(({ item }) => item.schema.type === "array"),
+    bytes: items.some(({ kind }) => kind === "bytes"),
+    text: items.some(({ kind }) => kind === "text"),
+    json: items.some(({ kind }) => kind === "json"),
+  };
+}
+
+/** The imports that the reader of a multipart body needs. */
+function multipartImports(spec: Spec): string[] {
+  const kinds = partKinds(spec);
+  const names = ["java.nio.ByteBuffer", "java.nio.charset.CharacterCodingException", "java.nio.charset.CodingErrorAction", "java.nio.charset.StandardCharsets", "java.util.Base64", "java.util.Map", "java.util.regex.Pattern"];
+  if (kinds.arrays) names.push("tools.jackson.databind.node.ArrayNode");
+  return names;
+}
+
+/** The text of the lines of a multipart reader that hold a backslash, which a template string would read as an escape. */
+const MULTIPART_HELPERS = [
+  "    /** The text without the spaces and tabs around it. */",
+  "    private static String trimmed(String text) {",
+  String.raw`        return text.replaceAll("^[ \\t]+|[ \\t]+\\z", "");`,
+  "    }",
+  "",
+  "    /** The text that {@code bytes} hold in UTF-8; null for bytes that are no UTF-8 text. */",
+  "    private static String utf8(byte[] bytes) {",
+  "        try {",
+  "            return StandardCharsets.UTF_8",
+  "                .newDecoder()",
+  "                .onMalformedInput(CodingErrorAction.REPORT)",
+  "                .onUnmappableCharacter(CodingErrorAction.REPORT)",
+  "                .decode(ByteBuffer.wrap(bytes))",
+  "                .toString();",
+  "        } catch (CharacterCodingException exception) {",
+  "            return null;",
+  "        }",
+  "    }",
+  "",
+  "    /** The boundary of a multipart body, from the text of the header {@code Content-Type}, as a text with one character for each byte of its UTF-8 form. Empty where the text names another type or no boundary. */",
+  "    private static String boundaryOf(String type) {",
+  '        String[] pieces = type.split(";", -1);',
+  '        if (!sameName(trimmed(pieces[0]), "multipart/form-data")) {',
+  '            return "";',
+  "        }",
+  "        for (int i = 1; i < pieces.length; i++) {",
+  "            String piece = trimmed(pieces[i]);",
+  '            if (piece.length() >= 9 && sameName(piece.substring(0, 9), "boundary=")) {',
+  "                String boundary = piece.substring(9);",
+  String.raw`                if (boundary.length() >= 2 && boundary.startsWith("\"") && boundary.endsWith("\"")) {`,
+  "                    boundary = boundary.substring(1, boundary.length() - 1);",
+  "                }",
+  "                return new String(boundary.getBytes(StandardCharsets.UTF_8), StandardCharsets.ISO_8859_1);",
+  "            }",
+  "        }",
+  '        return "";',
+  "    }",
+  "",
+  "    /** The name of a part, from the lines of its headers: the parameter {@code name} of the first header {@code Content-Disposition}, which names {@code form-data}. Null where there is none. */",
+  "    private static String partName(String head) {",
+  String.raw`        for (String line : head.split("\r\n", -1)) {`,
+  '            String[] field = line.split(":", 2);',
+  '            if (field.length != 2 || !sameName(field[0], "content-disposition")) {',
+  "                continue;",
+  "            }",
+  '            String[] pieces = field[1].split(";", -1);',
+  '            if (!sameName(trimmed(pieces[0]), "form-data")) {',
+  "                return null;",
+  "            }",
+  "            for (int i = 1; i < pieces.length; i++) {",
+  "                String piece = trimmed(pieces[i]);",
+  String.raw`                if (piece.length() > 6 && piece.startsWith("name=\"") && piece.endsWith("\"")) {`,
+  "                    return utf8(piece.substring(6, piece.length() - 1).getBytes(StandardCharsets.ISO_8859_1));",
+  "                }",
+  "            }",
+  "            return null;",
+  "        }",
+  "        return null;",
+  "    }",
+];
+
+/** The helpers of a multipart body: the table of its items, the reader of its parts, and `read` where an item is read as JSON. */
+function multipartBlocks(spec: Spec, readDeclared: boolean): string[][] {
+  const kinds = partKinds(spec);
+  const entries = kinds.items.map(({ item, kind }) => `        Map.entry(${quote(item.name)}, new Part(${item.schema.type === "array"}, ${kind === "bytes"}, ${kind === "json"}))`);
+  const other = kinds.text || kinds.json;
+  const text = kinds.json ? (kinds.text ? "part.json() ? read(text) : MAPPER.stringNode(text)" : "read(text)") : "MAPPER.stringNode(text)";
+  const value = ["    /** The value of a part from its content; null for content that is no UTF-8 text where the item holds text. */", "    private static JsonNode partValue(Part part, byte[] content) {"];
+  const encoded = "MAPPER.stringNode(Base64.getEncoder().encodeToString(content))";
+  if (other) {
+    if (kinds.bytes) value.push("        if (part.bytes()) {", `            return ${encoded};`, "        }");
+    value.push("        String text = utf8(content);", `        return text == null ? null : ${text};`);
+  } else {
+    value.push(`        return ${encoded};`);
+  }
+  value.push("    }");
+  const place = kinds.arrays
+    ? ["            if (part.array()) {", "                (fields.has(name) ? (ArrayNode) fields.get(name) : fields.putArray(name)).add(value);", "            } else if (fields.has(name)) {", "                return null;", "            } else {", "                fields.set(name, value);", "            }"]
+    : ["            if (fields.has(name)) {", "                return null;", "            }", "            fields.set(name, value);"];
+  const reader = [
+    "    /** The fields of a multipart body; null where the body cannot be read. */",
+    "    private static ObjectNode multipart(byte[] body, String type) {",
+    "        String boundary = boundaryOf(type);",
+    "        if (boundary.isEmpty()) {",
+    "            return null;",
+    "        }",
+    "        ObjectNode fields = MAPPER.createObjectNode();",
+    String.raw`        String[] pieces = ("\r\n" + new String(body, StandardCharsets.ISO_8859_1)).split(Pattern.quote("\r\n--" + boundary), -1);`,
+    "        for (int i = 1; i < pieces.length; i++) {",
+    "            String piece = pieces[i];",
+    '            if (piece.startsWith("--")) {',
+    "                return fields;",
+    "            }",
+    String.raw`            int end = piece.indexOf("\r\n\r\n");`,
+    String.raw`            String name = piece.startsWith("\r\n") && end > 0 ? partName(piece.substring(2, end)) : null;`,
+    "            if (name == null) {",
+    "                return null;",
+    "            }",
+    "            Part part = PARTS.get(name);",
+    "            if (part == null) {",
+    "                continue;",
+    "            }",
+    "            JsonNode value = partValue(part, piece.substring(end + 4).getBytes(StandardCharsets.ISO_8859_1));",
+    ...(other ? ["            if (value == null) {", "                return null;", "            }"] : []),
+    ...place,
+    "        }",
+    "        return null;",
+    "    }",
+  ];
+  return [
+    ...(kinds.json && !readDeclared ? [READ] : []),
+    [
+      "    /** How an item of a multipart body is read: {@code array} collects one element from each part of the item, {@code bytes} gives the Base64 text of the content, and {@code json} reads the text as JSON, where a text is taken as it is. */",
+      "    private record Part(boolean array, boolean bytes, boolean json) {}",
+      "",
+      "    private static final Map<String, Part> PARTS = Map.ofEntries(",
+      ...entries.map((entry, index) => `${entry}${index < entries.length - 1 ? "," : ""}`),
+      "    );",
+    ],
+    MULTIPART_HELPERS,
+    value,
+    reader,
+  ];
+}
+
+/** The AWS Lambda reader of a multipart body or of a body of bytes. */
+function lambdaBytesBody(spec: Spec): string[] {
+  const multipart = hasMultipart(spec);
+  return [
+    multipart
+      ? "    /** The fields of the multipart body; null when the body cannot be read, a request without a body included. */"
+      : "    /** The Base64 text of the bytes of the body; null for a request without a body and for Base64 text that fails to decode. */",
+    "    private static JsonNode bodyOf(JsonNode event) {",
+    '        String text = Objects.requireNonNullElse(text(event.path("body")), "");',
+    "        byte[] bytes;",
+    '        if (event.path("isBase64Encoded").isBoolean() && event.path("isBase64Encoded").booleanValue()) {',
+    "            try {",
+    "                bytes = decode(text);",
+    "            } catch (IllegalArgumentException exception) {",
+    "                return null;",
+    "            }",
+    "        } else {",
+    "            bytes = text.getBytes(StandardCharsets.UTF_8);",
+    "        }",
+    ...(multipart
+      ? ['        return multipart(bytes, headerText(event.path("headers"), "Content-Type"));']
+      : ["        return bytes.length == 0 ? null : MAPPER.stringNode(Base64.getEncoder().encodeToString(bytes));"]),
+    "    }",
+    "",
+    "    /** Decodes Base64 text; throws when the text is malformed Base64. */",
+    "    private static byte[] decode(String text) {",
+    "        if (text.length() % 4 != 0 || !BASE64.matcher(text).matches()) {",
+    '            throw new IllegalArgumentException("malformed Base64 text");',
+    "        }",
+    "        return Base64.getDecoder().decode(text);",
+    "    }",
+  ];
+}
+
+/** The Azure Functions reader of a multipart body or of a body of bytes. */
+function azureBytesBody(spec: Spec): string[] {
+  const multipart = hasMultipart(spec);
+  return [
+    multipart
+      ? "    /** The fields of the multipart body; null when the body cannot be read, a request without a body included. */"
+      : "    /** The Base64 text of the bytes of the body; null for a request without a body. */",
+    "    private static JsonNode bodyOf(HttpRequestMessage<Optional<byte[]>> request) {",
+    "        Optional<byte[]> body = request.getBody();",
+    "        byte[] bytes = body == null ? new byte[0] : body.orElse(new byte[0]);",
+    ...(multipart
+      ? ['        return multipart(bytes, headerText(request.getHeaders(), "Content-Type"));']
+      : ["        return bytes.length == 0 ? null : MAPPER.stringNode(Base64.getEncoder().encodeToString(bytes));"]),
+    "    }",
+  ];
+}
+
+/** The method of the AWS Lambda handler that puts the body of a response: bytes as Base64 text, text as it is, and any other value as JSON. */
+function lambdaPutBody(forms: { json: boolean; text: boolean; binary: boolean }): string[] {
+  const json = "MAPPER.writeValueAsString(body)";
+  const text = forms.text ? (forms.json ? `body instanceof String text ? text : ${json}` : "(String) body") : json;
+  return [
+    "    /** Puts the body of a response: bytes as Base64 text, text as it is, and any other value as JSON. */",
+    "    private static void putBody(ObjectNode response, Object body) {",
+    ...(forms.binary && !forms.text && !forms.json
+      ? ['        response.put("body", Base64.getEncoder().encodeToString((byte[]) body));', '        response.put("isBase64Encoded", true);']
+      : forms.binary
+        ? [
+            "        if (body instanceof byte[] bytes) {",
+            '            response.put("body", Base64.getEncoder().encodeToString(bytes));',
+            '            response.put("isBase64Encoded", true);',
+            "        } else {",
+            `            response.put("body", ${text});`,
+            "        }",
+          ]
+        : [`        response.put("body", ${text});`]),
+    "    }",
+  ];
+}
 
 const MAPPER = [
   "    private static final ObjectMapper MAPPER =",
@@ -103,29 +465,444 @@ const SAME_NAME = [
   "    }",
 ];
 
-/** The statements that fill the objects `pathItems`, `queryItems` and `headerItems` of the validator input. */
-function itemStatements(spec: Spec, expression: (item: Item) => string): string[] {
+/** The statements that fill the objects `pathItems`, `queryItems`, `headerItems` and `cookieItems` of the validator input. `pairs` is the expression of the pairs of the query and `cookies` that of the texts of the cookies. */
+function itemStatements(spec: Spec, expression: (item: Item) => string, pairs: string, cookies: string): string[] {
   const lines: string[] = [];
+  const styles = stylesOf(spec);
   for (const location of spec.locations) {
     if (location === "body") continue;
     lines.push(`        ObjectNode ${location}Items = input.putObject(${quote(location)});`);
+    if (location === "query" && styles.paired) lines.push(`        List<Pair> pairs = ${pairs};`);
+    if (location === "cookie") lines.push(`        Map<String, String> cookies = ${cookies};`);
     for (const item of itemsOf(spec, location)) {
-      lines.push(`        ${isLiteral(item) ? "putText" : "putJson"}(${location}Items, ${quote(item.name)}, ${expression(item)});`);
+      if (item.style !== undefined) lines.push(...styledStatements(item, expression(item)));
+      else lines.push(`        ${isLiteral(item) ? "putText" : "putJson"}(${location}Items, ${quote(item.name)}, ${expression(item)});`);
     }
   }
   return lines;
 }
 
+/** The arguments of `shape` after `json` for a value of `schema`, or `undefined` when no place under it is read as JSON or holds such a place. */
+function shapeParts(schema: Schema): string[] | undefined {
+  const items = schema.type === "array" ? shapeOf(schema.items) : undefined;
+  const other = schema.type === "object" && typeof schema.additionalProperties === "object" ? shapeOf(schema.additionalProperties) : undefined;
+  const properties = schema.type === "object" ? propertyShapes(schema.properties, other !== undefined) : undefined;
+  if (items === undefined && properties === undefined && other === undefined) return undefined;
+  return [items ?? "null", properties ?? "Map.of()", other ?? "null"];
+}
+
+/** The name of the constant that holds the shape of a definition. */
+const shapeName = (definition: string): string => `${definition}Shape`;
+
+/** The Java expression of the shape of a value of `schema` besides its `json` mark, or `undefined` for a string, whose text is read as received. A definition has one shape, which every place that refers to it holds. */
+function shapeOf(schema: Schema): string | undefined {
+  if (schema.type === "string") return undefined;
+  if (schema.definition !== undefined) return shapeName(schema.definition);
+  const parts = shapeParts(schema);
+  return parts === undefined ? "AS_JSON" : `shape(true, ${parts.join(", ")})`;
+}
+
+/**
+ * The Java expression of the map of the shapes of the named schemas whose texts are read as JSON, or `undefined` when
+ * there is none. With `all`, a string has an entry too: the other properties of its object are read as JSON.
+ */
+function propertyShapes(properties: Array<{ name: string; schema: Schema }>, all = false): string | undefined {
+  const shapes = properties.flatMap((property) => {
+    const shape = shapeOf(property.schema) ?? (all ? "AS_TEXT" : undefined);
+    return shape === undefined ? [] : [`Map.entry(${quote(property.name)}, ${shape})`];
+  });
+  return shapes.length === 0 ? undefined : `Map.ofEntries(${shapes.join(", ")})`;
+}
+
+/** The expression of the shape of the body fields. */
+function bodyShape(spec: Spec): string {
+  return `shape(false, null, ${propertyShapes(itemsOf(spec, "body")) ?? "Map.of()"}, null)`;
+}
+
+/** The statements that put the value of a query item with a style into `queryItems`; `find` is the expression of the one text of the item. */
+function styledStatements(item: Item, find: string): string[] {
+  const name = quote(item.name);
+  const elements = styleElement(item);
+  const element = (text: string): string => (elements.type === "string" ? text : `read(${text})`);
+  if (item.style === "deepObject") {
+    return [
+      "        {",
+      "            List<Pair> own = new ArrayList<>();",
+      "            for (Pair pair : pairs) {",
+      `                if (steps(pair.name()).get(0).equals(${name})) {`,
+      "                    own.add(pair);",
+      "                }",
+      "            }",
+      "            if (!own.isEmpty()) {",
+      `                ObjectNode held = fields(own, shape(false, null, ${propertyShapes([item]) as string}, null));`,
+      "                if (held == null) {",
+      `                    queryItems.put(${name}, own.get(0).text());`,
+      "                } else {",
+      `                    queryItems.set(${name}, held.get(${name}));`,
+      "                }",
+      "            }",
+      "        }",
+    ];
+  }
+  if (item.style === "form") {
+    return [
+      "        {",
+      "            ArrayNode elements = MAPPER.createArrayNode();",
+      "            for (Pair pair : pairs) {",
+      `                if (pair.name().equals(${name})) {`,
+      `                    elements.add(${element("pair.text()")});`,
+      "                }",
+      "            }",
+      "            if (!elements.isEmpty()) {",
+      `                queryItems.set(${name}, elements);`,
+      "            }",
+      "        }",
+    ];
+  }
+  return [
+    "        {",
+    `            String text = ${find};`,
+    "            if (text != null) {",
+    `                ArrayNode elements = queryItems.putArray(${name});`,
+    "                if (!text.isEmpty()) {",
+    '                    for (String element : text.split(",", -1)) {',
+    `                        elements.add(${element("element")});`,
+    "                    }",
+    "                }",
+    "            }",
+    "        }",
+  ];
+}
+
+const READ = [
+  "    /** Reads {@code text} as JSON; text that fails to parse as JSON stays a string. */",
+  "    private static JsonNode read(String text) {",
+  "        JsonNode parsed = parse(text);",
+  "        return parsed == null ? MAPPER.stringNode(text) : parsed;",
+  "    }",
+];
+
+/** The reader of the `Cookie` header text, from the parts that the platform gives. */
+const COOKIE_TEXTS = [
+  "    /** The text of each cookie in {@code parts} of the {@code Cookie} header. A part without \"=\" holds no cookie, and the last text wins for a name written twice. */",
+  "    private static Map<String, String> cookieTexts(List<String> parts) {",
+  "        Map<String, String> texts = new HashMap<>();",
+  "        for (String part : parts) {",
+  '            String pair = part.replaceAll("^[ \\t]+|[ \\t]+$", "");',
+  '            String[] cookie = pair.split("=", 2);',
+  "            if (cookie.length == 2) {",
+  "                texts.put(cookie[0], cookie[1]);",
+  "            }",
+  "        }",
+  "        return texts;",
+  "    }",
+];
+
+const COOKIE_PARTS_LAMBDA = [
+  "    /** The parts of the cookies: the list {@code cookies} of payload version 2.0, else the {@code Cookie} header of version 1.0 split at \";\". */",
+  "    private static List<String> cookieParts(JsonNode event) {",
+  '        if (event.has("cookies")) {',
+  "            List<String> parts = new ArrayList<>();",
+  '            for (JsonNode part : event.get("cookies").values()) {',
+  "                parts.add(part.asString());",
+  "            }",
+  "            return parts;",
+  "        }",
+  '        return List.of(headerText(event.path("headers"), "Cookie").split(";"));',
+  "    }",
+];
+
+/** The reader of the {@code Cookie} header where an item of the header is read too: a request without the header has no parts. */
+const COOKIE_PARTS_LAMBDA_ITEMS = COOKIE_PARTS_LAMBDA.flatMap((line) =>
+  line.includes('return List.of(headerText(')
+    ? ['        String header = headerText(event.path("headers"), "Cookie");', '        return header == null ? List.of() : List.of(header.split(";"));']
+    : [line],
+);
+
+const COOKIE_PARTS_AZURE = [
+  '    /** The parts of the {@code Cookie} header of the request, split at ";". */',
+  "    private static List<String> cookieParts(HttpRequestMessage<Optional<String>> request) {",
+  '        return List.of(headerText(request.getHeaders(), "Cookie").split(";"));',
+  "    }",
+];
+
+const COOKIE_PARTS_AZURE_ITEMS = COOKIE_PARTS_AZURE.flatMap((line) =>
+  line.includes('return List.of(headerText(')
+    ? ['        String header = headerText(request.getHeaders(), "Cookie");', '        return header == null ? List.of() : List.of(header.split(";"));']
+    : [line],
+);
+
+const PAIR = ["    /** A name and a text of a query or of form text, after decoding. */", "    private record Pair(String name, String text) {}"];
+
+const QUERY_PAIRS_LAMBDA = [
+  "    /** The pairs of the query: from the query text of payload version 2.0, else from the lists of version 1.0. */",
+  "    private static List<Pair> queryPairs(JsonNode event) {",
+  '        if (event.has("rawQueryString")) {',
+  '            return rawPairs(event.get("rawQueryString").asString());',
+  "        }",
+  "        List<Pair> pairs = new ArrayList<>();",
+  '        for (Map.Entry<String, JsonNode> entry : event.path("multiValueQueryStringParameters").properties()) {',
+  "            for (JsonNode text : entry.getValue().values()) {",
+  "                pairs.add(new Pair(entry.getKey(), text.asString()));",
+  "            }",
+  "        }",
+  "        return pairs;",
+  "    }",
+];
+
+const QUERY_PAIRS_AZURE = [
+  "    /** The pairs of the query of the request. */",
+  "    private static List<Pair> queryPairs(HttpRequestMessage<Optional<String>> request) {",
+  "        String raw = request.getUri().getRawQuery();",
+  "        return raw == null ? List.of() : rawPairs(raw);",
+  "    }",
+];
+
+const RAW_PAIRS = [
+  '    /** The pairs of query text: a part splits at its first "=" and each side is decoded as URL text. An empty part is left out. */',
+  "    private static List<Pair> rawPairs(String raw) {",
+  "        List<Pair> pairs = new ArrayList<>();",
+  '        for (String part : raw.split("&")) {',
+  "            if (!part.isEmpty()) {",
+  '                String[] sides = part.split("=", 2);',
+  '                pairs.add(new Pair(urlDecoded(sides[0]), sides.length == 2 ? urlDecoded(sides[1]) : ""));',
+  "            }",
+  "        }",
+  "        return pairs;",
+  "    }",
+  "",
+  "    /** The text decoded as URL text. A percent sign that two hexadecimal digits do not follow stays a percent sign. */",
+  "    private static String urlDecoded(String text) {",
+  '        return URLDecoder.decode(text.replaceAll("%(?![0-9A-Fa-f]{2})", "%25"), StandardCharsets.UTF_8);',
+  "    }",
+];
+
+/** The class that stands for the record `Shape` where a shape holds itself: a record cannot be filled after it is made. */
+const CYCLIC_SHAPE = [
+  "    private static final class Shape {",
+  "        private final boolean json;",
+  "        private Shape items;",
+  "        private Map<String, Shape> properties;",
+  "        private Shape other;",
+  "",
+  "        private Shape(boolean json, Shape items, Map<String, Shape> properties, Shape other) {",
+  "            this.json = json;",
+  "            this.items = items;",
+  "            this.properties = properties;",
+  "            this.other = other;",
+  "        }",
+  "",
+  "        boolean json() {",
+  "            return json;",
+  "        }",
+  "",
+  "        Shape items() {",
+  "            return items;",
+  "        }",
+  "",
+  "        Map<String, Shape> properties() {",
+  "            return properties;",
+  "        }",
+  "",
+  "        Shape other() {",
+  "            return other;",
+  "        }",
+  "    }",
+];
+
+/** The helpers of the decoding rule that builds a value from the pairs of a query or of a body. */
+const FIELDS = [
+  "    /** How the texts under a place are read: as JSON with {@code json}, else as received. {@code items}, {@code properties} and {@code other} hold the shapes of the places under an array and an object that are read as JSON or hold such a place. */",
+  "    private record Shape(boolean json, Shape items, Map<String, Shape> properties, Shape other) {}",
+  "",
+  "    /** The shape of a place whose text is read as received. */",
+  "    private static final Shape AS_TEXT = shape(false, null, Map.of(), null);",
+  "",
+  "    private static Shape shape(boolean json, Shape items, Map<String, Shape> properties, Shape other) {",
+  "        return new Shape(json, items, properties, other);",
+  "    }",
+  "",
+  "    /** A text, or the places under an object or an array. */",
+  "    private sealed interface Node permits Text, Branch {}",
+  "",
+  "    private record Text(String text) implements Node {}",
+  "",
+  "    private record Branch(boolean array, Map<String, Node> children) implements Node {}",
+  "",
+  String.raw`    private static final Pattern BRACKETED = Pattern.compile("([^\\[\\]]+)((?:\\[[^\\[\\]]*\\])*)");`,
+  '    private static final Pattern INDEX = Pattern.compile("(?:0|[1-9][0-9]*)?");',
+  "",
+  "    /** The steps of a name: {@code a[b][]} gives {@code a}, {@code b} and the empty step. A name outside the bracket form is one step. */",
+  "    private static List<String> steps(String name) {",
+  "        Matcher match = BRACKETED.matcher(name);",
+  "        if (!match.matches() || match.group(2).isEmpty()) {",
+  "            return List.of(name);",
+  "        }",
+  "        List<String> steps = new ArrayList<>();",
+  "        steps.add(match.group(1));",
+  "        String inner = match.group(2);",
+  String.raw`        steps.addAll(List.of(inner.substring(1, inner.length() - 1).split("\\]\\[", -1)));`,
+  "        return steps;",
+  "    }",
+  "",
+  "    /** Puts {@code text} at the place that {@code path} leads to under {@code root}. Returns false for a place that holds a value already or a value of another kind. */",
+  "    private static boolean place(Map<String, Node> root, List<String> path, String text) {",
+  "        Map<String, Node> holder = root;",
+  "        String key = path.get(0);",
+  "        for (String step : path.subList(1, path.size())) {",
+  "            boolean array = INDEX.matcher(step).matches();",
+  "            Node next = holder.computeIfAbsent(key, ignored -> new Branch(array, new LinkedHashMap<>()));",
+  "            if (!(next instanceof Branch branch) || branch.array() != array) {",
+  "                return false;",
+  "            }",
+  "            holder = branch.children();",
+  "            // An empty step stands for the next element of the array.",
+  "            key = step.isEmpty() ? String.valueOf(holder.size()) : step;",
+  "        }",
+  "        return holder.putIfAbsent(key, new Text(text)) == null;",
+  "    }",
+  "",
+  "    /** Whether each array at or under {@code node} holds its elements under the indices from 0 on. */",
+  "    private static boolean whole(Node node) {",
+  "        if (!(node instanceof Branch branch)) {",
+  "            return true;",
+  "        }",
+  "        int index = 0;",
+  "        for (Node child : branch.children().values()) {",
+  "            if ((branch.array() && !branch.children().containsKey(String.valueOf(index))) || !whole(child)) {",
+  "                return false;",
+  "            }",
+  "            index++;",
+  "        }",
+  "        return true;",
+  "    }",
+  "",
+  "    /** The value of {@code node}: a text is read by {@code shape}, and the places under an array or an object by the shapes that {@code shape} holds for them. */",
+  "    private static JsonNode valueOf(Node node, Shape shape) {",
+  "        if (node instanceof Text leaf) {",
+  "            return shape.json() ? read(leaf.text()) : MAPPER.stringNode(leaf.text());",
+  "        }",
+  "        Branch branch = (Branch) node;",
+  "        if (branch.array()) {",
+  "            ArrayNode elements = MAPPER.createArrayNode();",
+  "            Shape items = Objects.requireNonNullElse(shape.items(), AS_TEXT);",
+  "            for (int i = 0; i < branch.children().size(); i++) {",
+  "                elements.add(valueOf(branch.children().get(String.valueOf(i)), items));",
+  "            }",
+  "            return elements;",
+  "        }",
+  "        ObjectNode properties = MAPPER.createObjectNode();",
+  "        Shape other = Objects.requireNonNullElse(shape.other(), AS_TEXT);",
+  "        for (Map.Entry<String, Node> child : branch.children().entrySet()) {",
+  "            properties.set(child.getKey(), valueOf(child.getValue(), shape.properties().getOrDefault(child.getKey(), other)));",
+  "        }",
+  "        return properties;",
+  "    }",
+  "",
+  "    /** The value of the fields that {@code pairs} hold, read by {@code shape}; null when the decoding rule cannot read the pairs. */",
+  "    private static ObjectNode fields(List<Pair> pairs, Shape shape) {",
+  "        Branch root = new Branch(false, new LinkedHashMap<>());",
+  "        for (Pair pair : pairs) {",
+  "            if (!place(root.children(), steps(pair.name()), pair.text())) {",
+  "                return null;",
+  "            }",
+  "        }",
+  "        return whole(root) ? (ObjectNode) valueOf(root, shape) : null;",
+  "    }",
+];
+
+const FORM_PAIRS = [
+  '    /** The pairs of form text: a part splits at its first "=". An empty part is left out. Throws for a broken percent sequence and for bytes that are no UTF-8. */',
+  "    private static List<Pair> formPairs(String text) throws CharacterCodingException {",
+  "        List<Pair> pairs = new ArrayList<>();",
+  '        for (String part : text.split("&")) {',
+  "            if (!part.isEmpty()) {",
+  '                String[] sides = part.split("=", 2);',
+  '                pairs.add(new Pair(formText(sides[0]), sides.length == 2 ? formText(sides[1]) : ""));',
+  "            }",
+  "        }",
+  "        return pairs;",
+  "    }",
+  "",
+  '    private static final Pattern PERCENT = Pattern.compile("%([0-9A-Fa-f]{2})|[^%]+|%");',
+  "",
+  '    /** The text of one side of a pair: "+" is a space and a percent sequence is a byte of UTF-8 text. */',
+  "    private static String formText(String piece) throws CharacterCodingException {",
+  "        ByteArrayOutputStream bytes = new ByteArrayOutputStream();",
+  "        Matcher part = PERCENT.matcher(piece);",
+  "        while (part.find()) {",
+  "            if (part.group(1) != null) {",
+  "                bytes.write(Integer.parseInt(part.group(1), 16));",
+  '            } else if (part.group().equals("%")) {',
+  '                throw new IllegalArgumentException("broken percent sequence");',
+  "            } else {",
+  "                bytes.writeBytes(part.group().replace('+', ' ').getBytes(StandardCharsets.UTF_8));",
+  "            }",
+  "        }",
+  "        return StandardCharsets.UTF_8",
+  "            .newDecoder()",
+  "            .onMalformedInput(CodingErrorAction.REPORT)",
+  "            .onUnmappableCharacter(CodingErrorAction.REPORT)",
+  "            .decode(ByteBuffer.wrap(bytes.toByteArray()))",
+  "            .toString();",
+  "    }",
+];
+
+/** The helpers of the query items with a style and of a form body, each in the specs that use it. `queryPairs` is the platform's reader of the pairs of the query. */
+function styleHelpers(spec: Spec, queryPairs: string[]): string[][] {
+  const styles = stylesOf(spec);
+  const blocks: string[][] = [];
+  const body = styles.form ? bodyShape(spec) : "";
+  if (styles.read) blocks.push(READ);
+  if (styles.paired || styles.form) blocks.push(PAIR);
+  if (styles.paired) blocks.push(queryPairs, RAW_PAIRS);
+  if (styles.fields) {
+    const shaped = shapedDefinitions(spec);
+    const parts = shaped.map((schema) => shapeParts(schema));
+    const shapes = [...styles.items.filter((item) => item.style === "deepObject").map((item) => shapeOf(item.schema)), ...(styles.form ? [body] : []), ...parts.map((part) => part?.join(" "))].join(" ");
+    const json = /\bAS_JSON\b/.test(shapes);
+    blocks.push([FIELDS[0] as string, ...(shaped.length > 0 ? CYCLIC_SHAPE : [FIELDS[1] as string]), ...FIELDS.slice(2, 5), ...(json ? ["", "    /** The shape of a place whose text is read as JSON. */", "    private static final Shape AS_JSON = shape(true, null, Map.of(), null);"] : []), ...FIELDS.slice(5)]);
+    if (shaped.length > 0) {
+      // A definition that refers to itself needs its shape before the places under it have theirs, so each shape is filled once all exist.
+      const fields = ["items", "properties", "other"];
+      const filled = shaped.flatMap((schema, index) =>
+        fields.flatMap((field, at) => {
+          const value = parts[index]?.[at];
+          return value === undefined || value === "null" || value === "Map.of()" ? [] : [`        ${shapeName(schema.definition as string)}.${field} = ${value};`];
+        }),
+      );
+      blocks.push([...shaped.map((schema) => `    private static final Shape ${shapeName(schema.definition as string)} = shape(true, null, Map.of(), null);`), "", "    static {", ...filled, "    }"]);
+    }
+  }
+  if (styles.form) blocks.push([`    private static final Shape BODY = ${body};`], FORM_PAIRS);
+  return blocks;
+}
+
+/** The imports that the code of the query styles and of the form body needs. */
+function styleImports(spec: Spec): string[] {
+  const styles = stylesOf(spec);
+  const names: string[] = [];
+  if (styles.arrays) names.push("tools.jackson.databind.node.ArrayNode");
+  if (styles.paired || styles.form) names.push("java.util.ArrayList", "java.util.List");
+  if (styles.paired) names.push("java.net.URLDecoder", "java.nio.charset.StandardCharsets", "java.util.Map");
+  if (styles.fields) names.push("java.util.ArrayList", "java.util.LinkedHashMap", "java.util.List", "java.util.Map", "java.util.Objects", "java.util.regex.Matcher", "java.util.regex.Pattern");
+  if (styles.form) names.push("java.io.ByteArrayOutputStream", "java.nio.ByteBuffer", "java.nio.charset.CharacterCodingException", "java.nio.charset.CodingErrorAction", "java.nio.charset.StandardCharsets");
+  return names;
+}
+
 /** The statements that pick the status and the body of the response; `call` is the expression of a callback. */
 function answerStatements(spec: Spec, model: Model, call: (method: string, args: "typed" | "plain") => string): string[] {
-  const lines = ["        int status;", "        Object value;", "        if (checked.input() != null) {"];
-  lines.push(`            status = ${spec.output.accepted.status};`, `            value = ${call("accepted", "typed")};`);
+  const typed = featuresOf(spec).typed;
+  const type = (def: ResponseDef): string[] => (typed ? [`            type = ${quote(headerTypeOf(def))};`] : []);
+  const given = (def: ResponseDef, method: string, args: "typed" | "plain"): string => `            value = ${writtenBody(def, call(method, args))};`;
+  const lines = ["        int status;", ...(typed ? ["        String type;"] : []), "        Object value;", "        if (checked.input() != null) {"];
+  lines.push(`            status = ${spec.output.accepted.status};`, ...type(spec.output.accepted), given(spec.output.accepted, "accepted", "typed"));
   for (const rule of model.rules) {
     lines.push(`        } else if (${quote(rule.id)}.equals(checked.brokenRule())) {`);
-    lines.push(`            status = ${rule.status};`, `            value = ${call(rule.method, "plain")};`);
+    lines.push(`            status = ${rule.status};`, ...type(rule.def), given(rule.def, rule.method, "plain"));
   }
   lines.push("        } else {");
-  lines.push(`            status = ${spec.output.rejected.status};`, `            value = ${call("rejected", "plain")};`, "        }");
+  lines.push(`            status = ${spec.output.rejected.status};`, ...type(spec.output.rejected), given(spec.output.rejected, "rejected", "plain"), "        }");
   return lines;
 }
 
@@ -135,12 +912,27 @@ function sortedImports(w: CodeWriter, imports: Iterable<string>): void {
 }
 
 const BODY_DOC = "    /** The JSON value of the body: an empty object for a request without a body, null when the text fails to parse as JSON. */";
+const ROOT_BODY_DOC = "    /** The JSON value of the body; null for a request without a body and when the text fails to parse as JSON. */";
+const FORM_BODY_DOC = "    /** The fields of the form text of the body: an empty object for a request without a body, null when the decoding rule cannot read the text. */";
 
 function lambdaFile(spec: Spec): GeneratedFile {
   const model = names(spec, "AwsLambda");
   const { validator, owner } = model;
+  const replies = hasReplies(spec);
+  const features = featuresOf(spec);
+  const styles = stylesOf(spec);
   const hasBody = spec.locations.includes("body");
-  const hasHeader = itemsOf(spec, "header").length > 0;
+  const hasHeaderItems = itemsOf(spec, "header").length > 0;
+  const hasHeader = hasHeaderItems || hasMultipart(spec);
+  const hasCookie = itemsOf(spec, "cookie").length > 0;
+  const root = rootItem(spec) !== undefined;
+  // The empty object fails a required item as a missing body does, so no branch gives it.
+  const requiredBody = itemsOf(spec, "body").some((item) => item.required);
+  const bytes = hasBytesBody(spec);
+  const forms = bodyForms(spec);
+  const written = forms.text || forms.binary;
+  // The item readers and the body reader call `text`; a spec with a styled item or a form body may have none.
+  const textUsed = outside(spec).some((item) => item.style === undefined || item.style === "csv") || hasBody;
   const imports = new Set([
     "com.amazonaws.services.lambda.runtime.Context",
     "com.amazonaws.services.lambda.runtime.RequestStreamHandler",
@@ -149,14 +941,21 @@ function lambdaFile(spec: Spec): GeneratedFile {
     "java.io.OutputStream",
     ...MAPPER_IMPORTS,
   ]);
-  if (hasHeader) imports.add("java.util.Map");
+  if (hasHeader || hasCookie || features.headers) imports.add("java.util.Map");
+  if (hasCookie) for (const name of ["java.util.ArrayList", "java.util.HashMap", "java.util.List"]) imports.add(name);
+  if (replies && features.headers) imports.add("java.util.LinkedHashMap");
+  if (root || requiredBody || bytes) imports.add("java.util.Objects");
+  if (forms.binary) imports.add("java.util.Base64");
   if (hasBody) {
-    for (const name of ["java.nio.ByteBuffer", "java.nio.charset.CharacterCodingException", "java.nio.charset.CodingErrorAction", "java.nio.charset.StandardCharsets"]) imports.add(name);
-    for (const name of ["java.util.Base64", "java.util.regex.Pattern"]) imports.add(name);
+    for (const name of ["java.nio.charset.StandardCharsets", "java.util.Base64", "java.util.regex.Pattern"]) imports.add(name);
+    if (!isBinaryBody(spec)) for (const name of ["java.nio.ByteBuffer", "java.nio.charset.CharacterCodingException", "java.nio.charset.CodingErrorAction"]) imports.add(name);
   }
+  if (hasMultipart(spec)) for (const name of multipartImports(spec)) imports.add(name);
+  for (const name of styleImports(spec)) imports.add(name);
 
   const key = { path: "pathParameters", query: "queryStringParameters", header: "headers" } as const;
   const expression = (item: Item): string => {
+    if (item.location === "cookie") return `cookies.get(${quote(item.name)})`;
     const source = `event.path(${quote(key[item.location as keyof typeof key])})`;
     return item.location === "header" ? `headerText(${source}, ${quote(item.name)})` : `text(${source}.path(${quote(item.name)}))`;
   };
@@ -174,22 +973,24 @@ function lambdaFile(spec: Spec): GeneratedFile {
   w.line(`public abstract class ${owner} implements RequestStreamHandler {`);
   w.block(MAPPER);
   w.line();
-  w.line(`    /** Returns the body of status ${spec.output.accepted.status}, for an input that the validator accepts. */`);
-  w.line(`    protected abstract ${validator}.Accepted accepted(${validator}.Input input, JsonNode event, Context context);`);
+  if (replies) replyTypes(w, model);
+  const noun = replies ? "reply" : "body";
+  w.line(replies ? "    /** Returns the reply of one response of the spec, for an input that the validator accepts. */" : `    /** Returns the body of status ${spec.output.accepted.status}, for an input that the validator accepts. */`);
+  w.line(`    protected abstract ${replies ? "Reply" : bodyType(validator, spec.output.accepted, "Accepted")} accepted(${validator}.Input input, JsonNode event, Context context);`);
   w.line();
-  w.line(`    /** Returns the body of status ${spec.output.rejected.status}, for an input that the validator rejects. */`);
-  w.line(`    protected abstract ${validator}.Rejected rejected(JsonNode event, Context context);`);
+  w.line(`    /** Returns the ${noun} of status ${spec.output.rejected.status}, for an input that the validator rejects. */`);
+  w.line(`    protected abstract ${replies ? model.rejected.record : bodyType(validator, spec.output.rejected, "Rejected")} rejected(JsonNode event, Context context);`);
   for (const rule of model.rules) {
     w.line();
-    w.line(`    /** Returns the body of status ${rule.status}, for an input that breaks the rule of this response. */`);
-    w.line(`    protected abstract ${validator}.${rule.record} ${rule.method}(JsonNode event, Context context);`);
+    w.line(`    /** Returns the ${noun} of status ${rule.status}, for an input that breaks the rule of this response. */`);
+    w.line(`    protected abstract ${replies ? rule.reply.record : bodyType(validator, rule.def, rule.record)} ${rule.method}(JsonNode event, Context context);`);
   }
   w.line();
   w.line("    @Override");
   w.line("    public final void handleRequest(InputStream stream, OutputStream output, Context context) throws IOException {");
   w.line("        JsonNode event = MAPPER.readTree(stream);");
   w.line("        ObjectNode input = MAPPER.createObjectNode();");
-  w.block(itemStatements(spec, expression));
+  w.block(itemStatements(spec, expression, "queryPairs(event)", "cookieTexts(cookieParts(event))"));
   if (hasBody) {
     w.line("        JsonNode body = bodyOf(event);");
     w.line("        if (body != null) {");
@@ -197,65 +998,124 @@ function lambdaFile(spec: Spec): GeneratedFile {
     w.line("        }");
   }
   w.line(`        ${validator}.Checked checked = ${validator}.check(input);`);
-  w.block(
-    answerStatements(spec, model, (method, args) => (args === "typed" ? `${method}(checked.input(), event, context)` : `${method}(event, context)`)),
-  );
-  w.line("        ObjectNode response = MAPPER.createObjectNode();");
-  w.line('        response.put("statusCode", status);');
-  w.line('        response.putObject("headers").put("content-type", "application/json");');
-  w.line('        response.put("body", MAPPER.writeValueAsString(value));');
+  const callback = (method: string, args: "typed" | "plain"): string => (args === "typed" ? `${method}(checked.input(), event, context)` : `${method}(event, context)`);
+  if (replies) {
+    w.block(planStatements(model, callback));
+    w.line("        ObjectNode response = MAPPER.createObjectNode();");
+    w.line('        response.put("statusCode", plan.status());');
+    w.line('        ObjectNode headers = response.putObject("headers");');
+    if (features.bodiless) {
+      w.line("        if (plan.type() != null) {");
+      w.line('            headers.put("content-type", plan.type());');
+      w.line(`            ${written ? "putBody(response, plan.body());" : 'response.put("body", MAPPER.writeValueAsString(plan.body()));'}`);
+      w.line("        } else {");
+      w.line('            response.put("body", "");');
+      w.line("        }");
+    } else {
+      w.line('        headers.put("content-type", plan.type());');
+      w.line(`        ${written ? "putBody(response, plan.body());" : 'response.put("body", MAPPER.writeValueAsString(plan.body()));'}`);
+    }
+    if (features.headers) {
+      w.line("        for (Map.Entry<String, String> header : headerTexts(plan).entrySet()) {");
+      w.line("            headers.put(header.getKey(), header.getValue());");
+      w.line("        }");
+    }
+  } else {
+    w.block(answerStatements(spec, model, callback));
+    w.line("        ObjectNode response = MAPPER.createObjectNode();");
+    w.line('        response.put("statusCode", status);');
+    w.line(`        response.putObject("headers").put("content-type", ${features.typed ? "type" : '"application/json"'});`);
+    w.line(`        ${written ? "putBody(response, value);" : 'response.put("body", MAPPER.writeValueAsString(value));'}`);
+  }
   w.line("        output.write(MAPPER.writeValueAsBytes(response));");
   w.line("    }");
-  w.line();
-  w.line("    /** The text of a string value of the event; null for any other value. */");
-  w.line("    private static String text(JsonNode value) {");
-  w.line("        return value.isString() ? value.stringValue() : null;");
-  w.line("    }");
-  if (hasHeader) {
+  if (replies) {
     w.line();
-    w.line("    /** The text of the first header whose name equals {@code name} without regard to ASCII case. */");
+    planMethods(w, model, features);
+  }
+  if (written) {
+    w.line();
+    w.block(lambdaPutBody(forms));
+  }
+  if (!hasStyles(spec) || textUsed) {
+    w.line();
+    w.line("    /** The text of a string value of the event; null for any other value. */");
+    w.line("    private static String text(JsonNode value) {");
+    w.line("        return value.isString() ? value.stringValue() : null;");
+    w.line("    }");
+  }
+  if (hasCookie) {
+    w.line();
+    w.block(hasHeaderItems ? COOKIE_PARTS_LAMBDA_ITEMS : COOKIE_PARTS_LAMBDA);
+    w.line();
+    w.block(COOKIE_TEXTS);
+  }
+  if (hasHeader || hasCookie) {
+    w.line();
+    w.line(`    /** The text of the first header whose name equals {@code name} without regard to ASCII case${hasHeaderItems ? "" : "; the empty text where there is none"}. */`);
     w.line("    private static String headerText(JsonNode headers, String name) {");
     w.line("        for (Map.Entry<String, JsonNode> entry : headers.properties()) {");
     w.line("            if (sameName(entry.getKey(), name)) {");
-    w.line("                return text(entry.getValue());");
+    w.line(`                return ${hasHeaderItems ? "text(entry.getValue())" : "entry.getValue().asString()"};`);
     w.line("            }");
     w.line("        }");
-    w.line("        return null;");
+    w.line(`        return ${hasHeaderItems ? "null" : '""'};`);
     w.line("    }");
     w.line();
     w.block(SAME_NAME);
   }
-  if (outside(spec).some(isLiteral)) {
+  const plain = outside(spec).filter((item) => item.style === undefined);
+  if (plain.some(isLiteral)) {
     w.line();
     w.block(PUT_TEXT);
   }
-  if (outside(spec).some((item) => !isLiteral(item))) {
+  if (plain.some((item) => !isLiteral(item))) {
     w.line();
     w.block(PUT_JSON);
   }
-  if (hasBody || outside(spec).some((item) => !isLiteral(item))) {
+  if ((hasBody && !styles.form && !bytes) || plain.some((item) => !isLiteral(item)) || styles.read || (hasMultipart(spec) && partKinds(spec).json)) {
     w.line();
     w.block(PARSE);
   }
+  for (const block of [...styleHelpers(spec, QUERY_PAIRS_LAMBDA), ...(hasMultipart(spec) ? multipartBlocks(spec, styles.read) : [])]) {
+    w.line();
+    w.block(block);
+  }
   if (hasBody) {
+    const form = styles.form;
     w.line();
     w.line('    private static final Pattern BASE64 = Pattern.compile("[A-Za-z0-9+/]*={0,2}");');
     w.line();
-    w.block([
-      BODY_DOC,
+    if (bytes) w.block(lambdaBytesBody(spec));
+    else w.block([
+      form ? FORM_BODY_DOC : root || requiredBody ? ROOT_BODY_DOC : BODY_DOC,
       "    private static JsonNode bodyOf(JsonNode event) {",
-      '        String text = text(event.path("body"));',
-      "        if (text == null || text.isEmpty()) {",
-      "            return MAPPER.createObjectNode();",
-      "        }",
-      '        if (event.path("isBase64Encoded").isBoolean() && event.path("isBase64Encoded").booleanValue()) {',
-      "            try {",
-      "                text = decode(text);",
-      "            } catch (IllegalArgumentException | CharacterCodingException exception) {",
-      "                return null;",
-      "            }",
-      "        }",
-      "        return parse(text);",
+      ...(form || root || requiredBody
+        ? ['        String text = Objects.requireNonNullElse(text(event.path("body")), "");']
+        : ['        String text = text(event.path("body"));', "        if (text == null || text.isEmpty()) {", "            return MAPPER.createObjectNode();", "        }"]),
+      ...(form
+        ? [
+            "        List<Pair> pairs;",
+            "        try {",
+            '            if (event.path("isBase64Encoded").isBoolean() && event.path("isBase64Encoded").booleanValue()) {',
+            "                text = decode(text);",
+            "            }",
+            "            pairs = formPairs(text);",
+            "        } catch (IllegalArgumentException | CharacterCodingException exception) {",
+            "            return null;",
+            "        }",
+            "        return fields(pairs, BODY);",
+          ]
+        : [
+            '        if (event.path("isBase64Encoded").isBoolean() && event.path("isBase64Encoded").booleanValue()) {',
+            "            try {",
+            "                text = decode(text);",
+            "            } catch (IllegalArgumentException | CharacterCodingException exception) {",
+            "                return null;",
+            "            }",
+            "        }",
+            "        return parse(text);",
+          ]),
       "    }",
       "",
       "    /** Decodes Base64 text to UTF-8 text; throws when the text is malformed Base64 or the bytes are malformed UTF-8. */",
@@ -283,11 +1143,22 @@ const routeOf = (spec: Spec): string => spec.path.replace(/^\//, "");
 function azureFile(spec: Spec): GeneratedFile {
   const model = names(spec, "AzureFunctions");
   const { validator, owner } = model;
+  const replies = hasReplies(spec);
+  const features = featuresOf(spec);
+  const styles = stylesOf(spec);
   const hasBody = spec.locations.includes("body");
-  const hasHeader = itemsOf(spec, "header").length > 0;
+  const hasHeaderItems = itemsOf(spec, "header").length > 0;
+  const hasHeader = hasHeaderItems || hasMultipart(spec);
+  const hasCookie = itemsOf(spec, "cookie").length > 0;
+  const root = rootItem(spec) !== undefined;
+  // The empty object fails a required item as a missing body does, so no branch gives it.
+  const requiredBody = itemsOf(spec, "body").some((item) => item.required);
+  const bytes = hasBytesBody(spec);
+  const forms = bodyForms(spec);
+  const written = forms.text || forms.binary;
   const hasPath = itemsOf(spec, "path").length > 0;
-  const hasQuery = itemsOf(spec, "query").length > 0;
-  const request = "HttpRequestMessage<Optional<String>> request";
+  const hasQuery = itemsOf(spec, "query").some((item) => item.style === undefined || item.style === "csv");
+  const request = `HttpRequestMessage<Optional<${model.wire}>> request`;
   const imports = new Set([
     "com.microsoft.azure.functions.ExecutionContext",
     "com.microsoft.azure.functions.HttpRequestMessage",
@@ -297,8 +1168,14 @@ function azureFile(spec: Spec): GeneratedFile {
     "java.util.Optional",
     ...MAPPER_IMPORTS,
   ]);
+  if (hasCookie) for (const name of ["java.util.ArrayList", "java.util.HashMap", "java.util.List"]) imports.add(name);
+  if (replies && features.headers) imports.add("java.util.LinkedHashMap");
+  if (hasMultipart(spec)) for (const name of multipartImports(spec)) imports.add(name);
+  if (isBinaryBody(spec)) imports.add("java.util.Base64");
+  for (const name of styleImports(spec)) imports.add(name);
 
   const expression = (item: Item): string => {
+    if (item.location === "cookie") return `cookies.get(${quote(item.name)})`;
     if (item.location === "header") return `headerText(request.getHeaders(), ${quote(item.name)})`;
     return `lookup(${item.location === "path" ? "path" : "request.getQueryParameters()"}, ${quote(item.name)})`;
   };
@@ -320,8 +1197,8 @@ function azureFile(spec: Spec): GeneratedFile {
   w.line(" * public class Function {");
   w.line(` *     @FunctionName("${lowerCamel(spec.endpoint)}")`);
   w.line(" *     public HttpResponseMessage run(");
-  w.line(` *             @HttpTrigger(name = "request", methods = {HttpMethod.${spec.method}}, route = ${owner}.ROUTE)`);
-  w.line(" *                 HttpRequestMessage<Optional<String>> request,");
+  w.line(` *             @HttpTrigger(name = "request", methods = {HttpMethod.${spec.method}}, route = ${owner}.ROUTE${bytes ? ', dataType = "binary"' : ""})`);
+  w.line(` *                 HttpRequestMessage<Optional<${model.wire}>> request,`);
   for (const { item, variable } of bindings) w.line(` *             @BindingName(${quote(item.name)}) String ${variable},`);
   w.line(" *             ExecutionContext context) {");
   w.line(
@@ -337,17 +1214,19 @@ function azureFile(spec: Spec): GeneratedFile {
   w.line();
   w.block(MAPPER);
   w.line();
-  w.line("    /** The callbacks that give the body of each response. */");
+  if (replies) replyTypes(w, model);
+  const noun = replies ? "reply" : "body";
+  w.line(`    /** The callbacks that give the ${noun} of each response. */`);
   w.line("    public interface Responses {");
-  w.line(`        /** Returns the body of status ${spec.output.accepted.status}, for an input that the validator accepts. */`);
-  w.line(`        ${validator}.Accepted accepted(${validator}.Input input, ${request}, ExecutionContext context);`);
+  w.line(replies ? "        /** Returns the reply of one response of the spec, for an input that the validator accepts. */" : `        /** Returns the body of status ${spec.output.accepted.status}, for an input that the validator accepts. */`);
+  w.line(`        ${replies ? "Reply" : bodyType(validator, spec.output.accepted, "Accepted")} accepted(${validator}.Input input, ${request}, ExecutionContext context);`);
   w.line();
-  w.line(`        /** Returns the body of status ${spec.output.rejected.status}, for an input that the validator rejects. */`);
-  w.line(`        ${validator}.Rejected rejected(${request}, ExecutionContext context);`);
+  w.line(`        /** Returns the ${noun} of status ${spec.output.rejected.status}, for an input that the validator rejects. */`);
+  w.line(`        ${replies ? model.rejected.record : bodyType(validator, spec.output.rejected, "Rejected")} rejected(${request}, ExecutionContext context);`);
   for (const rule of model.rules) {
     w.line();
-    w.line(`        /** Returns the body of status ${rule.status}, for an input that breaks the rule of this response. */`);
-    w.line(`        ${validator}.${rule.record} ${rule.method}(${request}, ExecutionContext context);`);
+    w.line(`        /** Returns the ${noun} of status ${rule.status}, for an input that breaks the rule of this response. */`);
+    w.line(`        ${replies ? rule.reply.record : bodyType(validator, rule.def, rule.record)} ${rule.method}(${request}, ExecutionContext context);`);
   }
   w.line("    }");
   w.line();
@@ -363,7 +1242,7 @@ function azureFile(spec: Spec): GeneratedFile {
   w.line("     */");
   w.line(`    public static HttpResponseMessage handle(${request}, Map<String, String> path, ExecutionContext context, Responses responses) {`);
   w.line("        ObjectNode input = MAPPER.createObjectNode();");
-  w.block(itemStatements(spec, expression));
+  w.block(itemStatements(spec, expression, "queryPairs(request)", "cookieTexts(cookieParts(request))"));
   if (hasBody) {
     w.line("        JsonNode body = bodyOf(request);");
     w.line("        if (body != null) {");
@@ -371,14 +1250,44 @@ function azureFile(spec: Spec): GeneratedFile {
     w.line("        }");
   }
   w.line(`        ${validator}.Checked checked = ${validator}.check(input);`);
-  w.block(
-    answerStatements(spec, model, (method, args) => (args === "typed" ? `responses.${method}(checked.input(), request, context)` : `responses.${method}(request, context)`)),
-  );
-  w.line("        return request.createResponseBuilder(HttpStatusType.custom(status))");
-  w.line('            .header("content-type", "application/json")');
-  w.line("            .body(MAPPER.writeValueAsString(value))");
-  w.line("            .build();");
-  w.line("    }");
+  const callback = (method: string, args: "typed" | "plain"): string => (args === "typed" ? `responses.${method}(checked.input(), request, context)` : `responses.${method}(request, context)`);
+  if (replies) {
+    w.block(planStatements(model, callback));
+    w.line("        HttpResponseMessage.Builder builder = request.createResponseBuilder(HttpStatusType.custom(plan.status()));");
+    const planBody = written ? (forms.json ? "responseBody(plan.body())" : "plan.body()") : "MAPPER.writeValueAsString(plan.body())";
+    if (features.bodiless) {
+      w.line("        if (plan.type() != null) {");
+      w.line(`            builder.header("content-type", plan.type()).body(${planBody});`);
+      w.line("        }");
+    } else {
+      w.line(`        builder.header("content-type", plan.type()).body(${planBody});`);
+    }
+    if (features.headers) {
+      w.line("        for (Map.Entry<String, String> header : headerTexts(plan).entrySet()) {");
+      w.line("            builder.header(header.getKey(), header.getValue());");
+      w.line("        }");
+    }
+    w.line("        return builder.build();");
+    w.line("    }");
+    w.line();
+    planMethods(w, model, features);
+  } else {
+    w.block(answerStatements(spec, model, callback));
+    w.line("        return request.createResponseBuilder(HttpStatusType.custom(status))");
+    w.line(`            .header("content-type", ${features.typed ? "type" : '"application/json"'})`);
+    w.line(`            .body(${written ? (forms.json ? "responseBody(value)" : "value") : "MAPPER.writeValueAsString(value)"})`);
+    w.line("            .build();");
+    w.line("    }");
+  }
+  if (written && forms.json) {
+    w.line();
+    w.block([
+      "    /** The body of a response: bytes and text as they are, any other value as JSON text. */",
+      "    private static Object responseBody(Object body) {",
+      `        return ${[forms.binary ? "body instanceof byte[]" : "", forms.text ? "body instanceof String" : ""].filter((condition) => condition !== "").join(" || ")} ? body : MAPPER.writeValueAsString(body);`,
+      "    }",
+    ]);
+  }
   if (hasPath || hasQuery) {
     w.line();
     w.line("    /** The text of the item {@code name} in {@code items}; null when there is none. */");
@@ -386,9 +1295,15 @@ function azureFile(spec: Spec): GeneratedFile {
     w.line("        return items == null ? null : items.get(name);");
     w.line("    }");
   }
-  if (hasHeader) {
+  if (hasCookie) {
     w.line();
-    w.line("    /** The text of the first header whose name equals {@code name} without regard to ASCII case. */");
+    w.block((hasHeaderItems ? COOKIE_PARTS_AZURE_ITEMS : COOKIE_PARTS_AZURE).map((line) => line.replace("Optional<String>", `Optional<${model.wire}>`)));
+    w.line();
+    w.block(COOKIE_TEXTS);
+  }
+  if (hasHeader || hasCookie) {
+    w.line();
+    w.line(`    /** The text of the first header whose name equals {@code name} without regard to ASCII case${hasHeaderItems ? "" : "; the empty text where there is none"}. */`);
     w.line("    private static String headerText(Map<String, String> headers, String name) {");
     w.line("        if (headers != null) {");
     w.line("            for (Map.Entry<String, String> entry : headers.entrySet()) {");
@@ -397,36 +1312,80 @@ function azureFile(spec: Spec): GeneratedFile {
     w.line("                }");
     w.line("            }");
     w.line("        }");
-    w.line("        return null;");
+    w.line(`        return ${hasHeaderItems ? "null" : '""'};`);
     w.line("    }");
     w.line();
     w.block(SAME_NAME);
   }
-  if (outside(spec).some(isLiteral)) {
+  const plain = outside(spec).filter((item) => item.style === undefined);
+  if (plain.some(isLiteral)) {
     w.line();
     w.block(PUT_TEXT);
   }
-  if (outside(spec).some((item) => !isLiteral(item))) {
+  if (plain.some((item) => !isLiteral(item))) {
     w.line();
     w.block(PUT_JSON);
   }
-  if (hasBody || outside(spec).some((item) => !isLiteral(item))) {
+  if ((hasBody && !styles.form && !bytes) || plain.some((item) => !isLiteral(item)) || styles.read || (hasMultipart(spec) && partKinds(spec).json)) {
     w.line();
     w.block(PARSE);
   }
+  for (const block of [...styleHelpers(spec, QUERY_PAIRS_AZURE.map((line) => line.replace("Optional<String>", `Optional<${model.wire}>`))), ...(hasMultipart(spec) ? multipartBlocks(spec, styles.read) : [])]) {
+    w.line();
+    w.block(block);
+  }
   if (hasBody) {
     w.line();
-    w.block([
-      BODY_DOC,
+    if (bytes) w.block(azureBytesBody(spec));
+    else w.block([
+      styles.form ? FORM_BODY_DOC : root || requiredBody ? ROOT_BODY_DOC : BODY_DOC,
       "    private static JsonNode bodyOf(HttpRequestMessage<Optional<String>> request) {",
       "        Optional<String> body = request.getBody();",
       '        String text = body == null ? "" : body.orElse("");',
-      "        return text.isEmpty() ? MAPPER.createObjectNode() : parse(text);",
+      ...(styles.form
+        ? [
+            "        List<Pair> pairs;",
+            "        try {",
+            "            pairs = formPairs(text);",
+            "        } catch (IllegalArgumentException | CharacterCodingException exception) {",
+            "            return null;",
+            "        }",
+            "        return fields(pairs, BODY);",
+          ]
+        : [root || requiredBody ? "        return parse(text);" : "        return text.isEmpty() ? MAPPER.createObjectNode() : parse(text);"]),
       "    }",
     ]);
   }
   w.line("}");
   return w.file(`main/java/${PACKAGE_PATH}/${owner}.java`);
+}
+
+/** The call of `assertBody` for the response `target`, whose sample is `expected`; the helper takes the content type where the bodies take more than one form. */
+function assertBodyCall(spec: Spec, args: string, expected: string, target: string): string {
+  const forms = bodyForms(spec);
+  return `assertBody(${args}, ${expected}${Object.values(forms).filter(Boolean).length > 1 ? `, CONTENT_TYPES.get(${target})` : ""});`;
+}
+
+/** The method of a test class that asserts the body of a response, for the body forms of the spec. `check` holds the statements of each form, written at the indent of a method body. */
+function assertBodyMethod(spec: Spec, subject: string, prelude: string[], check: { binary: string[]; text: string[]; json: string[] }): string[] {
+  const forms = bodyForms(spec);
+  const present = (["binary", "text", "json"] as const).filter((form) => forms[form]);
+  const condition = { binary: 'type.equals("application/octet-stream")', text: 'type.startsWith("text/plain")', json: "" };
+  const lines = [
+    "    /** Asserts the body of a response: bytes as Base64 text, text as it is, and any other body as JSON. */",
+    `    private static void assertBody(String name, ${subject}, JsonNode expected${present.length > 1 ? ", String type" : ""}) {`,
+    ...prelude,
+  ];
+  if (present.length === 1) {
+    lines.push(...check[present[0] as "binary"]);
+  } else {
+    present.forEach((form, index) => {
+      lines.push(index === present.length - 1 ? "        } else {" : `        ${index === 0 ? "" : "} else "}if (${condition[form]}) {`, ...check[form].map((line) => `    ${line}`));
+    });
+    lines.push("        }");
+  }
+  lines.push("    }");
+  return lines;
 }
 
 const SAME_JSON = [
@@ -473,39 +1432,205 @@ const LOAD_REQUESTS = (spec: Spec, testClass: string): string[] => [
 ];
 
 /** The callbacks of a recorder, which answer with the sample body of the response they stand for. */
-function recorderMethods(model: Model, platform: "lambda" | "azure"): string[] {
+function recorderMethods(spec: Spec, model: Model, platform: "lambda" | "azure"): string[] {
   const { validator } = model;
   const params = (typed: boolean): string => {
-    const tail = platform === "lambda" ? "JsonNode event, Context context" : "HttpRequestMessage<Optional<String>> request, ExecutionContext context";
+    const tail = platform === "lambda" ? "JsonNode event, Context context" : `HttpRequestMessage<Optional<${model.wire}>> request, ExecutionContext context`;
     return typed ? `${validator}.Input input, ${tail}` : tail;
   };
   const target = platform === "lambda" ? "event" : "request";
   const lines: string[] = [];
-  const method = (name: string, type: string, call: string, typed: boolean): void => {
+  const method = (name: string, type: string, call: string, typed: boolean, def: ResponseDef): void => {
+    const returned = bodyType(validator, def, type);
     lines.push("", "        @Override");
-    lines.push(`        ${platform === "lambda" ? "protected" : "public"} ${validator}.${type} ${name}(${params(typed)}) {`);
+    lines.push(`        ${platform === "lambda" ? "protected" : "public"} ${returned} ${name}(${params(typed)}) {`);
     if (typed) lines.push("            this.input = input;");
-    lines.push(`            return answer(${quote(call)}, ${validator}.${type}.class, ${target}, context);`, "        }");
+    lines.push(`            return answer(${quote(call)}, ${returned}.class, ${target}, context);`, "        }");
   };
-  method("accepted", "Accepted", "accepted", true);
-  method("rejected", "Rejected", "rejected", false);
-  for (const rule of model.rules) method(rule.method, rule.record, `rule:${rule.id}`, false);
+  method("accepted", "Accepted", "accepted", true, spec.output.accepted);
+  method("rejected", "Rejected", "rejected", false, spec.output.rejected);
+  for (const rule of model.rules) method(rule.method, rule.record, `rule:${rule.id}`, false, rule.def);
   return lines;
 }
 
-function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
+/** The map from the target of each response with a body to its content type. */
+function contentTypeMap(spec: Spec): string[] {
+  const entries = responsesOf(spec).flatMap(({ target, def }) => (def.schema ? [`Map.entry(${quote(target)}, ${quote(headerTypeOf(def))})`] : []));
+  return ["    private static final Map<String, String> CONTENT_TYPES = Map.ofEntries(", ...entries.map((entry, index) => `        ${entry}${index < entries.length - 1 ? "," : ""}`), "    );"];
+}
+
+/** The members of the recorder where the callbacks return a reply: it answers with the replies that the request case file describes, and records what it was called with. */
+function replyRecorder(spec: Spec, model: Model, platform: "lambda" | "azure"): string[] {
+  const { validator, owner } = model;
+  const features = featuresOf(spec);
+  const lambda = platform === "lambda";
+  const q = lambda ? "" : `${owner}.`;
+  const tail = lambda ? "JsonNode event, Context context" : `HttpRequestMessage<Optional<${model.wire}>> request, ExecutionContext context`;
+  const target = lambda ? "event" : "request";
+  const construct = (reply: Reply): string => {
+    const args = [...(reply.status === "default" ? ["status"] : []), ...(reply.body ? [`body(${quote(reply.target)}, ${reply.body}.class)`] : []), ...(reply.def.headers ? [`headers(${quote(reply.target)})`] : [])];
+    return `new ${q}${reply.record}(${args.join(", ")})`;
+  };
+  const modifier = lambda ? "protected" : "public";
+  const lines = ["        final List<String> calls = new ArrayList<>();", "        /** The response that {@code accepted} returns. */", '        String select = "accepted";'];
+  if (features.given) lines.push("        /** The status that the reply of the response with the status default gives. */", "        int status;");
+  if (features.headers) lines.push("        /** The header that the reply of {@code leftTarget} leaves out. */", "        String leftTarget;", "        String leftName;");
+  lines.push(`        ${validator}.Input input;`, lambda ? "        JsonNode event;" : `        HttpRequestMessage<Optional<${model.wire}>> request;`, lambda ? "        Context context;" : "        ExecutionContext context;", "");
+  lines.push("        private <T> T body(String target, Class<T> type) {", '            return MAPPER.treeToValue(REQUESTS.get("responses").get(target), type);', "        }", "");
+  if (features.headers) {
+    lines.push("        /** The sample header values of {@code target} without the header that the test leaves out; null when none is left. */", "        private Map<String, Object> headers(String target) {", "            Map<String, Object> values = new LinkedHashMap<>();");
+    lines.push('            for (Map.Entry<String, JsonNode> entry : REQUESTS.get("headers").get(target).properties()) {', "                if (!target.equals(leftTarget) || !entry.getKey().equals(leftName)) {", "                    values.put(entry.getKey(), MAPPER.treeToValue(entry.getValue(), Object.class));", "                }", "            }");
+    lines.push("            return values.isEmpty() ? null : values;", "        }", "");
+  }
+  lines.push(`        private void noteCall(String call, ${tail}) {`, "            calls.add(call);", `            this.${target} = ${target};`, "            this.context = context;", "        }", "");
+  const last = model.replies.length - 1;
+  lines.push(`        /** The reply of the response {@code target}. */`, `        private ${q}Reply replyOf(String target) {`, "            return switch (target) {");
+  model.replies.forEach((reply, index) => lines.push(`                ${index === last ? "default" : `case ${quote(reply.target)}`} -> ${construct(reply)};`));
+  lines.push("            };", "        }");
+  lines.push("", "        @Override", `        ${modifier} ${q}Reply accepted(${validator}.Input input, ${tail}) {`, '            noteCall("accepted", ' + `${target}, context);`, "            this.input = input;", "            return replyOf(select);", "        }");
+  const callbacks: Array<[Reply, string]> = [[model.rejected, "rejected"], ...model.rules.map((rule): [Reply, string] => [rule.reply, rule.method])];
+  for (const [reply, method] of callbacks) {
+    lines.push("", "        @Override", `        ${modifier} ${q}${reply.record} ${method}(${tail}) {`, `            noteCall(${quote(reply.target)}, ${target}, context);`, `            return ${construct(reply)};`, "        }");
+  }
+  return lines;
+}
+
+/** The helpers and the tests of the replies, which both platforms share. `respond` runs the handler on a case, and `status` and `headers` read a response of it. */
+function replyTests(spec: Spec, model: Model, answered: Set<string>, read: { status: string; headers: string }): string[] {
+  const features = featuresOf(spec);
+  const given = defaultResponse(spec);
+  const lines = [
+    "    /** The response that the case selects; the callback {@code accepted} returns its reply. */",
+    "    private static String sentOf(JsonNode entry) {",
+    '        return entry.has("select") ? entry.get("select").stringValue() : entry.get("response").stringValue();',
+    "    }",
+    "",
+    "    /** The first case that the handler answers with the response {@code target}. */",
+    "    private static JsonNode caseOf(String target) {",
+    '        for (JsonNode entry : REQUESTS.get("cases").values()) {',
+    "            if (sentOf(entry).equals(target)) {",
+    "                return entry;",
+    "            }",
+    "        }",
+    '        throw new IllegalStateException("no case for " + target);',
+    "    }",
+    "",
+    "    /** A recorder whose callback {@code accepted} returns the reply that the case selects. */",
+    "    private static Recorder recorderOf(JsonNode entry) {",
+    "        Recorder recorder = new Recorder();",
+    "        recorder.select = sentOf(entry);",
+    ...(features.given ? ['        recorder.status = entry.get("status").intValue();'] : []),
+    "        return recorder;",
+    "    }",
+    "",
+    "    /** The headers that the handler writes for the response {@code target}: the content type of its body, and each sample header value as text. */",
+    "    private static Map<String, String> headersOf(String target) {",
+    "        Map<String, String> headers = new HashMap<>();",
+    "        if (CONTENT_TYPES.containsKey(target)) {",
+    '            headers.put("content-type", CONTENT_TYPES.get(target));',
+    "        }",
+    ...(features.headers
+      ? [
+          '        for (Map.Entry<String, JsonNode> value : REQUESTS.path("headers").path(target).properties()) {',
+          `            headers.put(value.getKey(), ${features.nonText ? "value.getValue().isString() ? value.getValue().stringValue() : MAPPER.writeValueAsString(value.getValue())" : "value.getValue().stringValue()"});`,
+          "        }",
+        ]
+      : []),
+    "        return headers;",
+    "    }",
+  ];
+  const headers = responsesOf(spec).flatMap(({ target, def }) => (answered.has(target) ? (def.headers ?? []).map((entry) => ({ target, entry })) : []));
+  const group = (required: boolean): { source: string; rows: string[] } => ({
+    source: required ? "requiredHeaders" : "optionalHeaders",
+    rows: headers.filter(({ entry }) => entry.required === required).map(({ target, entry }) => `Arguments.of(${quote(target)}, ${quote(entry.name)})`),
+  });
+  for (const { source, rows } of [group(true), group(false)]) {
+    if (rows.length === 0) continue;
+    const required = source === "requiredHeaders";
+    lines.push("", `    static Stream<Arguments> ${source}() {`, "        return Stream.of(", ...rows.map((row, index) => `            ${row}${index < rows.length - 1 ? "," : ""}`), "        );", "    }", "");
+    lines.push('    @ParameterizedTest(name = "{0} without {1}")', `    @MethodSource(${quote(source)})`, `    void ${required ? "throwsForReplyWithoutRequiredHeader" : "answersWithoutOptionalHeader"}(String target, String header) throws IOException {`);
+    lines.push("        JsonNode entry = caseOf(target);", "        Recorder handler = recorderOf(entry);", "        handler.leftTarget = target;", "        handler.leftName = header;");
+    if (required) {
+      lines.push("        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class, () -> respond(handler, entry));", "        assertTrue(thrown.getMessage().contains(header), header);");
+    } else {
+      lines.push("        Map<String, String> expected = headersOf(target);", "        expected.remove(header);", `        assertEquals(expected, ${read.headers.replace("RESPONSE", "respond(handler, entry)")}, header);`);
+    }
+    lines.push("    }");
+  }
+  if (given && answered.has(given.name)) {
+    lines.push("", '    @ParameterizedTest(name = "status {0}")', "    @ValueSource(ints = {100, 599})", "    void answersDefaultReplyWithItsStatus(int status) throws IOException {");
+    lines.push(`        JsonNode entry = caseOf(${quote(given.name)});`, "        Recorder handler = recorderOf(entry);", "        handler.status = status;", `        assertEquals(status, ${read.status.replace("RESPONSE", "respond(handler, entry)")});`, "    }");
+    lines.push("", '    @ParameterizedTest(name = "status {0}")', "    @ValueSource(ints = {99, 600})", "    void throwsForDefaultReplyWithStatusOutsideRange(int status) {");
+    lines.push(`        JsonNode entry = caseOf(${quote(given.name)});`, "        Recorder handler = recorderOf(entry);", "        handler.status = status;", "        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class, () -> respond(handler, entry));", "        assertTrue(thrown.getMessage().contains(String.valueOf(status)), String.valueOf(status));", "    }");
+  }
+  return lines;
+}
+
+/** The tests of the replies and the helper that runs the handler on a case, for the test class of the Azure Functions handler. */
+function azureReplyTests(spec: Spec, model: Model, answered: Set<string>): string[] {
+  const tests = replyTests(spec, model, answered, { status: "RESPONSE.getStatusCode()", headers: "((FakeResponse) RESPONSE).headers()" });
+  const respond = [
+    "    private static HttpResponseMessage respond(Recorder recorder, JsonNode entry) {",
+    '        JsonNode wire = entry.get("request");',
+    '        JsonNode text = wire.get("body");',
+    `        Optional<${model.wire}> body = text.isNull() ? Optional.empty() : Optional.of(${hasBytesBody(spec) ? "bytesOf(wire)" : "text.stringValue()"});`,
+    `        FakeRequest request = new FakeRequest(map(wire.get("header"), false, false), map(wire.get("query"), false, false), body${hasStyles(spec) ? ', uriOf(wire.get("query"))' : ""});`,
+    `        return ${model.owner}.handle(request, map(wire.get("path"), false, false), CONTEXT, recorder);`,
+    "    }",
+    "",
+  ];
+  return [...tests, "", ...(tests.some((line) => line.includes("respond(")) ? respond : [])];
+}
+
+/** The texts of a query value in a request case: the list of a repeated name, else the one text. */
+const TEXTS_OF = [
+  "    private static List<String> textsOf(JsonNode value) {",
+  "        List<String> texts = new ArrayList<>();",
+  "        if (value.isArray()) {",
+  "            for (JsonNode text : value.values()) {",
+  "                texts.add(text.stringValue());",
+  "            }",
+  "        } else {",
+  "            texts.add(value.stringValue());",
+  "        }",
+  "        return texts;",
+  "    }",
+];
+
+/** The imports that the tests of replies add to a test class. */
+function replyImports(spec: Spec, answered: Set<string>): { statics: string[]; classes: string[] } {
+  const features = featuresOf(spec);
+  const fallback = defaultResponse(spec);
+  const given = fallback !== undefined && answered.has(fallback.name);
+  const headers = responsesOf(spec).some(({ target, def }) => answered.has(target) && def.headers !== undefined);
+  return {
+    statics: [...(given || headers ? ["assertThrows"] : [])],
+    classes: ["java.util.HashMap", ...(features.headers ? ["java.util.LinkedHashMap"] : []), ...(given ? ["org.junit.jupiter.params.provider.ValueSource"] : [])],
+  };
+}
+
+function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>): GeneratedFile {
   const model = names(spec, "AwsLambda");
   const { validator, owner } = model;
   const testClass = `${owner}Test`;
+  const replies = hasReplies(spec);
+  const features = featuresOf(spec);
+  const added = replies ? replyImports(spec, answered) : { statics: [], classes: [] };
   // The tests on the body of the accepted request need an accepted case to start from.
   const hasBody = spec.locations.includes("body") && hasAccepted;
+  const styles = hasStyles(spec);
+  const cookies = spec.locations.includes("cookie");
+  const bytes = hasBytesBody(spec);
+  const forms = bodyForms(spec);
+  const written = forms.text || forms.binary;
   const w = new CodeWriter();
   w.line(header(spec));
   w.line(`package ${PACKAGE};`);
   w.line();
-  for (const name of ["assertEquals", "assertNotNull", "assertNull", "assertSame", "assertTrue"]) w.line(`import static org.junit.jupiter.api.Assertions.${name};`);
+  for (const name of ["assertEquals", "assertNotNull", "assertNull", "assertSame", "assertTrue", ...(forms.binary ? ["assertArrayEquals"] : []), ...added.statics].sort()) w.line(`import static org.junit.jupiter.api.Assertions.${name};`);
   w.line();
   sortedImports(w, [
+    ...added.classes,
     "com.amazonaws.services.lambda.runtime.Context",
     "java.io.ByteArrayInputStream",
     "java.io.ByteArrayOutputStream",
@@ -525,6 +1650,9 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
     "org.junit.jupiter.params.ParameterizedTest",
     "org.junit.jupiter.params.provider.Arguments",
     "org.junit.jupiter.params.provider.MethodSource",
+    ...(styles ? ["java.net.URLEncoder"] : []),
+    ...(bytes && hasBody ? ["java.util.Arrays"] : []),
+    ...(styles || cookies ? ["tools.jackson.databind.node.ArrayNode"] : []),
     ...MAPPER_IMPORTS,
   ]);
   w.line(`/** Tests of {@link ${owner}} on the requests of the request case file. */`);
@@ -533,21 +1661,28 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   w.line("    private static final JsonNode REQUESTS = loadRequests();");
   w.line("    private static final Context CONTEXT =");
   w.line("        (Context) Proxy.newProxyInstance(Context.class.getClassLoader(), new Class<?>[] {Context.class}, (proxy, method, arguments) -> null);");
+  if (replies || features.typed) w.block(contentTypeMap(spec));
   w.line();
-  w.line("    /** Answers with the sample body of the response a request needs, and records what it was called with. */");
-  w.line(`    private static final class Recorder extends ${owner} {`);
-  w.line("        final List<String> calls = new ArrayList<>();");
-  w.line(`        ${validator}.Input input;`);
-  w.line("        JsonNode event;");
-  w.line("        Context context;");
-  w.line();
-  w.line("        private <T> T answer(String call, Class<T> type, JsonNode event, Context context) {");
-  w.line("            calls.add(call);");
-  w.line("            this.event = event;");
-  w.line("            this.context = context;");
-  w.line('            return MAPPER.treeToValue(REQUESTS.get("responses").get(call), type);');
-  w.line("        }");
-  w.block(recorderMethods(model, "lambda"));
+  if (replies) {
+    w.line("    /** Answers with the reply that the request case file describes for the response a request needs, and records what it was called with. */");
+    w.line(`    private static final class Recorder extends ${owner} {`);
+    w.block(replyRecorder(spec, model, "lambda"));
+  } else {
+    w.line("    /** Answers with the sample body of the response a request needs, and records what it was called with. */");
+    w.line(`    private static final class Recorder extends ${owner} {`);
+    w.line("        final List<String> calls = new ArrayList<>();");
+    w.line(`        ${validator}.Input input;`);
+    w.line("        JsonNode event;");
+    w.line("        Context context;");
+    w.line();
+    w.line("        private <T> T answer(String call, Class<T> type, JsonNode event, Context context) {");
+    w.line("            calls.add(call);");
+    w.line("            this.event = event;");
+    w.line("            this.context = context;");
+    w.line('            return MAPPER.treeToValue(REQUESTS.get("responses").get(call), type);');
+    w.line("        }");
+    w.block(recorderMethods(spec, model, "lambda"));
+  }
   w.line("    }");
   w.line();
   w.block(LOAD_REQUESTS(spec, testClass));
@@ -566,10 +1701,10 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
     '    @ParameterizedTest(name = "{0}", allowZeroInvocations = true)',
     '    @MethodSource("requests")',
     "    void answersRequest(String name, JsonNode entry, boolean v2) throws IOException {",
-    "        Recorder handler = new Recorder();",
+    replies ? "        Recorder handler = recorderOf(entry);" : "        Recorder handler = new Recorder();",
     '        ObjectNode event = event(entry.get("request"), entry.has("base64"), v2);',
     '        String call = entry.get("response").stringValue();',
-    '        assertAnswer(name, handler, send(handler, event), entry.get("status").intValue(), call, event);',
+    replies ? '        assertAnswer(name, handler, send(handler, event), entry.get("status").intValue(), call, sentOf(entry), event);' : '        assertAnswer(name, handler, send(handler, event), entry.get("status").intValue(), call, event);',
     '        if (call.equals("accepted")) {',
     `            ${validator}.Input expected = ${validator}.check(entry.get("input")).input();`,
     "            assertNotNull(expected, name);",
@@ -579,13 +1714,36 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
     "        }",
     "    }",
   ]);
+  if (replies) {
+    const tests = replyTests(spec, model, answered, { status: 'RESPONSE.get("statusCode").intValue()', headers: 'headerTexts(RESPONSE.get("headers"))' });
+    w.line();
+    w.block(tests);
+    if (tests.some((line) => line.includes("respond("))) {
+      w.line();
+      w.block([
+        "    private static JsonNode respond(Recorder handler, JsonNode entry) throws IOException {",
+        '        return send(handler, event(entry.get("request"), false, false));',
+        "    }",
+      ]);
+    }
+    w.line();
+    w.block([
+      "    private static Map<String, String> headerTexts(JsonNode headers) {",
+      "        Map<String, String> texts = new HashMap<>();",
+      "        for (Map.Entry<String, JsonNode> header : headers.properties()) {",
+      "            texts.put(header.getKey(), header.getValue().stringValue());",
+      "        }",
+      "        return texts;",
+      "    }",
+    ]);
+  }
   if (hasBody) {
     const rejected = spec.output.rejected.status;
     w.line();
     w.block([
       "    static Stream<Arguments> undecodableBodies() {",
       "        List<Arguments> arguments = new ArrayList<>();",
-      '        for (String text : List.of("*", "/w==")) {',
+      `        for (String text : List.of(${isBinaryBody(spec) ? '"*"' : '"*", "/w=="'})) {`,
       '            arguments.add(Arguments.of("Base64 text " + text + " payload 1.0", text, false));',
       '            arguments.add(Arguments.of("Base64 text " + text + " payload 2.0", text, true));',
       "        }",
@@ -594,18 +1752,28 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
       "",
       '    @ParameterizedTest(name = "{0}")',
       '    @MethodSource("undecodableBodies")',
-      "    void answersRejectedForBase64BodyThatIsNotText(String name, String text, boolean v2) throws IOException {",
+      `    void answersRejectedFor${isBinaryBody(spec) ? "MalformedBase64Body" : "Base64BodyThatIsNotText"}(String name, String text, boolean v2) throws IOException {`,
       "        assertRejected(name, withBase64Body(text, v2));",
       "    }",
       "",
       "    @ParameterizedTest(name = \"payload {0}\")",
       '    @MethodSource("payloads")',
       "    void answersRejectedForBase64BodyWithoutPadding(boolean v2) throws IOException {",
-      '        String text = acceptedRequest().get("body").stringValue();',
-      "        while (text.getBytes(StandardCharsets.UTF_8).length % 3 == 0) {",
-      '            text += " ";',
-      "        }",
-      "        String unpadded = Base64.getEncoder().withoutPadding().encodeToString(text.getBytes(StandardCharsets.UTF_8));",
+      ...(bytes
+        ? [
+            "        byte[] bytes = bytesOf(acceptedRequest());",
+            "        while (bytes.length % 3 == 0) {",
+            "            bytes = Arrays.copyOf(bytes, bytes.length + 1);",
+            "        }",
+            "        String unpadded = Base64.getEncoder().withoutPadding().encodeToString(bytes);",
+          ]
+        : [
+            '        String text = acceptedRequest().get("body").stringValue();',
+            "        while (text.getBytes(StandardCharsets.UTF_8).length % 3 == 0) {",
+            '            text += " ";',
+            "        }",
+            "        String unpadded = Base64.getEncoder().withoutPadding().encodeToString(text.getBytes(StandardCharsets.UTF_8));",
+          ]),
       '        assertRejected("Base64 text without padding", withBase64Body(unpadded, v2));',
       "    }",
       "",
@@ -632,10 +1800,33 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
       "",
       "    private static void assertRejected(String name, ObjectNode event) throws IOException {",
       "        Recorder handler = new Recorder();",
-      `        assertAnswer(name, handler, send(handler, event), ${rejected}, "rejected", event);`,
+      `        assertAnswer(name, handler, send(handler, event), ${rejected}, "rejected", ${replies ? '"rejected", ' : ""}event);`,
       "        assertNull(handler.input, name);",
       "    }",
+      ...(hasFormBody(spec)
+        ? [
+            "",
+            '    @ParameterizedTest(name = "payload {0}")',
+            '    @MethodSource("payloads")',
+            "    void answersRejectedForBytesThatAreNotUtf8InAField(boolean v2) throws IOException {",
+            "        ByteArrayOutputStream bytes = new ByteArrayOutputStream();",
+            '        bytes.writeBytes((acceptedRequest().get("body").stringValue() + "&apitool_extra=").getBytes(StandardCharsets.UTF_8));',
+            "        bytes.write(0xFF);",
+            '        assertRejected("bytes that fail to decode as UTF-8 in a field", withBase64Body(Base64.getEncoder().encodeToString(bytes.toByteArray()), v2));',
+            "    }",
+          ]
+        : []),
     ]);
+  }
+  if (written) {
+    w.line();
+    w.block(
+      assertBodyMethod(spec, "JsonNode response", ['        String body = response.get("body").stringValue();'], {
+        binary: ['        assertTrue(response.get("isBase64Encoded").booleanValue(), name);', '        assertArrayEquals(Base64.getDecoder().decode(expected.stringValue()), Base64.getDecoder().decode(body), name);'],
+        text: ['        assertEquals(expected.stringValue(), body, name);'],
+        json: ['        assertTrue(sameJson(expected, MAPPER.readTree(body)), name);'],
+      }),
+    );
   }
   w.line();
   w.block([
@@ -646,15 +1837,41 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
     "    }",
     "",
     "    /** Asserts the response, that only the callback of {@code call} ran once, and that it received the event and the context. */",
-    "    private static void assertAnswer(String name, Recorder handler, JsonNode response, int status, String call, ObjectNode event) {",
+    `    private static void assertAnswer(String name, Recorder handler, JsonNode response, int status, String call, ${replies ? "String sent, " : ""}ObjectNode event) {`,
     '        assertEquals(status, response.get("statusCode").intValue(), name);',
-    '        assertEquals("application/json", response.get("headers").get("content-type").stringValue(), name);',
-    '        assertTrue(sameJson(REQUESTS.get("responses").get(call), MAPPER.readTree(response.get("body").stringValue())), name);',
+    ...(replies
+      ? [
+          '        assertEquals(headersOf(sent), headerTexts(response.get("headers")), name);',
+          ...(features.bodiless
+            ? [
+                '        JsonNode expected = REQUESTS.get("responses").get(sent);',
+                "        if (expected == null) {",
+                '            assertEquals("", response.get("body").stringValue(), name);',
+                "        } else {",
+                written ? `            ${assertBodyCall(spec, "name, response", "expected", "sent")}` : '            assertTrue(sameJson(expected, MAPPER.readTree(response.get("body").stringValue())), name);',
+                "        }",
+              ]
+            : [written ? `        ${assertBodyCall(spec, "name, response", 'REQUESTS.get("responses").get(sent)', "sent")}` : '        assertTrue(sameJson(REQUESTS.get("responses").get(sent), MAPPER.readTree(response.get("body").stringValue())), name);']),
+        ]
+      : [
+          `        assertEquals(${features.typed ? "CONTENT_TYPES.get(call)" : '"application/json"'}, response.get("headers").get("content-type").stringValue(), name);`,
+          written ? `        ${assertBodyCall(spec, "name, response", 'REQUESTS.get("responses").get(call)', "call")}` : '        assertTrue(sameJson(REQUESTS.get("responses").get(call), MAPPER.readTree(response.get("body").stringValue())), name);',
+        ]),
     "        assertEquals(List.of(call), handler.calls, name);",
     "        assertEquals(event, handler.event, name);",
     "        assertSame(CONTEXT, handler.context, name);",
     "    }",
     "",
+    ...(bytes
+      ? [
+          "    /** The bytes of the body of a request: the bytes that the case marks, else the UTF-8 bytes of its text. */",
+          "    private static byte[] bytesOf(JsonNode request) {",
+          '        String text = request.get("body").stringValue();',
+          '        return request.has("bytes") ? Base64.getDecoder().decode(text) : text.getBytes(StandardCharsets.UTF_8);',
+          "    }",
+          "",
+        ]
+      : []),
     "    /** The event of a request: payload 1.0 sends null for what is empty, payload 2.0 leaves it out and lower-cases header names. */",
     "    private static ObjectNode event(JsonNode request, boolean base64, boolean v2) {",
     "        ObjectNode event = MAPPER.createObjectNode();",
@@ -662,24 +1879,58 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
     '            event.put("version", "2.0");',
     "        }",
     '        putMap(event, "pathParameters", request.get("path"), v2, false);',
-    '        putMap(event, "queryStringParameters", request.get("query"), v2, false);',
-    '        putMap(event, "headers", request.get("header"), v2, v2);',
+    styles ? '        putQuery(event, request.get("query"), v2);' : '        putMap(event, "queryStringParameters", request.get("query"), v2, false);',
+    cookies ? '        putHeaders(event, request.get("header"), v2);' : '        putMap(event, "headers", request.get("header"), v2, v2);',
+    ...(bytes ? ['        boolean encoded = base64 || request.has("bytes");'] : []),
     '        JsonNode body = request.get("body");',
     "        if (body.isNull()) {",
     "            if (!v2) {",
     '                event.putNull("body");',
     "            }",
-    "        } else if (base64) {",
-    '            event.put("body", Base64.getEncoder().encodeToString(body.stringValue().getBytes(StandardCharsets.UTF_8)));',
-    "        } else {",
-    '            event.put("body", body.stringValue());',
-    "        }",
-    "        if (base64 || !v2) {",
-    '            event.put("isBase64Encoded", base64);',
-    "        }",
+    ...(bytes
+      ? [
+          "        } else if (encoded) {",
+          '            event.put("body", Base64.getEncoder().encodeToString(bytesOf(request)));',
+          "        } else {",
+          '            event.put("body", body.stringValue());',
+          "        }",
+          "        if (encoded || !v2) {",
+          '            event.put("isBase64Encoded", encoded);',
+          "        }",
+        ]
+      : [
+          "        } else if (base64) {",
+          '            event.put("body", Base64.getEncoder().encodeToString(body.stringValue().getBytes(StandardCharsets.UTF_8)));',
+          "        } else {",
+          '            event.put("body", body.stringValue());',
+          "        }",
+          "        if (base64 || !v2) {",
+          '            event.put("isBase64Encoded", base64);',
+          "        }",
+        ]),
     "        return event;",
     "    }",
     "",
+    ...(cookies
+      ? [
+          '    /** The headers of the event. Payload 2.0 takes the {@code Cookie} header out and gives its parts, split at ";", as {@code cookies}. */',
+          "    private static void putHeaders(ObjectNode event, JsonNode header, boolean v2) {",
+          "        ObjectNode rest = MAPPER.createObjectNode();",
+          "        for (Map.Entry<String, JsonNode> item : header.properties()) {",
+          '            if (v2 && item.getKey().equalsIgnoreCase("cookie")) {',
+          '                ArrayNode parts = event.putArray("cookies");',
+          '                for (String part : item.getValue().stringValue().split(";")) {',
+          "                    parts.add(part);",
+          "                }",
+          "            } else {",
+          "                rest.set(item.getKey(), item.getValue());",
+          "            }",
+          "        }",
+          '        putMap(event, "headers", rest, v2, v2);',
+          "    }",
+          "",
+        ]
+      : []),
     "    private static void putMap(ObjectNode event, String key, JsonNode items, boolean v2, boolean lowerCase) {",
     "        if (items.size() == 0) {",
     "            if (!v2) {",
@@ -693,23 +1944,68 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
     "        }",
     "    }",
     "",
+    ...(styles
+      ? [
+          "    /** The query of the event. Payload 1.0 gives the last text of each name beside the list of every text; payload 2.0 joins the texts of a name with commas and keeps the query text. */",
+          "    private static void putQuery(ObjectNode event, JsonNode query, boolean v2) {",
+          "        ObjectNode last = MAPPER.createObjectNode();",
+          "        ObjectNode lists = MAPPER.createObjectNode();",
+          "        List<String> parts = new ArrayList<>();",
+          "        for (Map.Entry<String, JsonNode> item : query.properties()) {",
+          "            List<String> texts = textsOf(item.getValue());",
+          '            last.put(item.getKey(), v2 ? String.join(",", texts) : texts.get(texts.size() - 1));',
+          "            ArrayNode list = lists.putArray(item.getKey());",
+          "            for (String text : texts) {",
+          "                list.add(text);",
+          '                parts.add(URLEncoder.encode(item.getKey(), StandardCharsets.UTF_8) + "=" + URLEncoder.encode(text, StandardCharsets.UTF_8));',
+          "            }",
+          "        }",
+          "        if (v2) {",
+          "            if (!last.isEmpty()) {",
+          '                event.set("queryStringParameters", last);',
+          "            }",
+          '            event.put("rawQueryString", String.join("&", parts));',
+          "        } else if (last.isEmpty()) {",
+          '            event.putNull("queryStringParameters");',
+          '            event.putNull("multiValueQueryStringParameters");',
+          "        } else {",
+          '            event.set("queryStringParameters", last);',
+          '            event.set("multiValueQueryStringParameters", lists);',
+          "        }",
+          "    }",
+          "",
+          ...TEXTS_OF,
+          "",
+        ]
+      : []),
   ]);
   w.block(SAME_JSON);
   w.line("}");
   return w.file(`test/java/${PACKAGE_PATH}/${testClass}.java`);
 }
 
-function azureTestFile(spec: Spec): GeneratedFile {
+function azureTestFile(spec: Spec, answered: Set<string>): GeneratedFile {
   const model = names(spec, "AzureFunctions");
   const { validator, owner } = model;
   const testClass = `${owner}Test`;
+  const replies = hasReplies(spec);
+  const features = featuresOf(spec);
+  const added = replies ? replyImports(spec, answered) : { statics: [], classes: [] };
+  const styles = hasStyles(spec);
+  const bytes = hasBytesBody(spec);
+  const forms = bodyForms(spec);
+  const written = forms.text || forms.binary;
   const w = new CodeWriter();
   w.line(header(spec));
   w.line(`package ${PACKAGE};`);
   w.line();
-  for (const name of ["assertEquals", "assertNotNull", "assertNull", "assertSame", "assertTrue"]) w.line(`import static org.junit.jupiter.api.Assertions.${name};`);
+  for (const name of ["assertEquals", "assertNotNull", "assertNull", "assertSame", "assertTrue", ...(forms.binary ? ["assertArrayEquals"] : []), ...added.statics].sort()) w.line(`import static org.junit.jupiter.api.Assertions.${name};`);
   w.line();
   sortedImports(w, [
+    ...(styles || bytes ? ["java.nio.charset.StandardCharsets"] : []),
+    ...(styles ? ["java.net.URLEncoder"] : []),
+    ...(bytes || forms.binary ? ["java.util.Base64"] : []),
+    ...added.classes.filter((name) => name !== "java.util.HashMap"),
     "com.microsoft.azure.functions.ExecutionContext",
     "com.microsoft.azure.functions.HttpMethod",
     "com.microsoft.azure.functions.HttpRequestMessage",
@@ -736,29 +2032,32 @@ function azureTestFile(spec: Spec): GeneratedFile {
     "org.junit.jupiter.params.provider.MethodSource",
     ...MAPPER_IMPORTS,
   ]);
-  const request = "HttpRequestMessage<Optional<String>> request";
+  const request = `HttpRequestMessage<Optional<${model.wire}>> request`;
   w.line(`/** Tests of {@link ${owner}} on the requests of the request case file. */`);
   w.line(`class ${testClass} {`);
   w.block(MAPPER);
   w.line("    private static final JsonNode REQUESTS = loadRequests();");
   w.line("    private static final ExecutionContext CONTEXT = new FakeContext();");
+  if (replies || features.typed) w.block(contentTypeMap(spec));
   w.line();
   w.block([
     "    /** A request that holds what the test sets. */",
-    "    private static final class FakeRequest implements HttpRequestMessage<Optional<String>> {",
+    `    private static final class FakeRequest implements HttpRequestMessage<Optional<${model.wire}>> {`,
     "        private final Map<String, String> headers;",
     "        private final Map<String, String> query;",
-    "        private final Optional<String> body;",
+    `        private final Optional<${model.wire}> body;`,
+    ...(styles ? ["        private final URI uri;"] : []),
     "",
-    "        FakeRequest(Map<String, String> headers, Map<String, String> query, Optional<String> body) {",
+    `        FakeRequest(Map<String, String> headers, Map<String, String> query, Optional<${model.wire}> body${styles ? ", URI uri" : ""}) {`,
     "            this.headers = headers;",
     "            this.query = query;",
     "            this.body = body;",
+    ...(styles ? ["            this.uri = uri;"] : []),
     "        }",
     "",
     "        @Override",
     "        public URI getUri() {",
-    `            return URI.create("http://localhost/api/" + ${owner}.ROUTE);`,
+    styles ? "            return uri;" : `            return URI.create("http://localhost/api/" + ${owner}.ROUTE);`,
     "        }",
     "",
     "        @Override",
@@ -777,7 +2076,7 @@ function azureTestFile(spec: Spec): GeneratedFile {
     "        }",
     "",
     "        @Override",
-    "        public Optional<String> getBody() {",
+    `        public Optional<${model.wire}> getBody() {`,
     "            return body;",
     "        }",
     "",
@@ -859,21 +2158,29 @@ function azureTestFile(spec: Spec): GeneratedFile {
     "        }",
     "    }",
     "",
-    "    /** Answers with the sample body of the response a request needs, and records what it was called with. */",
-    `    private static final class Recorder implements ${owner}.Responses {`,
-    "        final List<String> calls = new ArrayList<>();",
-    `        ${validator}.Input input;`,
-    "        HttpRequestMessage<Optional<String>> request;",
-    "        ExecutionContext context;",
-    "",
-    `        private <T> T answer(String call, Class<T> type, ${request}, ExecutionContext context) {`,
-    "            calls.add(call);",
-    "            this.request = request;",
-    "            this.context = context;",
-    '            return MAPPER.treeToValue(REQUESTS.get("responses").get(call), type);',
-    "        }",
   ]);
-  w.block(recorderMethods(model, "azure"));
+  if (replies) {
+    w.line("    /** Answers with the reply that the request case file describes for the response a request needs, and records what it was called with. */");
+    w.line(`    private static final class Recorder implements ${owner}.Responses {`);
+    w.block(replyRecorder(spec, model, "azure"));
+  } else {
+    w.block([
+      "    /** Answers with the sample body of the response a request needs, and records what it was called with. */",
+      `    private static final class Recorder implements ${owner}.Responses {`,
+      "        final List<String> calls = new ArrayList<>();",
+      `        ${validator}.Input input;`,
+      `        HttpRequestMessage<Optional<${model.wire}>> request;`,
+      "        ExecutionContext context;",
+      "",
+      `        private <T> T answer(String call, Class<T> type, ${request}, ExecutionContext context) {`,
+      "            calls.add(call);",
+      "            this.request = request;",
+      "            this.context = context;",
+      '            return MAPPER.treeToValue(REQUESTS.get("responses").get(call), type);',
+      "        }",
+    ]);
+    w.block(recorderMethods(spec, model, "azure"));
+  }
   w.line("    }");
   w.line();
   w.block(LOAD_REQUESTS(spec, testClass));
@@ -894,14 +2201,30 @@ function azureTestFile(spec: Spec): GeneratedFile {
     "    void answersRequest(String name, JsonNode entry, boolean sparse) {",
     '        JsonNode wire = entry.get("request");',
     '        JsonNode text = wire.get("body");',
-    "        Optional<String> body = text.isNull() ? (sparse ? null : Optional.empty()) : Optional.of(text.stringValue());",
-    '        FakeRequest request = new FakeRequest(map(wire.get("header"), sparse, sparse), map(wire.get("query"), sparse, false), body);',
-    "        Recorder recorder = new Recorder();",
+    `        Optional<${model.wire}> body = text.isNull() ? (sparse ? null : Optional.empty()) : Optional.of(${hasBytesBody(spec) ? "bytesOf(wire)" : "text.stringValue()"});`,
+    `        FakeRequest request = new FakeRequest(map(wire.get("header"), sparse, sparse), map(wire.get("query"), sparse, false), body${styles ? ', uriOf(wire.get("query"))' : ""});`,
+    replies ? "        Recorder recorder = recorderOf(entry);" : "        Recorder recorder = new Recorder();",
     `        HttpResponseMessage response = ${owner}.handle(request, map(wire.get("path"), sparse, false), CONTEXT, recorder);`,
     '        String call = entry.get("response").stringValue();',
     '        assertEquals(entry.get("status").intValue(), response.getStatusCode(), name);',
-    '        assertEquals("application/json", response.getHeader("content-type"), name);',
-    '        assertTrue(sameJson(REQUESTS.get("responses").get(call), MAPPER.readTree((String) response.getBody())), name);',
+    ...(replies
+      ? [
+          '        assertEquals(headersOf(sentOf(entry)), ((FakeResponse) response).headers(), name);',
+          ...(features.bodiless
+            ? [
+                '        JsonNode sample = REQUESTS.get("responses").get(sentOf(entry));',
+                "        if (sample == null) {",
+                "            assertNull(response.getBody(), name);",
+                "        } else {",
+                written ? `            ${assertBodyCall(spec, "name, response", "sample", "sentOf(entry)")}` : "            assertTrue(sameJson(sample, MAPPER.readTree((String) response.getBody())), name);",
+                "        }",
+              ]
+            : [written ? `        ${assertBodyCall(spec, "name, response", 'REQUESTS.get("responses").get(sentOf(entry))', "sentOf(entry)")}` : '        assertTrue(sameJson(REQUESTS.get("responses").get(sentOf(entry)), MAPPER.readTree((String) response.getBody())), name);']),
+        ]
+      : [
+          `        assertEquals(${features.typed ? "CONTENT_TYPES.get(call)" : '"application/json"'}, response.getHeader("content-type"), name);`,
+          written ? `        ${assertBodyCall(spec, "name, response", 'REQUESTS.get("responses").get(call)', "call")}` : '        assertTrue(sameJson(REQUESTS.get("responses").get(call), MAPPER.readTree((String) response.getBody())), name);',
+        ]),
     "        assertEquals(List.of(call), recorder.calls, name);",
     "        assertSame(request, recorder.request, name);",
     "        assertSame(CONTEXT, recorder.context, name);",
@@ -920,18 +2243,61 @@ function azureTestFile(spec: Spec): GeneratedFile {
     `        assertEquals(${quote(routeOf(spec))}, ${owner}.ROUTE);`,
     "    }",
     "",
-    "    /** The items as a map; null when {@code nullWhenEmpty} is set and there is no item. */",
+    ...(replies ? azureReplyTests(spec, model, answered) : []),
+    ...(written
+      ? [
+          ...assertBodyMethod(spec, "HttpResponseMessage response", [], {
+            binary: ["        assertArrayEquals(Base64.getDecoder().decode(expected.stringValue()), (byte[]) response.getBody(), name);"],
+            text: ["        assertEquals(expected.stringValue(), response.getBody(), name);"],
+            json: ["        assertTrue(sameJson(expected, MAPPER.readTree((String) response.getBody())), name);"],
+          }),
+          "",
+        ]
+      : []),
+    ...(bytes
+      ? [
+          "    /** The bytes of the body of a request: the bytes that the case marks, else the UTF-8 bytes of its text. */",
+          "    private static byte[] bytesOf(JsonNode request) {",
+          '        String text = request.get("body").stringValue();',
+          '        return request.has("bytes") ? Base64.getDecoder().decode(text) : text.getBytes(StandardCharsets.UTF_8);',
+          "    }",
+          "",
+        ]
+      : []),
+    styles ? "    /** The items as a map, with the last text of a repeated name; null when {@code nullWhenEmpty} is set and there is no item. */" : "    /** The items as a map; null when {@code nullWhenEmpty} is set and there is no item. */",
     "    private static Map<String, String> map(JsonNode items, boolean nullWhenEmpty, boolean lowerCase) {",
     "        if (nullWhenEmpty && items.size() == 0) {",
     "            return null;",
     "        }",
     "        Map<String, String> map = new LinkedHashMap<>();",
     "        for (Map.Entry<String, JsonNode> item : items.properties()) {",
-    "            map.put(lowerCase ? item.getKey().toLowerCase(Locale.ROOT) : item.getKey(), item.getValue().stringValue());",
+    ...(styles
+      ? [
+          "            List<String> texts = textsOf(item.getValue());",
+          "            map.put(lowerCase ? item.getKey().toLowerCase(Locale.ROOT) : item.getKey(), texts.get(texts.size() - 1));",
+        ]
+      : ["            map.put(lowerCase ? item.getKey().toLowerCase(Locale.ROOT) : item.getKey(), item.getValue().stringValue());"]),
     "        }",
     "        return map;",
     "    }",
     "",
+    ...(styles
+      ? [
+          ...TEXTS_OF,
+          "",
+          "    /** The URI of a request: its query keeps every text of a repeated name. */",
+          "    private static URI uriOf(JsonNode query) {",
+          "        List<String> parts = new ArrayList<>();",
+          "        for (Map.Entry<String, JsonNode> item : query.properties()) {",
+          "            for (String text : textsOf(item.getValue())) {",
+          '                parts.add(URLEncoder.encode(item.getKey(), StandardCharsets.UTF_8) + "=" + URLEncoder.encode(text, StandardCharsets.UTF_8));',
+          "            }",
+          "        }",
+          `        return URI.create("http://localhost/api/" + ${owner}.ROUTE + (parts.isEmpty() ? "" : "?" + String.join("&", parts)));`,
+          "    }",
+          "",
+        ]
+      : []),
   ]);
   w.block(SAME_JSON);
   w.line("}");
@@ -945,7 +2311,8 @@ export function handlerFiles(spec: Spec, platform: Platform): GeneratedFile[] {
 
 /** The tests of the handler of `platform`, and the request case file that `requests` holds. */
 export function handlerTestFiles(spec: Spec, platform: Platform, requests: string): GeneratedFile[] {
-  const cases = (JSON.parse(requests) as { cases: Array<{ response: string }> }).cases;
+  const cases = (JSON.parse(requests) as { cases: Array<{ response: string; select?: string }> }).cases;
   const hasAccepted = cases.some((entry) => entry.response === "accepted");
-  return [platform === "aws-lambda" ? lambdaTestFile(spec, hasAccepted) : azureTestFile(spec), { path: `test/resources/${PACKAGE_PATH}/${spec.endpoint}.requests.json`, content: requests }];
+  const answered = new Set(cases.map((entry) => entry.select ?? entry.response));
+  return [platform === "aws-lambda" ? lambdaTestFile(spec, hasAccepted, answered) : azureTestFile(spec, answered), { path: `test/resources/${PACKAGE_PATH}/${spec.endpoint}.requests.json`, content: requests }];
 }

@@ -1,3 +1,4 @@
+import { toText } from "./core/json.js";
 import { createRequire } from "node:module";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -106,7 +107,7 @@ function tools(): unknown[] {
 }
 
 function errorResult(errors: ErrorItem[]): { content: Array<{ type: "text"; text: string }>; isError: true } {
-  return { content: [{ type: "text", text: JSON.stringify({ errors }, null, 2) }], isError: true };
+  return { content: [{ type: "text", text: toText({ errors }, 2) }], isError: true };
 }
 
 export function createServer(): Server {
@@ -120,7 +121,7 @@ export function createServer(): Server {
     }
     try {
       const output = await runOperation(name as OperationName, request.params.arguments ?? {});
-      return { content: [{ type: "text", text: JSON.stringify(output, null, 2) }], structuredContent: output };
+      return { content: [{ type: "text", text: toText(output, 2) }], structuredContent: output };
     } catch (e) {
       if (e instanceof ApitoolError) return errorResult(e.errors);
       return errorResult([{ code: "argument", message: e instanceof Error ? e.message : String(e) }]);

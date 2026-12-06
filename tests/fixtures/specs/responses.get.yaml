@@ -1,0 +1,65 @@
+endpoint: responses.get
+method: GET
+path: /records/{id}
+summary: Read a record
+description: Returns the record that has the id of the path.
+tags: [records]
+security:
+  - id: oauth
+    type: oauth2
+    flows:
+      authorizationCode:
+        authorizationUrl: https://auth.example.com/authorize
+        tokenUrl: https://auth.example.com/token
+        scopes:
+          records.read: Read the records
+          records.write: Change the records
+    scopes: [records.read]
+  - id: api_key
+    type: apiKey
+    in: header
+    name: X-API-Key
+input:
+  path:
+    id:
+      required: true
+      schema: { type: integer, minimum: 1 }
+  query:
+    limit:
+      required: false
+      schema: { type: integer, minimum: 1 }
+    tag:
+      required: false
+      schema: { type: string, minLength: 1 }
+output:
+  accepted:
+    status: 200
+    headers:
+      ETag: { required: true, schema: { type: string } }
+    schema:
+      type: object
+      required: [id]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+  rejected:
+    status: 400
+    schema:
+      type: object
+      required: [errors]
+      properties:
+        errors:
+          type: array
+          items: { type: string }
+  not_found:
+    status: 404
+    description: No record has the id.
+    schema:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string }
+  not_modified:
+    status: 304
+    headers:
+      ETag: { required: true, schema: { type: string } }

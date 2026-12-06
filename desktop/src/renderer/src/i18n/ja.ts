@@ -80,7 +80,7 @@ export const ja = {
     platform: 'プラットフォーム',
     endpointHint: '半角英小文字、数字、ピリオド（.）を使用してください。例: users.create',
     pathHint: '「/」で始めてください。パスパラメーターは {name} 形式で記述してください。例: /orders/{order_id}',
-    locations: { path: 'パスパラメーター', query: 'クエリパラメーター', header: 'ヘッダー', body: 'リクエストボディ' },
+    locations: { path: 'パスパラメーター', query: 'クエリパラメーター', header: 'ヘッダー', cookie: 'Cookie', body: 'リクエストボディ' },
     logicalName: '論理名',
     physicalName: '物理名',
     type: 'データ型',

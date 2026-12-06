@@ -362,3 +362,227 @@ describe("outputRows", () => {
     expect(matrix.outputRows(spec).find((output) => output.row === row)).toMatchObject(expected);
   });
 });
+
+describe("outputRows of the other responses", () => {
+  const spec = parseSpec(`endpoint: sample.others
+method: GET
+path: /others
+output:
+  accepted: { status: 200, schema: { type: boolean } }
+  rejected: { status: 400, schema: { type: boolean } }
+  not_found: { status: 404, schema: { type: object, required: [code], properties: { code: { type: string, enum: [abc] } } } }
+`);
+  const rows = () => matrix.outputRows(spec).filter((output) => output.target === "not_found");
+
+  it.each([
+    { name: "the base value of another response", row: "base", expected: { value: { code: "abc" }, expected: "accept" } },
+    { name: "the value without a required property of another response", row: "missing:not_found.code", expected: { value: {}, expected: "reject", reason: "required:not_found.code" } },
+  ])("returns $name", ({ row, expected }) => {
+    expect(rows().find((output) => output.row === row)).toMatchObject(expected);
+  });
+});
+
+describe("buildMatrix with property names that hold separators", () => {
+  const rows = () => matrix.buildMatrix(fixtureSpec("property.names"));
+
+  it.each([
+    { name: "a missing required property with a dot", row: 'missing:value["@odata.type"]', expected: { expected: "reject", reason: 'required:value["@odata.type"]' } },
+    { name: "an optional property with a dot", row: 'optional:value["a.b"]', expected: { expected: "accept" } },
+    { name: "an optional property without a separator", row: "optional:value.a_b", expected: { expected: "accept" } },
+    { name: "an element of an array under a name in brackets", row: 'value:value["x[0]"][]:wrong-type', expected: { expected: "reject", reason: 'type:value["x[0]"][]' } },
+    { name: "a property inside a name in brackets", row: 'missing:value["p:q"]["r.s"]', expected: { expected: "reject", reason: 'required:value["p:q"]["r.s"]' } },
+  ])("returns the row of $name", ({ row, expected }) => {
+    expect(rows().find((entry) => entry.row === row)).toMatchObject(expected);
+  });
+});
+
+describe("itemNode of a definition that refers to itself", () => {
+  const recursive = (definition: string) =>
+    parseSpec(`endpoint: sample.check\nmethod: POST\npath: /sample\ndefinitions:\n  Folder: ${definition}\ninput:\n  body:\n    folder:\n      required: false\n      schema: { $ref: "#/definitions/Folder" }
+output:\n  accepted: { status: 200, schema: { type: object } }\n  rejected: { status: 422, schema: { type: object } }\n`);
+  const names = (node: matrix.ItemNode): string[] => [node.name, ...node.children.flatMap(names)];
+  const SELF = '{ $ref: "#/definitions/Folder" }';
+
+  it.each([
+    {
+      name: "an array of the definition",
+      definition: `{ type: object, required: [name], properties: { name: { type: string }, children: { type: array, items: ${SELF} } } }`,
+      expected: ["folder", "folder.name", "folder.children", "folder.children[]", "folder.children[].name", "folder.children[].children"],
+    },
+    {
+      name: "an optional property of the definition",
+      definition: `{ type: object, properties: { parent: ${SELF} } }`,
+      expected: ["folder", "folder.parent"],
+    },
+  ])("returns the nodes down to the second time the way holds the definition: $name", ({ definition, expected }) => {
+    expect(names(matrix.itemNode(recursive(definition).items[0] as never))).toEqual(expected);
+  });
+
+  it("returns the row of a property of the second folder", () => {
+    const spec = recursive(`{ type: object, required: [name], properties: { name: { type: string }, children: { type: array, items: ${SELF} } } }`);
+
+    expect(matrix.buildMatrix(spec).find((entry) => entry.row === "missing:folder.children[].name")).toMatchObject({ expected: "reject", reason: "required:folder.children[].name" });
+  });
+});
+
+describe("buildMatrix for an item with a definition that refers to itself", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Folder: { type: object, properties: { parent: { $ref: "#/definitions/Folder" } } }
+input:
+  body:
+    folder: { required: false, schema: { $ref: "#/definitions/Folder" } }
+    plain: { required: false, schema: { type: object, properties: { parent: { type: object } } } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const folder = (levels: number): object => (levels === 1 ? {} : { parent: folder(levels - 1) });
+  const row = (name: string) => matrix.buildMatrix(spec).find((entry) => entry.row === name);
+
+  it("returns an accepted row with a value of 100 levels", () => {
+    expect(row("value:folder:levels-100")).toMatchObject({ input: { body: { folder: folder(100) } }, expected: "accept", status: 200 });
+  });
+
+  it("returns a rejected row with a value of 101 levels", () => {
+    expect(row("value:folder:levels-101")).toMatchObject({ input: { body: { folder: folder(101) } }, expected: "reject", reason: "depth:folder", status: 422 });
+  });
+
+  it("returns no row of levels for an item without such a definition", () => {
+    expect(matrix.buildMatrix(spec).filter((entry) => entry.row.startsWith("value:plain:levels-"))).toEqual([]);
+  });
+});
+
+describe("itemNode of a definition that holds itself under a required nullable property", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Node: { type: object, required: [next], properties: { next: { $ref: "#/definitions/Node", nullable: true } } }
+input:
+  body:
+    node: { required: false, schema: { $ref: "#/definitions/Node" } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const names = (node: matrix.ItemNode): string[] => [node.name, ...node.children.flatMap(names)];
+
+  it("returns the nodes down to the property of the second node, which takes null", () => {
+    expect(names(matrix.itemNode(spec.items[0] as never))).toEqual(["node", "node.next", "node.next.next"]);
+  });
+
+  it("returns a base row whose value ends in null", () => {
+    expect(matrix.buildMatrix(spec).find((entry) => entry.row === "optional:node")).toMatchObject({ input: { body: { node: { next: null } } }, expected: "accept" });
+  });
+});
+
+describe("itemNode of a union", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Card: { type: object, required: [kind, number], properties: { kind: { type: string }, number: { type: string, minLength: 3 } } }
+  Bank: { type: object, required: [kind], properties: { kind: { type: string }, branch: { type: integer } } }
+input:
+  body:
+    any: { required: false, schema: { anyOf: [{ type: object, required: [a], properties: { a: { type: string } } }, { type: integer }] } }
+    source:
+      required: false
+      schema:
+        oneOf: [{ $ref: "#/definitions/Card" }, { $ref: "#/definitions/Bank" }]
+        discriminator: { propertyName: kind, mapping: { card: "#/definitions/Card", bank: "#/definitions/Bank" } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const names = (node: matrix.ItemNode): string[] => [node.name, ...node.children.flatMap(names)];
+  const row = (name: string) => matrix.buildMatrix(spec).find((entry) => entry.row === name);
+
+  it("returns no node inside a member of anyOf", () => {
+    expect(names(matrix.itemNode(spec.items[0] as never))).toEqual(["any"]);
+  });
+
+  it("returns the nodes of each member under a discriminator, without the property that selects", () => {
+    expect(names(matrix.itemNode(spec.items[1] as never))).toEqual(["source", "source.number", "source.branch"]);
+  });
+
+  it.each([
+    { name: "a missing property of the first member", row: "missing:source.number", expected: { input: { body: { source: { kind: "card" } } }, expected: "reject", reason: "required:source.number" } },
+    { name: "an optional property of the second member under its key", row: "optional:source.branch", expected: { input: { body: { source: { kind: "bank", branch: 0 } } }, expected: "accept" } },
+    { name: "a value of a property of the first member", row: "value:source.number:min-1", expected: { input: { body: { source: { kind: "card", number: "aa" } } }, expected: "reject", reason: "minLength:source.number" } },
+    { name: "a value that no member of anyOf accepts", row: "value:any:no-member", expected: { input: { body: { any: "x" } }, expected: "reject", reason: "anyOf:any" } },
+  ])("returns the row of $name", ({ row: name, expected }) => {
+    expect(row(name)).toMatchObject(expected);
+  });
+});
+
+describe("buildMatrix for the item $root", () => {
+  const spec = fixtureSpec("root.body");
+  const row = (name: string) => matrix.buildMatrix(spec).find((entry) => entry.row === name)?.input;
+
+  it.each([
+    { name: "the value of the item as the body", row: "base", expected: { path: { group: "a" }, body: [{ name: "a" }] } },
+    { name: "an input without body for the missing item", row: "missing:$root", expected: { path: { group: "a" } } },
+    { name: "a value of another type as the body", row: "value:$root:wrong-type", expected: { path: { group: "a" }, body: "x" } },
+  ])("returns $name", ({ row: name, expected }) => {
+    expect(row(name)).toEqual(expected);
+  });
+
+  it("returns no edge row for the location of the item", () => {
+    expect(matrix.edgeRows(spec).filter((edge) => edge.row.startsWith("location:body"))).toEqual([]);
+  });
+});
+
+describe("buildMatrix for a rule with present in when", () => {
+  const spec = fixtureSpec("request.cookies");
+  const row = (name: string) => matrix.buildMatrix(spec).find((entry) => entry.row === name)?.input;
+
+  it.each([
+    { name: "an input without the item of present false as the satisfied row", row: "rule:limit-for-visits:satisfied", expected: { query: {}, cookie: { session: "a" } } },
+    { name: "the forbidden item without the item of present false as the violated row", row: "rule:limit-for-visits:violated:visits", expected: { query: {}, cookie: { session: "a", visits: 0 } } },
+    { name: "the item of present false with its base value as the row where the rule stays out of force", row: "rule:limit-for-visits:not-applied", expected: { query: { limit: 1 }, cookie: { session: "a", visits: 0 } } },
+    { name: "an input without the item of present true as the row where the rule stays out of force", row: "rule:theme-with-visits:not-applied", expected: { query: {}, cookie: { session: "a", beta: false } } },
+  ])("returns $name", ({ row: name, expected }) => {
+    expect(row(name)).toEqual(expected);
+  });
+});
+
+describe("outputRows of responses with text and bytes", () => {
+  const targets = (name: string) => [...new Set(matrix.outputRows(fixtureSpec(name)).map((row) => row.target))];
+
+  it.each([
+    { name: "rows of the text response and none of the response of bytes", fixture: "response.media", expected: ["rejected"] },
+    { name: "rows of each response with a JSON value or a text", fixture: "response.mixed", expected: ["accepted", "rejected", "rule:no-note-for-raw", "table"] },
+  ])("returns $name", ({ fixture, expected }) => {
+    expect(targets(fixture)).toEqual(expected);
+  });
+});
+
+describe("buildMatrix and edgeRows for integers with the format int64", () => {
+  const spec = fixtureSpec("numbers.int64");
+  const body = (name: string) => (matrix.buildMatrix(spec).find((entry) => entry.row === name)?.input as { body: object }).body;
+  const edge = (name: string) => matrix.edgeRows(spec).find((entry) => entry.row === name);
+
+  it.each([
+    { name: "the upper bound of 64 bits as a bigint", row: "value:amount:max", expected: { amount: 9223372036854775807n } },
+    { name: "the integer below it", row: "value:amount:max-1", expected: { amount: 9223372036854775806n } },
+    { name: "the integer above the lower bound of 64 bits", row: "value:amount:min+1", expected: { amount: -9223372036854775807n } },
+    { name: "the integer above a bound past the integers of a double", row: "value:limit:max+1", expected: { amount: -9223372036854775808n, limit: 9007199254740994 } },
+    { name: "the next multiple above an exclusive bound", row: "value:step:min+1", expected: { amount: -9223372036854775808n, step: 9007199254740995n } },
+    { name: "a member above the integers of a double", row: "value:kind:member-2", expected: { amount: -9223372036854775808n, kind: 9223372036854775807n } },
+  ])("returns $name", ({ row, expected }) => {
+    expect(body(row)).toEqual(expected);
+  });
+
+  it.each([
+    { name: "the largest integer of 64 bits as an accepted edge", row: "edge:after:largest-integer", value: 9223372036854775807n, expected: "accept" },
+    { name: "the integer above it as a rejected edge", row: "edge:after:above-largest-integer", value: 9223372036854775808n, expected: "reject" },
+    { name: "the smallest integer of 64 bits as an accepted edge", row: "edge:after:smallest-integer", value: -9223372036854775808n, expected: "accept" },
+    { name: "the integer below it as a rejected edge", row: "edge:after:below-smallest-integer", value: -9223372036854775809n, expected: "reject" },
+  ])("returns $name", ({ row, value, expected }) => {
+    expect([(edge(row)?.input as { query: { after: unknown } }).query.after, edge(row)?.expected]).toEqual([value, expected]);
+  });
+});

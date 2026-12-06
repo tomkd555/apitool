@@ -1,7 +1,8 @@
 import { useId } from 'react'
 import { useStrings } from '@/i18n'
 import { LOCATIONS, type ItemDraft, type LocationDraft, type Location, type SpecDraft } from '../../../../shared/spec/draft'
-import { examplesFor, newItem, withInput } from './edits'
+import { examplesFor, newItem, withDeprecated, withDescription, withInput, withStyle } from './edits'
+import { DefinitionsSection } from './DefinitionsSection'
 import { ActionButton, BlockErrors, EmptyText, Section, useNewRow, type Change } from './fields'
 import { SchemaHeader, SchemaRow } from './SchemaRows'
 
@@ -37,6 +38,16 @@ function ItemRow({
           value: item.examples,
           onChange: (examples, key) => onChange({ ...item, examples }, key),
           location: `${at}.examples`
+        }}
+        itemNotes={{
+          description: item.description,
+          deprecated: item.deprecated,
+          location: at,
+          setDescription: (text, key) => onChange(withDescription(item, text), key),
+          setDeprecated: (deprecated) => onChange(withDeprecated(item, deprecated)),
+          ...(location === 'query' || item.style !== undefined
+            ? { style: { value: item.style ?? '', onChange: (style: string) => onChange(withStyle(item, style as ItemDraft['style'] | '')) } }
+            : {})
         }}
         depth={0}
         lead={{
@@ -114,7 +125,7 @@ function LocationGroup({
   )
 }
 
-/** The category Input: the four locations, each with its items. */
+/** The category Input: the five locations, each with its items, and the definitions that a `$ref` leads to. */
 export function InputSection({ draft, onChange }: { draft: SpecDraft; onChange: Change<SpecDraft> }) {
   const { form } = useStrings()
   const setInput = (input: LocationDraft[], key?: string) => onChange(withInput(draft, input), key)
@@ -135,6 +146,7 @@ export function InputSection({ draft, onChange }: { draft: SpecDraft; onChange: 
             />
           )
         })}
+        <DefinitionsSection draft={draft} onChange={onChange} />
       </div>
     </Section>
   )

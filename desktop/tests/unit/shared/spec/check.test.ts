@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { emptyDraft } from '../../../../src/shared/spec/draft'
+import { emptyDraft, emptyScheme, type SecurityDraft } from '../../../../src/shared/spec/draft'
 import { check, countItems } from '../../../../src/shared/spec/check'
 import { fromYaml } from '../../../../src/shared/spec/fromYaml'
 import { item, response, rule, schema, validDraft } from './helpers'
@@ -78,7 +78,7 @@ describe('check', () => {
       name: 'method_not_chosen',
       draft: validDraft({ method: '' }),
       expected: [
-        { location: 'method', message: 'Write one of GET, PUT, POST, DELETE, OPTIONS, HEAD, PATCH, TRACE for "method".' }
+        { location: 'method', message: 'Write one of GET, PUT, POST, DELETE, OPTIONS, HEAD, PATCH, TRACE, QUERY for "method".' }
       ]
     }
   ])('returns the error apitool gives: $name', ({ draft, expected }) => {
@@ -142,5 +142,113 @@ describe('countItems', () => {
     }
   ])('returns the number of items under the locations: $name', ({ draft, expected }) => {
     expect(countItems(draft)).toBe(expected)
+  })
+})
+
+describe('check of the responses beside accepted and rejected', () => {
+  const others = (...named: Array<[string, ReturnType<typeof response>]>) =>
+    validDraft({ output: { accepted: response('200'), rejected: response('400'), others: named.map(([name, fields]) => ({ name, ...fields })) } })
+
+  it.each([
+    { name: 'one_name_on_two_responses', draft: others(['abc', response('404')], ['abc', response('410')]), repeated: 'abc' },
+    { name: 'the_name_accepted', draft: others(['accepted', response('404')]), repeated: 'accepted' }
+  ])('returns an error that names the response for $name', ({ draft, repeated }) => {
+    expect(check(draft)).toEqual([{ location: `output.${repeated}`, message: expect.stringContaining(`"${repeated}"`) }])
+  })
+
+  it('returns the property name that the schema of another response holds twice', () => {
+    const draft = others(['abc', { status: '404', schema: object('ghi', 'ghi') }])
+
+    expect(check(draft)).toEqual([{ location: 'output.abc.schema.properties.ghi', message: expect.stringContaining('"ghi"') }])
+  })
+
+  it.each([
+    { name: 'a_name_with_an_upper_case_letter', draft: others(['Abc', response('404')]), location: 'output.Abc' },
+    { name: 'the_status_of_accepted', draft: others(['abc', response('200')]), location: 'output.abc.status' }
+  ])('returns the error apitool reports for $name', ({ draft, location }) => {
+    expect(check(draft).map((error) => error.location)).toEqual([location])
+  })
+
+  it('returns no error for a valid draft with another response', () => {
+    expect(check(others(['not_found', response('404')]))).toEqual([])
+  })
+})
+
+describe('check of the headers of a response', () => {
+  const header = (name: string, type: 'integer' | 'array') => ({ name, required: true, schema: schema({ type, ...(type === 'array' ? { items: schema({ type: 'string' }) } : {}) }) })
+  const withHeaders = (...headers: ReturnType<typeof header>[]) =>
+    validDraft({ output: { accepted: { ...response('200'), headers }, rejected: response('400') } })
+
+  it('returns an error that names the header for one name on two headers', () => {
+    expect(check(withHeaders(header('X-Count', 'integer'), header('X-Count', 'integer')))).toEqual([
+      { location: 'output.accepted.headers.X-Count', message: expect.stringContaining('"X-Count"') }
+    ])
+  })
+
+  it('returns the error apitool reports for a header of the type array', () => {
+    expect(check(withHeaders(header('X-Tags', 'array'))).map((error) => error.location)).toEqual(['output.accepted.headers.X-Tags.schema.type'])
+  })
+
+  it.each([
+    { name: 'a_response_with_a_header', draft: withHeaders(header('X-Count', 'integer')) },
+    { name: 'a_response_without_a_body', draft: validDraft({ output: { accepted: { status: '204', schema: schema({}) }, rejected: response('400') } }) }
+  ])('returns no error for a valid draft: $name', ({ draft }) => {
+    expect(check(draft)).toEqual([])
+  })
+})
+
+describe('check of security', () => {
+  const scheme = (fields: object) => ({ ...emptyScheme(), ...fields })
+  const password = (scopes: Array<{ name: string; description: string }>) => ({ name: 'password', authorizationUrl: '', tokenUrl: 'https://a.example/t', refreshUrl: '', scopes })
+  const secured = (...schemes: object[]) => validDraft({ security: schemes as SecurityDraft[] })
+
+  it('returns an error that names the scope for one name on two scopes of a flow', () => {
+    const flows = [password([{ name: 'read', description: 'aaa' }, { name: 'read', description: 'bbb' }])]
+
+    expect(check(secured(scheme({ id: 'o', type: 'oauth2', flows })))).toEqual([
+      { location: 'security[0].flows.password.scopes.read', message: expect.stringContaining('"read"') }
+    ])
+  })
+
+  it.each([
+    { name: 'an_api_key_without_a_name', draft: secured(scheme({ id: 'k', type: 'apiKey', in: 'header' })), expected: ['security[0]'] },
+    { name: 'a_scheme_without_a_type', draft: secured(scheme({ id: 'k' })), expected: ['security[0].type'] },
+    { name: 'an_empty_tag', draft: validDraft({ tags: [''] }), expected: ['tags'] }
+  ])('returns the error apitool reports for $name', ({ draft, expected }) => {
+    expect(check(draft).map((error) => error.location)).toEqual(expected)
+  })
+
+  it.each([
+    { name: 'an_api_key', draft: secured(scheme({ id: 'k', type: 'apiKey', in: 'header', name: 'X-Key' })) },
+    { name: 'an_http_scheme', draft: secured(scheme({ id: 'h', type: 'http', scheme: 'bearer', bearerFormat: 'JWT' })) },
+    { name: 'an_openid_connect_scheme', draft: secured(scheme({ id: 'c', type: 'openIdConnect', openIdConnectUrl: 'https://a.example/c' })) },
+    { name: 'an_oauth2_scheme', draft: secured(scheme({ id: 'o', type: 'oauth2', flows: [password([{ name: 'read', description: 'aaa' }])], scopes: ['read'] })) },
+    { name: 'the_keys_for_the_documents', draft: validDraft({ summary: 'aaa', description: 'bbb', tags: ['ccc'], deprecated: true }) }
+  ])('returns no error for a valid draft: $name', ({ draft }) => {
+    expect(check(draft)).toEqual([])
+  })
+})
+
+describe('check of query styles and of the form of the request body', () => {
+  const styled = (style: 'form' | 'csv' | 'deepObject', type: 'array' | 'integer') =>
+    validDraft({ input: [{ location: 'query', items: [item('abc', { required: false, style, schema: schema({ type, ...(type === 'array' ? { items: schema({ type: 'string' }) } : {}) }) })] }] })
+
+  it.each([
+    { name: 'the_style_form_on_an_integer', draft: styled('form', 'integer'), expected: ['input.query.abc.style'] },
+    { name: 'the_form_type_without_a_body', draft: validDraft({ requestContentType: 'application/x-www-form-urlencoded' }), expected: ['requestContentType'] }
+  ])('returns the error apitool reports for $name', ({ draft, expected }) => {
+    expect(check(draft).map((error) => error.location)).toEqual(expected)
+  })
+
+  it.each([
+    { name: 'the_style_form_on_an_array', draft: styled('form', 'array') },
+    { name: 'the_style_deepObject_on_an_array', draft: styled('deepObject', 'array') },
+    { name: 'the_form_type_with_a_body', draft: validDraft({ method: 'POST', requestContentType: 'application/x-www-form-urlencoded', input: [{ location: 'body', items: [item('abc')] }] }) },
+    {
+      name: 'a_property_name_with_separators',
+      draft: validDraft({ method: 'POST', input: [{ location: 'body', items: [item('abc', { schema: schema({ type: 'object', properties: [{ name: 'a.b:c', schema: schema({ type: 'string' }) }] }) })] }] })
+    }
+  ])('returns no error for a valid draft: $name', ({ draft }) => {
+    expect(check(draft)).toEqual([])
   })
 })

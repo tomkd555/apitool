@@ -1,0 +1,68 @@
+endpoint: form.body
+method: POST
+path: /charges
+requestContentType: application/x-www-form-urlencoded
+input:
+  query:
+    limit:
+      required: false
+      schema: { type: integer, minimum: 1 }
+    tag:
+      required: false
+      schema: { type: string, minLength: 1 }
+  body:
+    amount:
+      required: true
+      schema: { type: integer, minimum: 1 }
+    note:
+      required: false
+      schema: { type: string, minLength: 1 }
+    live:
+      required: false
+      schema: { type: boolean }
+    metadata:
+      required: false
+      schema:
+        type: object
+        properties:
+          order: { type: string, minLength: 1 }
+          count: { type: integer, minimum: 0 }
+    labels:
+      required: false
+      schema:
+        type: object
+        properties:
+          name: { type: string, minLength: 1 }
+        additionalProperties: { type: integer, minimum: 0 }
+    items:
+      required: false
+      schema:
+        type: array
+        maxItems: 2
+        items: { type: string, minLength: 1 }
+    lines:
+      required: false
+      schema:
+        type: array
+        maxItems: 2
+        items:
+          type: object
+          required: [sku]
+          properties:
+            sku: { type: string, minLength: 1 }
+            quantity: { type: integer, minimum: 1 }
+output:
+  accepted:
+    status: 201
+    schema:
+      type: object
+      properties:
+        id: { type: string }
+  rejected:
+    status: 400
+    schema:
+      type: object
+      properties:
+        errors:
+          type: array
+          items: { type: string }

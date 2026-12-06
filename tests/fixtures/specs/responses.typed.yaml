@@ -1,0 +1,54 @@
+endpoint: responses.typed
+method: PUT
+path: /notes/{id}
+input:
+  path:
+    id:
+      required: true
+      schema: { type: integer, minimum: 1 }
+  query:
+    limit:
+      required: false
+      schema: { type: integer, minimum: 1 }
+    tag:
+      required: false
+      schema: { type: string, minLength: 1 }
+  body:
+    text:
+      required: true
+      schema: { type: string, minLength: 1 }
+    draft:
+      required: false
+      schema: { type: boolean }
+    reviewer:
+      required: false
+      schema: { type: string, minLength: 1 }
+rules:
+  - id: no-reviewer-for-draft
+    when: { draft: true }
+    forbid: [reviewer]
+    response:
+      status: 409
+      contentType: application/vnd.sample.conflict+json
+      schema:
+        type: object
+        required: [message]
+        properties:
+          message: { type: string }
+output:
+  accepted:
+    status: 200
+    contentType: application/json
+    schema:
+      type: object
+      required: [id]
+      properties:
+        id: { type: integer }
+  rejected:
+    status: 400
+    contentType: application/problem+json
+    schema:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string }

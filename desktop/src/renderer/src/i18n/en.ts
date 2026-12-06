@@ -82,7 +82,7 @@ export const en: Strings = {
     platform: 'Platform',
     endpointHint: 'Use lowercase letters, digits, and periods (.). Example: users.create',
     pathHint: 'Must start with "/". Use the {name} format for path parameters. Example: /orders/{order_id}',
-    locations: { path: 'Path Parameters', query: 'Query Parameters', header: 'Headers', body: 'Request Body' },
+    locations: { path: 'Path Parameters', query: 'Query Parameters', header: 'Headers', cookie: 'Cookies', body: 'Request Body' },
     logicalName: 'Display Name',
     physicalName: 'Field Name',
     type: 'Data Type',

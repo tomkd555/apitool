@@ -1,4 +1,4 @@
-import { useId, useRef, type ReactNode, type Ref } from 'react'
+import { createContext, useId, useRef, type ReactNode, type Ref } from 'react'
 import { FormField } from '@/components/form-field'
 import { useLanguage, useStrings } from '@/i18n'
 import { Button } from '@/components/ui/button'
@@ -17,6 +17,14 @@ export interface Option {
   label: string
 }
 
+/** The options of a select whose labels are its values. */
+export function optionsOf(values: readonly string[]): Option[] {
+  return values.map((value) => ({ value, label: value }))
+}
+
+/** The names of the definitions of the open draft, which a `$ref` row chooses from. */
+export const DefinitionNames = createContext<string[]>([])
+
 /** Hides the label of a field whose column or group already names it; a screen reader still reads it. */
 export const LABEL_HIDDEN = '[&>label]:sr-only'
 
@@ -25,9 +33,31 @@ export const LABEL_HIDDEN = '[&>label]:sr-only'
  * none until Generate runs: `changed` holds whether the reader changed the field since it took the focus.
  */
 function settle(location: string, value: string, changed: { current: boolean }): void {
-  if (value === '') specStore.untouch(location)
-  else if (changed.current) specStore.touch(location)
+  const show = changed.current
   changed.current = false
+  afterPress(() => {
+    if (value === '') specStore.untouch(location)
+    else if (show) specStore.touch(location)
+  })
+}
+
+let pressed = false
+window.addEventListener('pointerdown', () => void (pressed = true), true)
+for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => void (pressed = false), true)
+
+/**
+ * Runs `apply` now, or after the click of the press that is under way. A press on a button takes the focus from a
+ * field, and an error text that appeared at once would move the button from under the pointer before its click.
+ */
+function afterPress(apply: () => void): void {
+  if (!pressed) return apply()
+  const controller = new AbortController()
+  const release = (): void => {
+    controller.abort()
+    // The click follows the release in the same task.
+    setTimeout(apply, 0)
+  }
+  for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, release, { signal: controller.signal })
 }
 
 /** A text field reports its location as the coalescing key, or `coalesceKey` where the location moves with the text. */
@@ -67,6 +97,43 @@ export function TextField({
           onChange={(event) => {
             changed.current = true
             onChange(event.target.value, coalesceKey ?? location)
+          }}
+          onBlur={() => settle(location, value, changed)}
+        />
+      )}
+    </FormField>
+  )
+}
+
+/** A text field of several lines, for a text that holds line breaks. */
+export function TextAreaField({
+  label,
+  value,
+  onChange,
+  location,
+  className
+}: {
+  label: string
+  value: string
+  onChange: (value: string, key: string) => void
+  location: string
+  className?: string
+}) {
+  const errors = useFieldErrors(location)
+  const changed = useRef(false)
+  return (
+    <FormField label={label} error={errors.join(' ') || undefined} errorLang="en" className={className}>
+      {(control) => (
+        <textarea
+          id={control.id}
+          aria-invalid={control['aria-invalid']}
+          aria-describedby={control['aria-describedby']}
+          rows={2}
+          value={value}
+          className="block w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5 py-1 text-base transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40"
+          onChange={(event) => {
+            changed.current = true
+            onChange(event.target.value, location)
           }}
           onBlur={() => settle(location, value, changed)}
         />

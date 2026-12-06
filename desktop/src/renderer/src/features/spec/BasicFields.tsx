@@ -1,10 +1,12 @@
 import { LANGS } from '../../../../shared/api'
-import { METHODS, PLATFORMS, type SpecDraft } from '../../../../shared/spec/draft'
+import { METHODS, PLATFORMS, REQUEST_TYPES, type SpecDraft } from '../../../../shared/spec/draft'
 import { useStrings } from '@/i18n'
 import { LANG_LABELS } from '@/lib/lang-labels'
-import { Section, SelectField, TextField, type Change } from './fields'
+import { withEndpointDeprecated, withRequestType, withServers, withTags, withText } from './edits'
+import { CheckField, optionsOf, Section, SelectField, TextAreaField, TextField, type Change } from './fields'
+import { SecurityFields, TextListField } from './SecurityFields'
 
-const METHOD_OPTIONS = METHODS.map((method) => ({ value: method, label: method }))
+const METHOD_OPTIONS = optionsOf(METHODS)
 const PLATFORM_LABELS: Record<(typeof PLATFORMS)[number], string> = { 'aws-lambda': 'AWS Lambda', 'azure-functions': 'Azure Functions' }
 const COMBINATION_OPTIONS = [
   { value: '2', label: '2' },
@@ -12,6 +14,7 @@ const COMBINATION_OPTIONS = [
 ]
 const LANGUAGE_OPTIONS = LANGS.map((lang) => ({ value: lang, label: LANG_LABELS[lang] }))
 const PLATFORM_OPTIONS = PLATFORMS.map((platform) => ({ value: platform, label: PLATFORM_LABELS[platform] }))
+const REQUEST_TYPE_OPTIONS = optionsOf(REQUEST_TYPES)
 
 /** The draft with `language` set, or without the key when the select is back at "not selected". */
 function withLanguage(draft: SpecDraft, language: SpecDraft['language'] | ''): SpecDraft {
@@ -25,7 +28,7 @@ function withPlatform(draft: SpecDraft, platform: SpecDraft['platform'] | ''): S
   return platform === '' || platform === undefined ? rest : { ...rest, platform }
 }
 
-/** The category of the endpoint itself: `endpoint`, `method`, `path`, `combination`, `language` and `platform`. */
+/** The category of the endpoint itself: its identifier, method and path, the keys for the documents (`tags`, `servers`), `combination`, `language`, `platform` and `security`. */
 export function BasicFields({ draft, onChange }: { draft: SpecDraft; onChange: Change<SpecDraft> }) {
   const { form } = useStrings()
   return (
@@ -84,6 +87,25 @@ export function BasicFields({ draft, onChange }: { draft: SpecDraft; onChange: C
           className="min-w-36 flex-1"
         />
       </div>
+      <TextField label="summary" value={draft.summary ?? ''} location="summary" onChange={(summary, key) => onChange(withText(draft, 'summary', summary), key)} />
+      <TextAreaField
+        label="description"
+        value={draft.description ?? ''}
+        location="description"
+        onChange={(description, key) => onChange(withText(draft, 'description', description), key)}
+      />
+      <TextListField name="tags" members={draft.tags ?? []} location="tags" onChange={(tags, key) => onChange(withTags(draft, tags), key)} />
+      <TextListField name="servers" members={draft.servers ?? []} location="servers" onChange={(servers, key) => onChange(withServers(draft, servers), key)} />
+      <CheckField label="deprecated" checked={draft.deprecated === true} location="deprecated" onChange={(deprecated) => onChange(withEndpointDeprecated(draft, deprecated))} />
+      <SelectField
+        label="requestContentType"
+        value={draft.requestContentType ?? ''}
+        options={REQUEST_TYPE_OPTIONS}
+        location="requestContentType"
+        onChange={(type) => onChange(withRequestType(draft, type as SpecDraft['requestContentType'] | ''))}
+        className="max-w-md"
+      />
+      <SecurityFields draft={draft} onChange={onChange} />
     </Section>
   )
 }

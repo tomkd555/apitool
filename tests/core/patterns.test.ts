@@ -82,3 +82,21 @@ describe("checkCoverage", () => {
     expect(patterns.checkCoverage(usersCreate, rows, given).ok).toBe(expected);
   });
 });
+
+describe("checkCoverage for the item $root", () => {
+  it("returns ok for the patterns built from the rows of the spec", async () => {
+    const spec = fixtureSpec("root.body");
+    const matrixRows = buildMatrix(spec);
+
+    expect(patterns.checkCoverage(spec, matrixRows, await patterns.buildPatterns(spec, matrixRows))).toEqual({ ok: true, missing: [] });
+  });
+});
+
+describe("checkCoverage for rules with present in when", () => {
+  it("returns ok for the patterns built from the rows of the spec", async () => {
+    const spec = fixtureSpec("request.cookies");
+    const matrixRows = buildMatrix(spec);
+
+    expect(patterns.checkCoverage(spec, matrixRows, await patterns.buildPatterns(spec, matrixRows))).toEqual({ ok: true, missing: [] });
+  });
+});

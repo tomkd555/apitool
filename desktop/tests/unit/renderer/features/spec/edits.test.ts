@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   addProperty,
   changeKind,
+  changeSchemeType,
   changeType,
   checklistNames,
   digitsOf,
@@ -17,13 +18,25 @@ import {
   setPropertyRequired,
   setWholeDigits,
   suggestedFileName,
+  toggleFlow,
   toggleName,
   whenItemNames,
   whenKind,
-  withInput
+  withDeprecated,
+  withContentType,
+  withDescription,
+  withEndpointDeprecated,
+  withHeaders,
+  withInput,
+  withOthers,
+  withRequestType,
+  withSecurity,
+  withStyle,
+  withTags,
+  withText
 } from '../../../../../src/renderer/src/features/spec/edits'
-import { emptySchema, type LocationDraft, type SchemaDraft } from '../../../../../src/shared/spec/draft'
-import { item, rule, schema, validDraft } from '../../../shared/spec/helpers'
+import { emptyScheme, emptySchema, type FlowDraft, type LocationDraft, type SchemaDraft } from '../../../../../src/shared/spec/draft'
+import { item, response, rule, schema, validDraft } from '../../../shared/spec/helpers'
 
 const text = schema({ type: 'string' })
 const object = (names: string[], required: string[]): SchemaDraft =>
@@ -559,5 +572,211 @@ describe('itemTitleOf', () => {
     { name: 'unknown_item', item: 'def', expected: '' }
   ])('returns the title for $name', ({ item: name, expected }) => {
     expect(itemTitleOf(draft, name)).toEqual(expected)
+  })
+})
+
+describe('kindOf of a schema with a format outside the data types', () => {
+  it.each([
+    { name: 'string_with_email', from: schema({ type: 'string', format: 'email' }), expected: 'string' },
+    { name: 'integer_with_int64', from: schema({ type: 'integer', format: 'int64' }), expected: 'integer' },
+    { name: 'any', from: schema({ type: 'any' }), expected: 'any' }
+  ])('returns $expected for $name', ({ from, expected }) => {
+    expect(kindOf(from)).toEqual(expected)
+  })
+})
+
+describe('changeKind of a schema with keys for documents', () => {
+  const from = schema({
+    type: 'string',
+    title: 'あああ',
+    description: 'いいい',
+    deprecated: true,
+    readOnly: false,
+    writeOnly: true,
+    nullable: true,
+    default: 'abc',
+    example: 'def',
+    format: 'email'
+  })
+  const kept = { title: 'あああ', description: 'いいい', deprecated: true, readOnly: false, writeOnly: true }
+
+  it.each([
+    { name: 'integer', kind: 'integer' as const, expected: schema({ ...kept, type: 'integer' }) },
+    { name: 'any', kind: 'any' as const, expected: schema({ ...kept, type: 'any' }) },
+    { name: 'not_selected', kind: '' as const, expected: schema(kept) }
+  ])('keeps the description and the marks for $name', ({ kind, expected }) => {
+    expect(changeKind(from, kind)).toEqual(expected)
+  })
+})
+
+describe('checklistNames of nullable items', () => {
+  const draft = validDraft({
+    input: [
+      {
+        location: 'body',
+        items: [
+          item('abc', { required: false, schema: schema({ type: 'string', nullable: true }) }),
+          item('def', { required: false, schema: schema({ type: 'string', nullable: false }) }),
+          item('ghi', { required: false })
+        ]
+      }
+    ]
+  })
+
+  it.each([
+    { name: 'nothing_held', held: [] as string[], expected: ['def', 'ghi'] },
+    { name: 'held_nullable_item', held: ['abc'], expected: ['def', 'ghi', 'abc'] }
+  ])('lists the optional items without nullable for $name', ({ held, expected }) => {
+    expect(checklistNames(draft, held)).toEqual(expected)
+  })
+})
+
+describe('withDescription', () => {
+  it.each([
+    { name: 'a_text', from: item('abc'), text: 'あああ', expected: item('abc', { description: 'あああ' }) },
+    { name: 'a_new_text', from: item('abc', { description: 'あああ' }), text: 'いいい', expected: item('abc', { description: 'いいい' }) }
+  ])('returns the item with the description for $name', ({ from, text, expected }) => {
+    expect(withDescription(from, text)).toEqual(expected)
+  })
+
+  it('returns the item without the key for an empty text', () => {
+    expect(withDescription(item('abc', { description: 'あああ', deprecated: true }), '')).toStrictEqual(item('abc', { deprecated: true }))
+  })
+})
+
+describe('withDeprecated', () => {
+  it('returns the item with the mark', () => {
+    expect(withDeprecated(item('abc', { deprecated: false }), true)).toEqual(item('abc', { deprecated: true }))
+  })
+
+  it.each([
+    { name: 'true', from: item('abc', { description: 'あああ', deprecated: true }) },
+    { name: 'false', from: item('abc', { description: 'あああ', deprecated: false }) }
+  ])('returns the item without the key once the mark is taken away from $name', ({ from }) => {
+    expect(withDeprecated(from, false)).toStrictEqual(item('abc', { description: 'あああ' }))
+  })
+})
+
+describe('withOthers', () => {
+  const other = { name: 'abc', ...response('404') }
+
+  it('returns the draft with the other responses beside accepted and rejected', () => {
+    expect(withOthers(validDraft(), [other]).output).toEqual({ accepted: response('200'), rejected: response('400'), others: [other] })
+  })
+
+  it('returns the draft without the key for an empty list', () => {
+    const draft = withOthers(validDraft(), [other])
+
+    expect(withOthers(draft, []).output).toStrictEqual({ accepted: response('200'), rejected: response('400') })
+  })
+})
+
+describe('withContentType', () => {
+  it('returns the response with the content type', () => {
+    expect(withContentType(response('200'), 'application/problem+json')).toEqual({ ...response('200'), contentType: 'application/problem+json' })
+  })
+
+  it('returns the response without the key for an empty text', () => {
+    expect(withContentType({ ...response('200'), contentType: 'abc' }, '')).toStrictEqual(response('200'))
+  })
+})
+
+describe('withHeaders', () => {
+  const header = { name: 'abc', required: true, schema: schema({ type: 'string' }) }
+
+  it('returns the response with the headers', () => {
+    expect(withHeaders(response('200'), [header])).toEqual({ ...response('200'), headers: [header] })
+  })
+
+  it('returns the response without the key for an empty list', () => {
+    expect(withHeaders({ ...response('200'), headers: [header] }, [])).toStrictEqual(response('200'))
+  })
+})
+
+describe('withText', () => {
+  it('returns the holder with the text under the key', () => {
+    expect(withText(validDraft(), 'summary', 'aaa')).toStrictEqual(validDraft({ summary: 'aaa' }))
+  })
+
+  it('returns the holder without the key for an empty text', () => {
+    expect(withText(validDraft({ summary: 'aaa' }), 'summary', '')).toStrictEqual(validDraft())
+  })
+
+  it('returns a response with the text under the key', () => {
+    expect(withText(response('200'), 'description', 'bbb')).toStrictEqual({ ...response('200'), description: 'bbb' })
+  })
+})
+
+describe('withTags', () => {
+  it('returns the draft with the tags', () => {
+    expect(withTags(validDraft(), ['aaa', ''])).toStrictEqual(validDraft({ tags: ['aaa', ''] }))
+  })
+
+  it('returns the draft without the key for an empty list', () => {
+    expect(withTags(validDraft({ tags: ['aaa'] }), [])).toStrictEqual(validDraft())
+  })
+})
+
+describe('withEndpointDeprecated', () => {
+  it('returns the draft with the mark', () => {
+    expect(withEndpointDeprecated(validDraft(), true)).toStrictEqual(validDraft({ deprecated: true }))
+  })
+
+  it.each([
+    { name: 'a draft with the mark', draft: validDraft({ deprecated: true }) },
+    { name: 'a draft with the mark as false', draft: validDraft({ deprecated: false }) }
+  ])('returns the draft without the key once the mark is taken away from $name', ({ draft }) => {
+    expect(withEndpointDeprecated(draft, false)).toStrictEqual(validDraft())
+  })
+})
+
+describe('withSecurity', () => {
+  it('returns the draft with the schemes', () => {
+    expect(withSecurity(validDraft(), [emptyScheme()])).toStrictEqual(validDraft({ security: [emptyScheme()] }))
+  })
+
+  it('returns the draft without the key for an empty list', () => {
+    expect(withSecurity(validDraft({ security: [emptyScheme()] }), [])).toStrictEqual(validDraft())
+  })
+})
+
+describe('changeSchemeType', () => {
+  it('returns a scheme of the type with the id and without the keys of the earlier type', () => {
+    const earlier = { ...emptyScheme(), id: 'abc', type: 'apiKey' as const, in: 'header' as const, name: 'def' }
+
+    expect(changeSchemeType(earlier, 'http')).toStrictEqual({ ...emptyScheme(), id: 'abc', type: 'http' })
+  })
+})
+
+describe('toggleFlow', () => {
+  const flow = (name: FlowDraft['name'], tokenUrl = ''): FlowDraft => ({ name, authorizationUrl: '', tokenUrl, refreshUrl: '', scopes: [] })
+
+  it.each([
+    { name: 'a checked flow at the end', flows: [flow('password', 'abc')], flowName: 'implicit' as const, checked: true, expected: [flow('password', 'abc'), flow('implicit')] },
+    { name: 'the flows as they are for a flow they hold', flows: [flow('password', 'abc')], flowName: 'password' as const, checked: true, expected: [flow('password', 'abc')] },
+    { name: 'the flows without an unchecked flow', flows: [flow('password'), flow('implicit')], flowName: 'password' as const, checked: false, expected: [flow('implicit')] },
+    { name: 'the flows as they are for an unchecked flow they lack', flows: [flow('implicit')], flowName: 'password' as const, checked: false, expected: [flow('implicit')] }
+  ])('returns $name', ({ flows, flowName, checked, expected }) => {
+    expect(toggleFlow(flows, flowName, checked)).toStrictEqual(expected)
+  })
+})
+
+describe('withStyle', () => {
+  it('returns the item with the style', () => {
+    expect(withStyle(item('abc'), 'csv')).toStrictEqual(item('abc', { style: 'csv' }))
+  })
+
+  it('returns the item without the key for the empty choice', () => {
+    expect(withStyle(item('abc', { style: 'csv' }), '')).toStrictEqual(item('abc'))
+  })
+})
+
+describe('withRequestType', () => {
+  it('returns the draft with the form of the request body', () => {
+    expect(withRequestType(validDraft(), 'application/x-www-form-urlencoded')).toStrictEqual(validDraft({ requestContentType: 'application/x-www-form-urlencoded' }))
+  })
+
+  it('returns the draft without the key for the empty choice', () => {
+    expect(withRequestType(validDraft({ requestContentType: 'application/json' }), '')).toStrictEqual(validDraft())
   })
 })

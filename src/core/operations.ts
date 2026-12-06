@@ -1,3 +1,4 @@
+import { toText } from "./json.js";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, posix } from "node:path";
 import type { Emitter, GeneratedFile } from "../emit/code.js";
@@ -192,7 +193,7 @@ function describeMissing(missing: Missing): string {
   if (missing.type === "accept") {
     return `The test pattern ${missing.id} expects accept, but its input violates the spec: ${(missing.reasons ?? []).join(", ")}`;
   }
-  const values = (missing.combination ?? []).map((entry) => (entry.specified ? `${entry.item} = ${JSON.stringify(entry.value)}` : `${entry.item} not specified`));
+  const values = (missing.combination ?? []).map((entry) => (entry.specified ? `${entry.item} = ${toText(entry.value)}` : `${entry.item} not specified`));
   return `No accept test pattern holds this combination of values: ${values.join(", ")}`;
 }
 
