@@ -1,6 +1,6 @@
 import { emptyResponse, emptySchema, type HeaderDraft, type NamedResponseDraft, type ResponseDraft, type SpecDraft } from '../../../../shared/spec/draft'
 import { useStrings } from '@/i18n'
-import { withContentType, withHeaders, withOthers, withText } from './edits'
+import { withHeaders, withOthers, withText } from './edits'
 import { ActionButton, BlockErrors, RemoveButton, Section, TextField, useNewRow, type Change } from './fields'
 import { SchemaHeader, SchemaRow } from './SchemaRows'
 
@@ -37,7 +37,7 @@ export function ResponseEditor({
           label="contentType"
           value={response.contentType ?? ''}
           location={`${location}.contentType`}
-          onChange={(contentType, key) => onChange(withContentType(response, contentType), key)}
+          onChange={(contentType, key) => onChange(withText(response, 'contentType', contentType), key)}
           className="w-72"
         />
         <TextField

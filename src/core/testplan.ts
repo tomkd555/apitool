@@ -1,7 +1,8 @@
 import { decOf, decQuotient, MAX_SAFE, nextDouble } from "./decimal.js";
 import { type ItemNode, itemNode } from "./matrix.js";
 import { type Item, type Json, type NumericSchema, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
-import { ANY_VALUES, baseValue, duplicated, nonMember, undeclaredName } from "./values.js";
+import { ANY_VALUES, baseValue, choices, duplicated, keyOf, nonMember, selects, undeclaredName, validValues } from "./values.js";
+import { enter, fits, holds, NO_WAY, type Way } from "./depth.js";
 
 /**
  * A language-neutral description of a random value generator. Each target
@@ -137,7 +138,10 @@ function validNumeric(schema: NumericSchema): Gen {
   return decimalGen(min, max, mantissa, scale, limit) ?? { g: "const", value: baseValue(schema) };
 }
 
-export function validGen(schema: Schema): Gen {
+/** `way` holds the definitions above `schema`. A part that would hold one of them a third time is left out. */
+export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
+  if (schema.nullable && !holds(schema, way)) return { g: "const", value: null };
+  const here = enter(way, schema);
   switch (schema.type) {
     case "any":
       return { g: "oneOf", values: ANY_VALUES.map(([, value]) => value) };
@@ -159,21 +163,30 @@ export function validGen(schema: Schema): Gen {
     case "boolean":
       return { g: "bool" };
     case "array": {
-      const gen: Gen = { g: "array", item: validGen(schema.items), minLength: schema.minItems ?? 0 };
+      if (!fits(schema.items, here)) return { g: "const", value: [] };
+      const gen: Gen = { g: "array", item: validGen(schema.items, here), minLength: schema.minItems ?? 0 };
       if (schema.maxItems !== undefined) gen.maxLength = schema.maxItems;
       if (schema.uniqueItems) gen.unique = true;
       return gen;
     }
     case "object": {
-      const fields = schema.properties.map((property) => ({
-        name: property.name,
-        gen: validGen(property.schema),
-        required: schema.required.includes(property.name),
-      }));
+      const fields = schema.properties
+        .filter((property) => fits(property.schema, here))
+        .map((property) => ({
+          name: property.name,
+          gen: validGen(property.schema, here),
+          required: schema.required.includes(property.name),
+        }));
       const judged = schema.additionalProperties;
-      if (judged !== undefined && judged !== false) fields.push({ name: undeclaredName(schema), gen: validGen(judged), required: false });
+      if (judged !== undefined && judged !== false && fits(judged, here)) fields.push({ name: undeclaredName(schema), gen: validGen(judged, here), required: false });
       return { g: "object", fields };
     }
+    case "anyOf":
+      // A value of the first member with a value under the way is a value of the union.
+      return validGen(schema.members.find((member) => fits(member, here)) as Schema, here);
+    case "oneOf":
+      // The generator of a member may give a value that a second member accepts, so the values come from the test values.
+      return { g: "oneOf", values: validValues(schema) };
   }
 }
 
@@ -211,12 +224,22 @@ function numericViolation(schema: NumericSchema, keyword: string): Gen | null {
     : decimalGen(max + 1n, max + BigInt(SPREAD), mantissa, scale, limit);
 }
 
-/** `at` is the place of the violation inside the value, such as `.additional`; absent for the value itself. */
-function ownViolations(schema: Schema): Array<{ keyword: string; gen: Gen; at?: string }> {
+/**
+ * `at` is the place of the violation inside the value, such as `.additional`; absent for the value itself.
+ * `way` holds the definitions above `schema`. A part that would hold one of them a third time has no violation.
+ */
+function ownViolations(schema: Schema, way: Way = NO_WAY): Array<{ keyword: string; gen: Gen; at?: string }> {
+  const here = enter(way, schema);
   const out: Array<{ keyword: string; gen: Gen; at?: string }> = [];
   const add = (keyword: string, gen: Gen | null): void => {
     if (gen) out.push({ keyword, gen });
   };
+  if (schema.type === "anyOf" || schema.type === "oneOf") {
+    for (const choice of choices(schema)) {
+      if (!choice.valid && !out.some((known) => known.keyword === choice.keyword)) add(choice.keyword as string, { g: "const", value: choice.value });
+    }
+    return out;
+  }
   if (schema.type !== "any") add("type", { g: "const", value: schema.type === "string" ? 0 : "x" });
   switch (schema.type) {
     case "integer":
@@ -238,7 +261,8 @@ function ownViolations(schema: Schema): Array<{ keyword: string; gen: Gen; at?: 
       if (schema.format !== undefined) add("format", { g: "const", value: "invalid" });
       break;
     case "array": {
-      const item = validGen(schema.items);
+      if (!fits(schema.items, here)) break;
+      const item = validGen(schema.items, here);
       if (schema.minItems !== undefined && schema.minItems > 0) {
         add("minItems", { g: "array", item, minLength: 0, maxLength: schema.minItems - 1 });
       }
@@ -255,12 +279,12 @@ function ownViolations(schema: Schema): Array<{ keyword: string; gen: Gen; at?: 
       const judged = schema.additionalProperties;
       if (judged === undefined) break;
       const name = undeclaredName(schema);
-      const declared = (validGen(schema) as Extract<Gen, { g: "object" }>).fields.filter((field) => field.name !== name);
+      const declared = (validGen(schema, way) as Extract<Gen, { g: "object" }>).fields.filter((field) => field.name !== name);
       const with_ = (gen: Gen): Gen => ({ g: "object", fields: [...declared, { name, gen, required: true }] });
       if (judged === false) {
         add("additionalProperties", with_({ g: "const", value: "x" }));
-      } else {
-        for (const inner of ownViolations(judged)) out.push({ keyword: inner.keyword, gen: with_(inner.gen), at: `${propertySuffix(name)}${inner.at ?? ""}` });
+      } else if (holds(judged, here)) {
+        for (const inner of ownViolations(judged, here)) out.push({ keyword: inner.keyword, gen: with_(inner.gen), at: `${propertySuffix(name)}${inner.at ?? ""}` });
       }
       break;
     }
@@ -275,18 +299,19 @@ function ownViolations(schema: Schema): Array<{ keyword: string; gen: Gen; at?: 
  * left out when `leaf` is `null`. Every property on the way is present, and an
  * element is the first of its array.
  */
-function genWith(schema: Schema, path: ItemNode["path"], leaf: Gen | null): Gen {
+function genWith(schema: Schema, path: ItemNode["path"], leaf: Gen | null, way: Way = NO_WAY): Gen {
   const [head, ...rest] = path;
   if (head === undefined) {
     return leaf as Gen;
   }
+  const here = enter(way, schema);
   if ("property" in head && schema.type === "object") {
     const fields: Array<{ name: string; gen: Gen; required: boolean }> = [];
     for (const property of schema.properties) {
       if (property.name !== head.property) {
-        fields.push({ name: property.name, gen: validGen(property.schema), required: schema.required.includes(property.name) });
+        if (fits(property.schema, here)) fields.push({ name: property.name, gen: validGen(property.schema, here), required: schema.required.includes(property.name) });
       } else if (rest.length > 0 || leaf !== null) {
-        fields.push({ name: property.name, gen: genWith(property.schema, rest, leaf), required: true });
+        fields.push({ name: property.name, gen: genWith(property.schema, rest, leaf, here), required: true });
       }
     }
     return { g: "object", fields };
@@ -294,12 +319,18 @@ function genWith(schema: Schema, path: ItemNode["path"], leaf: Gen | null): Gen 
   if ("element" in head && schema.type === "array") {
     const gen: Gen = {
       g: "array",
-      item: validGen(schema.items),
+      item: validGen(schema.items, here),
       minLength: Math.max((schema.minItems ?? 0) - 1, 0),
-      head: genWith(schema.items, rest, leaf),
+      head: genWith(schema.items, rest, leaf, here),
     };
     if (schema.maxItems !== undefined) gen.maxLength = schema.maxItems - 1;
     return gen;
+  }
+  if ("member" in head && selects(schema)) {
+    const { propertyName } = schema.discriminator;
+    const inner = genWith(schema.members[head.member] as Schema, rest, leaf, here) as Extract<Gen, { g: "object" }>;
+    const selecting = { name: propertyName, gen: { g: "const" as const, value: keyOf(schema, head.member) }, required: true };
+    return { g: "object", fields: [...inner.fields.filter((field) => field.name !== propertyName), selecting] };
   }
   throw new Error("path does not match schema");
 }

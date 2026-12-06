@@ -4,7 +4,7 @@ import { parse } from "yaml";
 import { parseSpec } from "../src/core/load.js";
 import { buildMatrix } from "../src/core/matrix.js";
 import * as docs from "../src/emit/docs.js";
-import { fixtureSpec } from "./helpers.js";
+import { fixtureSpec, fixtureText } from "./helpers.js";
 
 const endpoints = ["conformance.cases", "edge.cases", "orders.update", "users.create"].map((name) => {
   const spec = fixtureSpec(name);
@@ -20,6 +20,10 @@ describe("openapiDocument", () => {
     const result = await validator.validate(parse(docs.openapiDocument(given)));
 
     expect({ valid: result.valid, version: validator.version }).toEqual(expected);
+  });
+
+  it("writes a value that 2 examples hold in full at both places", () => {
+    expect(docs.openapiDocument(endpoints)).not.toMatch(/: [&*]a[0-9]+$/m);
   });
 
   it.each([
@@ -431,6 +435,20 @@ describe("documents of the other responses", () => {
   });
 });
 
+describe("markdownDocument title of a response", () => {
+  const renamed = (from: string, to: string): string => {
+    const spec = parseSpec(fixtureText("responses.full").replaceAll(from, to));
+    return docs.markdownDocument([{ spec, rows: buildMatrix(spec) }]);
+  };
+
+  it.each([
+    { name: "the name of a response that the words before it hold", from: "gone", to: "on", expected: "Response `on` (status code 410)" },
+    { name: "the id of a rule that the words before it hold", from: "since-for-full", to: "an", expected: "Response for an input that breaks the rule `an` (status code 422)" },
+  ])("returns $name as code", ({ from, to, expected }) => {
+    expect(renamed(from, to)).toContain(expected);
+  });
+});
+
 describe("documents of the headers, the content type and the status of a response", () => {
   const spec = fixtureSpec("responses.full");
   const full = [{ spec, rows: buildMatrix(spec) }];
@@ -622,5 +640,130 @@ describe("documents of the query styles and of a form body", () => {
     { name: "the type of a form body under the method and the path", given: "form.body", expected: "`POST /charges`\n\nRequest body: `application/x-www-form-urlencoded`\n" },
   ])("returns $name in the Markdown document", ({ given, expected }) => {
     expect(docs.markdownDocument(endpointsOf(given))).toContain(expected);
+  });
+});
+
+describe("documents of definitions and references", () => {
+  const spec = fixtureSpec("definitions.reuse");
+  const endpoints = [{ spec, rows: buildMatrix(spec) }];
+  const document = () => parse(docs.openapiDocument(endpoints));
+  const operation = () => document().paths["/folders"].post;
+  const body = () => operation().requestBody.content["application/json"].schema.properties;
+  const REF = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+  /** A spec with the one definition `Code`, written as `code`. */
+  const withCode = (endpoint: string, path: string, code: string) => {
+    const other = parseSpec(`endpoint: ${endpoint}\nmethod: GET\npath: ${path}\ndefinitions:\n  Code: ${code}\ninput: {}\noutput:\n  accepted: { status: 200, schema: { $ref: "#/definitions/Code" } }\n  rejected: { status: 400, schema: { type: object } }\n`);
+    return { spec: other, rows: buildMatrix(other) };
+  };
+
+  it.each([
+    { name: "a reference for a query item", read: () => operation().parameters[0].schema, expected: REF("Code") },
+    { name: "a reference for a body item", read: () => body().card, expected: REF("Card") },
+    { name: "the keys beside a reference", read: () => body().backup, expected: { anyOf: [REF("Card"), { type: "null" }], description: "A second card" } },
+    { name: "a reference in a response body", read: () => operation().responses["200"].content["application/json"].schema.properties.folder, expected: REF("Folder") },
+    { name: "a definition of a scalar type with its example", read: () => document().components.schemas.Code, expected: { type: "string", pattern: "^[A-Z]{3}$", examples: ["ABC"] } },
+    { name: "a reference inside a definition", read: () => document().components.schemas.Card.properties.code, expected: REF("Code") },
+    { name: "the reference of a definition to itself", read: () => document().components.schemas.Folder.properties.children.items, expected: REF("Folder") },
+    { name: "a nullable reference of a definition to itself", read: () => document().components.schemas.Folder.properties.parent, expected: { anyOf: [REF("Folder"), { type: "null" }] } },
+  ])("writes $name in the OpenAPI document", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+
+  it("returns a document that passes the OpenAPI 3.1 schema", async () => {
+    const result = await new Validator().validate(parse(docs.openapiDocument(endpoints)));
+
+    expect(result.valid).toBe(true);
+  });
+
+  it("writes the definitions in file order in the OpenAPI document", () => {
+    expect(Object.keys(document().components.schemas)).toEqual(["Code", "Card", "Folder", "Tree", "Nest"]);
+  });
+
+  it("writes one schema for a definition that 2 endpoints write in one way", () => {
+    const both = [withCode("sample.a", "/a", "{ type: string, minLength: 3 }"), withCode("sample.b", "/b", "{ type: string, minLength: 3 }")];
+
+    expect(parse(docs.openapiDocument(both)).components.schemas).toEqual({ Code: { type: "string", minLength: 3 } });
+  });
+
+  it("raises a definition that 2 endpoints write in different ways", () => {
+    const both = [withCode("sample.a", "/a", "{ type: string, minLength: 3 }"), withCode("sample.b", "/b", "{ type: string, minLength: 4 }")];
+
+    expect(() => docs.openapiDocument(both)).toThrow(expect.objectContaining({ errors: [expect.objectContaining({ code: "spec_format", location: "definitions" })] }));
+  });
+
+  it("writes no schemas for specs without definitions", () => {
+    const plain = fixtureSpec("users.create");
+
+    expect(parse(docs.openapiDocument([{ spec: plain, rows: buildMatrix(plain) }])).components).toBeUndefined();
+  });
+
+  it.each([
+    { name: "the heading of the definitions", expected: "### Definitions" },
+    { name: "the name of a definition", expected: "`Folder`" },
+    { name: "a reference in the schema of a definition", expected: '"$ref": "#/components/schemas/Code"' },
+  ])("writes $name in the Markdown document", ({ expected }) => {
+    expect(docs.markdownDocument(endpoints)).toContain(expected);
+  });
+
+  it("writes no heading of definitions for a spec without them", () => {
+    const plain = fixtureSpec("users.create");
+
+    expect(docs.markdownDocument([{ spec: plain, rows: buildMatrix(plain) }])).not.toContain("### Definitions");
+  });
+});
+
+describe("documents of a schema written as allOf", () => {
+  const spec = fixtureSpec("composition.forms");
+  const endpoints = [{ spec, rows: buildMatrix(spec) }];
+  const document = () => parse(docs.openapiDocument(endpoints));
+  const REF = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+  const named = { type: "object", required: ["name"], properties: { name: { type: "string", minLength: 1, maxLength: 20 }, owner: { anyOf: [REF("Dog"), { type: "null" }] } } };
+  const indoor = { type: "object", properties: { indoor: { type: "boolean" } } };
+
+  it.each([
+    { name: "the members of a definition in file order", read: () => document().components.schemas.Dog, expected: { allOf: [REF("Animal"), named] } },
+    {
+      name: "null as a choice beside the members, with the keys for the documents",
+      read: () => document().paths["/pets"].post.requestBody.content["application/json"].schema.properties.cat,
+      expected: { anyOf: [{ allOf: [REF("Animal"), indoor] }, { type: "null" }], description: "A cat" },
+    },
+  ])("writes $name in the OpenAPI document", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
+  });
+
+  it("returns a document that passes the OpenAPI 3.1 schema", async () => {
+    const result = await new Validator().validate(parse(docs.openapiDocument(endpoints)));
+
+    expect(result.valid).toBe(true);
+  });
+});
+
+describe("documents of anyOf, oneOf and discriminator", () => {
+  const spec = fixtureSpec("composition.forms");
+  const operation = () => parse(docs.openapiDocument([{ spec, rows: buildMatrix(spec) }])).paths["/pets"].post;
+  const body = () => operation().requestBody.content["application/json"].schema.properties;
+  const REF = (name: string) => ({ $ref: `#/components/schemas/${name}` });
+  const TARGET = (name: string) => `#/components/schemas/${name}`;
+  /** The schema of the body item `a` of a spec, written as `schema`, in the OpenAPI document. */
+  const written = (schema: string) => {
+    const other = parseSpec(`endpoint: sample.check\nmethod: POST\npath: /sample\ninput:\n  body:\n    a: { required: false, schema: ${schema} }\noutput:\n  accepted: { status: 200, schema: { type: object } }\n  rejected: { status: 400, schema: { type: object } }\n`);
+    return parse(docs.openapiDocument([{ spec: other, rows: buildMatrix(other) }])).paths["/sample"].post.requestBody.content["application/json"].schema.properties.a;
+  };
+
+  it.each([
+    { name: "the members of anyOf for a query item", read: () => operation().parameters[0].schema, expected: { anyOf: [{ type: "integer", minimum: 1 }, { type: "string", minLength: 2 }] } },
+    {
+      name: "the members of oneOf with the discriminator and the place of each definition",
+      read: () => body().source,
+      expected: { oneOf: [REF("Card"), REF("Bank")], discriminator: { propertyName: "kind", mapping: { card: TARGET("Card"), credit: TARGET("Card"), bank: TARGET("Bank") } } },
+    },
+    { name: "null as one more member of a nullable anyOf", read: () => body().contact, expected: { anyOf: [{ type: "string", minLength: 3 }, { type: "integer", minimum: 1 }, REF("Animal"), { type: "null" }] } },
+    {
+      name: "null beside a nullable oneOf, outside its list",
+      read: () => written("{ oneOf: [{ type: string }, { type: integer }], nullable: true, description: aaa }"),
+      expected: { anyOf: [{ oneOf: [{ type: "string" }, { type: "integer" }] }, { type: "null" }], description: "aaa" },
+    },
+  ])("writes $name in the OpenAPI document", ({ read, expected }) => {
+    expect(read()).toEqual(expected);
   });
 });

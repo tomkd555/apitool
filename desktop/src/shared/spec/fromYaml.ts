@@ -1,10 +1,12 @@
 import { CST, type Document, isAlias, isMap, isNode, isScalar, isSeq, Lexer, LineCounter, parseDocument, type Scalar } from 'yaml'
 import {
   API_KEY_PLACES,
+  emptyFlow,
   emptyResponse,
   emptySchema,
   emptyScheme,
   FLOWS,
+  FORMS,
   HTTP_SCHEMES,
   LOCATIONS,
   METHODS,
@@ -13,8 +15,10 @@ import {
   SCHEME_TYPES,
   STYLES,
   TYPES,
+  type DiscriminatorDraft,
   type ExamplesDraft,
   type FlowDraft,
+  type FormName,
   type HeaderDraft,
   type ItemDraft,
   type LocationDraft,
@@ -58,6 +62,8 @@ const KEYWORDS: Record<TypeName, readonly string[]> = {
 }
 /** The keys of every type. */
 const COMMON = ['title', 'description', 'default', 'example', 'deprecated', 'readOnly', 'writeOnly']
+/** `$ref` of a definition: the name as the form holds it is the part after the prefix. */
+const DEFINITION_REF = /^#\/definitions\/([A-Z][A-Za-z0-9]*)$/
 
 const MAX_DEPTH = 100
 const MAX_ALIASES = 100
@@ -256,7 +262,7 @@ class Reader {
   }
 
   /** `default` or `example`, in the form the draft holds for the type. */
-  private value(node: unknown, location: string, type: TypeName): string | null {
+  private value(node: unknown, location: string, type: TypeName | FormName): string | null {
     if (type === 'string') return this.string(node, location) ?? null
     if (type === 'integer' || type === 'number') {
       const before = this.problems.length
@@ -275,6 +281,49 @@ class Reader {
     return { valid: read('valid'), invalid: read('invalid') }
   }
 
+  /** The name of a definition from `"#/definitions/<Name>"`; '' stands for an empty text, as the form writes an unchosen name. */
+  private reference(node: unknown, location: string): string {
+    const text = this.string(node, location)
+    if (text === undefined || text === '') return ''
+    const name = DEFINITION_REF.exec(text)?.[1]
+    if (name !== undefined) return name
+    this.bad(location, node)
+    return ''
+  }
+
+  private discriminator(node: unknown, location: string): DiscriminatorDraft {
+    const map = this.formatMap(node, location, ['propertyName', 'mapping'])
+    const mappingAt = join(location, 'mapping')
+    return {
+      propertyName: map.has('propertyName') ? (this.string(map.get('propertyName'), join(location, 'propertyName')) ?? '') : '',
+      mapping: map.has('mapping')
+        ? this.names(map.get('mapping'), mappingAt).map((entry) => ({ key: entry.name, ref: this.reference(entry.value, join(mappingAt, entry.name)) }))
+        : []
+    }
+  }
+
+  /** A schema written as `$ref`, `allOf`, `anyOf` or `oneOf`, with the keys beside it. */
+  private form(out: SchemaDraft, form: FormName, node: unknown, location: string, depth: number): SchemaDraft {
+    out.type = form
+    const map = this.formatMap(node, location, [form, ...(form === 'oneOf' ? ['discriminator'] : []), 'nullable', ...COMMON])
+    const at = (key: string): string => join(location, key)
+    if (map.has('title')) out.title = this.filled(map.get('title'), at('title'))
+    if (map.has('description')) out.description = this.filled(map.get('description'), at('description'))
+    for (const key of ['deprecated', 'readOnly', 'writeOnly', 'nullable'] as const) {
+      if (map.has(key)) out[key] = this.flag(map.get(key), at(key))
+    }
+    for (const key of ['default', 'example'] as const) {
+      if (map.has(key)) out[key] = this.value(map.get(key), at(key), form)
+    }
+    if (form === '$ref') {
+      if (map.has('$ref')) out.ref = this.reference(map.get('$ref'), at('$ref'))
+    } else {
+      out.members = this.list(map.get(form), at(form)).map((member, index) => this.schema(member, join(at(form), index), true, depth + 1))
+      if (map.has('discriminator')) out.discriminator = this.discriminator(map.get('discriminator'), at('discriminator'))
+    }
+    return out
+  }
+
   schema(node: unknown, location: string, nested: boolean, depth: number): SchemaDraft {
     const out = emptySchema()
     const raw = this.res(node)
@@ -283,6 +332,8 @@ class Reader {
       return out
     }
     const typePair = raw.items.find((pair) => this.keyOf(pair.key) === 'type')
+    const form = typePair ? undefined : FORMS.find((name) => raw.items.some((pair) => this.keyOf(pair.key) === name))
+    if (form !== undefined) return this.form(out, form, node, location, depth)
     if (typePair) {
       const type = this.select(typePair.value, join(location, 'type'), TYPES, false)
       if (type === '') return out
@@ -290,7 +341,7 @@ class Reader {
     }
     const allowed = [
       'type',
-      ...(out.type === '' ? [] : [...COMMON, ...KEYWORDS[out.type]]),
+      ...(out.type === '' ? [] : [...COMMON, ...KEYWORDS[out.type as TypeName]]),
       ...(out.type === 'string' && nested ? ['examples'] : [])
     ]
     const map = this.formatMap(node, location, allowed)
@@ -455,7 +506,7 @@ class Reader {
   }
 
   private flow(name: FlowDraft['name'], node: unknown, location: string): FlowDraft {
-    const out: FlowDraft = { name, authorizationUrl: '', tokenUrl: '', refreshUrl: '', scopes: [] }
+    const out = emptyFlow(name)
     const map = this.formatMap(node, location, ['authorizationUrl', 'tokenUrl', 'refreshUrl', 'scopes'])
     for (const key of ['authorizationUrl', 'tokenUrl', 'refreshUrl'] as const) {
       if (map.has(key)) out[key] = this.filled(map.get(key), join(location, key))
@@ -520,6 +571,7 @@ class Reader {
       'combination',
       'language',
       'platform',
+      'definitions',
       'input',
       'rules',
       'output'
@@ -559,6 +611,14 @@ class Reader {
     if (root.has('platform')) {
       const platform = this.select(root.get('platform'), 'platform', PLATFORMS, false)
       if (platform !== '') out.platform = platform
+    }
+    if (root.has('definitions')) {
+      // The form writes no key for an empty list, so a file that holds one cannot be shown.
+      if (this.isEmpty(root.get('definitions'))) this.bad('definitions', root.get('definitions'))
+      out.definitions = this.names(root.get('definitions'), 'definitions').map((entry) => ({
+        name: entry.name,
+        schema: this.schema(entry.value, join('definitions', entry.name), true, 0)
+      }))
     }
     if (root.has('input')) {
       const locations = this.formatMap(root.get('input'), 'input', LOCATIONS)

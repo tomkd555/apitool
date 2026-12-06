@@ -91,6 +91,7 @@ output:
 | `combination` | no | `2` or `3`; the default is `2` |
 | `language` | no | `typescript`, `python` or `java`: the language of the generated code |
 | `platform` | no | `aws-lambda` or `azure-functions`: the platform of the generated handler |
+| `definitions` | no | The schemas that the file names and refers to with `$ref` |
 | `input` | no | The input items, grouped by location |
 | `rules` | no | The conditions between input items |
 | `output` | yes | The responses of the endpoint |
@@ -322,7 +323,7 @@ A schema is a mapping with a `type` and the keywords of that type. The keywords 
 | `object` | `properties`, `required`, `additionalProperties` |
 | `any` | none |
 
-Schemas nest to any depth through `items` and `properties`.
+Schemas nest to any depth through `items` and `properties`. A schema is also written as a `$ref` to one of the [definitions](#definitions-and-ref) of the file, or as [`allOf`](#allof), [`anyOf` or `oneOf`](#anyof-and-oneof).
 
 ### `title`
 
@@ -521,6 +522,148 @@ metadata:
 - `export-openapi` writes the schema without a `type`.
 - The generated code holds the value as `unknown` in TypeScript, as `Any` in Python and as a `JsonNode` in Java.
 
+### Definitions and `$ref`
+
+`definitions` at the top level gives names to schemas, and a schema written as `$ref` takes the schema of that name. One definition serves any number of items, properties and responses.
+
+```yaml
+definitions:
+  Code:
+    type: string
+    pattern: "^[A-Z]{3}$"
+    examples: { valid: ABC, invalid: abc }
+  Folder:
+    type: object
+    required: [name]
+    properties:
+      name: { type: string, minLength: 1 }
+      children:
+        type: array
+        items: { $ref: "#/definitions/Folder" }
+input:
+  query:
+    code:
+      required: false
+      schema: { $ref: "#/definitions/Code" }
+  body:
+    folder:
+      required: true
+      schema: { $ref: "#/definitions/Folder", description: The folder to store }
+```
+
+- The name of a definition starts with an upper-case letter and holds letters and digits: it matches `^[A-Z][A-Za-z0-9]*$`.
+- `$ref` is written as `"#/definitions/<Name>"` with the name of a definition of the same file. A name that `definitions` lacks is an error.
+- Beside `$ref`, a schema takes `nullable` and the [keys for the documents](#keys-for-the-documents). Any other key is an error.
+- A string definition with a `pattern` holds its `examples` inside the definition.
+- A value is judged by the schema of the definition. A reason holds the name of the place that refers to it, such as `minLength:folder.name`.
+- `export-openapi` writes the definitions under `components.schemas` and a `$ref` as `#/components/schemas/<Name>`. It reports an error when the schemas of one name differ between spec files.
+
+In the generated code, each definition is written once under its name:
+
+| Language | A definition of the type `object` | A definition of another type |
+| --- | --- | --- |
+| TypeScript | A constant and a type | A constant and a type |
+| Python | A model class | A type alias |
+| Java | A record | The method that reads the value. Java has no alias for a type. Such a definition that refers to itself is a record with the one component `value`. |
+
+A definition may refer to itself. `Folder` does so directly, and a definition may also lead back to itself through other definitions. These rules hold for such a definition:
+
+- A definition needs a value of finite size. It is an error when the definition leads back to itself through required properties alone, or through an array with a `minItems` of 1 or more.
+- The test patterns follow a definition down to its second use on one way from an item. The second `Folder` inside a `Folder` has patterns of its own, and a third has none.
+- The value of an item whose schema holds such a definition has 100 levels of arrays and objects at most, where a scalar has 0 levels and `[]` and `{}` have 1. Before the schema judges a value, a validator rejects one of more levels with the reason `depth:<name>`, and `<name>` is the item.
+- The test patterns hold the row `value:<name>:levels-100` with an accepted value of 100 levels and the row `value:<name>:levels-101` with a rejected value of 101 levels.
+
+### `allOf`
+
+A schema written as `allOf` holds a list of 2 or more object schemas. It accepts a value that each member of the list accepts. `allOf` stands in place of `type`.
+
+```yaml
+definitions:
+  Animal:
+    type: object
+    required: [id]
+    properties:
+      id: { type: integer, minimum: 1 }
+  Dog:
+    allOf:
+      - { $ref: "#/definitions/Animal" }
+      - type: object
+        required: [name]
+        properties:
+          name: { type: string, minLength: 1 }
+```
+
+- A member is a schema of the type `object`, a `$ref` to such a schema, or a schema written as `allOf`.
+- The property names of the members differ from each other. A property name in 2 members is an error.
+- `nullable` and the [keys for the documents](#keys-for-the-documents) stand beside `allOf`. A member with `nullable` or with `additionalProperties` is an error.
+- apitool judges the value as one object with the properties and the required names of every member. A rejected value has the reason of the first member that rejects it, in the order of the list, such as `required:dog.name`.
+- The generated code has one data type with the properties of every member, and `export-openapi` writes the members under `allOf`.
+
+### `anyOf` and `oneOf`
+
+A schema written as `anyOf` or `oneOf` holds a list of 2 or more schemas, in place of `type`. `anyOf` accepts a value that at least one member accepts, and `oneOf` accepts a value that exactly one member accepts.
+
+```yaml
+contact:
+  required: false
+  schema:
+    anyOf:
+      - { type: string, minLength: 3 }
+      - { type: integer, minimum: 1 }
+    nullable: true
+```
+
+- `nullable` and the [keys for the documents](#keys-for-the-documents) stand beside the list. With `nullable: true`, the schema accepts `null` before it judges a member.
+- A rejected value has the reason `anyOf:<name>` or `oneOf:<name>`.
+- The validators judge the members in the order of the list. `anyOf` stops at the first member that accepts, and `oneOf` stops at the second.
+- A member of a `oneOf` needs a test value that this member alone accepts. A member whose test values all meet another member is an error, as an `integer` beside a `number` is. Add a `discriminator`, or a required property that the other members lack.
+- A query, path or header item with one of these forms is read as JSON text, and text that fails to parse as JSON stays text. `ref=1` is therefore the number 1.
+- A form field and an item of the style `deepObject` take a schema without these forms, and so does an item in the `when` of a rule.
+
+The test patterns hold these rows for an item or a property with one of the forms.
+
+| Row | Value | Expected |
+| --- | --- | --- |
+| `value:<name>:member-<n>` | A valid value of member `n` that the schema accepts | Accepted |
+| `value:<name>:member-<n>:<kind>` | A further test value of member `n` | The verdict of the schema for that value |
+| `value:<name>:member-<n>.<property>:<kind>` | A test value of a property or an element inside member `n` | The verdict of the schema for that value |
+| `value:<name>:no-member` | The first of `"x"`, `0`, `true`, `[]` and `{}` that the members all reject | Rejected |
+| `value:<name>:two-members` | For `oneOf`, the first test value of a member that 2 members accept | Rejected |
+
+In the generated code, a callback receives the value of the member that accepted it:
+
+| Language | Data type of the value | How a callback tells the members apart |
+| --- | --- | --- |
+| TypeScript | The union of the data types of the members | The property of the `discriminator`, or a check such as `typeof` |
+| Python | The union of the data types of the members | `isinstance` or `match` |
+| Java | A sealed interface | `switch` with a pattern for each record |
+
+In Java, the interface has the name of the definition where the schema is a definition. Elsewhere it has the name that a nested record has, from the item and the property. A member that is a `$ref` to a definition of the type `object` is the record of that definition. Each other member is a record `Member<n>` inside the interface, where `<n>` is the place of the member in the list, from 1. A member of another type than `object` has the one component `value` there.
+
+### `discriminator`
+
+Beside `oneOf`, `discriminator` selects the member that judges a value by the text of one property.
+
+```yaml
+source:
+  required: true
+  schema:
+    oneOf:
+      - { $ref: "#/definitions/Card" }
+      - { $ref: "#/definitions/Bank" }
+    discriminator:
+      propertyName: kind
+      mapping: { card: "#/definitions/Card", bank: "#/definitions/Bank" }
+```
+
+- `propertyName` is the name of the property, and `mapping` leads from a text to the `$ref` of a member.
+- A member is a `$ref` alone to a definition of the type `object`. In that definition the property is required, has the type `string` and accepts its keys of `mapping`.
+- `mapping` covers the members exactly: each member is the value of at least one key, and each value is the `$ref` of a member.
+- The member of the key alone judges the value, and a rejected value has the reason of that member, such as `minLength:source.number`.
+- A value without the property, a text outside `mapping` and a value of another type than `object` are rejected with `discriminator:<name>`.
+
+The test patterns hold the row `value:<name>:mapped-<key>` for each key, with the base value of its member. The row `value:<name>:not-mapped` holds the text `__invalid__` in the property, and `value:<name>:no-property` leaves the property out. Both rows take the base value of the first member, and each further member has the same 2 rows under `not-mapped:member-<n>` and `no-property:member-<n>`. The properties of the members have rows of their own under the name of the item, such as `value:source.number:min-1`.
+
 ## Patterns
 
 A `pattern` is a regular expression in the subset below. apitool translates it for each target language so that the TypeScript, Python and Java validators decide the same matches.
@@ -704,6 +847,10 @@ A rejected input has one reason for each item that fails and one for each rule i
 | `<keyword>:<name>` | The value violates that keyword, such as `minimum:age` or `type:plan` |
 | `additionalProperties:<name>` | The object has a property outside its `properties` |
 | `uniqueItems:<name>` | The array has two equal elements |
+| `anyOf:<name>` | No member of the `anyOf` accepts the value |
+| `oneOf:<name>` | No member of the `oneOf` accepts the value, or 2 members accept it |
+| `discriminator:<name>` | The property of the `discriminator` selects no member |
+| `depth:<name>` | The value of an item with a definition that refers to itself has more than 100 levels of arrays and objects |
 | `rule:<id>` | The input breaks that rule |
 
 A name inside an item is written with `.` for a property and `[]` for an array element: `required:address.city`, `minLength:tags[]`, `enum:lines[].sku`.
@@ -1126,6 +1273,12 @@ The document is OpenAPI 3.1.0, and some keys of a spec take another form in it:
 | `nullable: true` | `type: [<type>, "null"]`, with `null` as one more member of an `enum` |
 | `example` | A member of `examples` |
 | `type: any` | A schema without `type` |
+| `definitions` | `components.schemas`, with one schema for each name |
+| `allOf` | `allOf` with the members. With `nullable: true`, the list is a member of `anyOf` beside `type: "null"`. |
+| `anyOf` | `anyOf` with the members. With `nullable: true`, `type: "null"` is one more member. |
+| `oneOf` | `oneOf` with the members. With `nullable: true`, the list is a member of `anyOf` beside `type: "null"`. |
+| `discriminator` | `discriminator` beside `oneOf`, with each value of `mapping` as `#/components/schemas/<Name>` |
+| `$ref` | `$ref: "#/components/schemas/<Name>"`, with the keys for the documents beside it. With `nullable: true`, the reference is a member of `anyOf` beside `type: "null"`. |
 | `description` and `deprecated` of an item | The same keys of the parameter, or of the property for an item under `body` |
 | A response without `schema` | A response without `content` |
 | `headers` of a response | `headers` of the response, each with its `schema`, and with `required: true` for a required header |

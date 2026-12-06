@@ -333,6 +333,9 @@ function candidates(schema: Schema): Candidate[] {
       return [["object", {}]];
     case "object":
       return [["array", []]];
+    case "anyOf":
+    case "oneOf":
+      return [];
   }
 }
 

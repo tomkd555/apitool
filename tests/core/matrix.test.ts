@@ -395,3 +395,126 @@ describe("buildMatrix with property names that hold separators", () => {
     expect(rows().find((entry) => entry.row === row)).toMatchObject(expected);
   });
 });
+
+describe("itemNode of a definition that refers to itself", () => {
+  const recursive = (definition: string) =>
+    parseSpec(`endpoint: sample.check\nmethod: POST\npath: /sample\ndefinitions:\n  Folder: ${definition}\ninput:\n  body:\n    folder:\n      required: false\n      schema: { $ref: "#/definitions/Folder" }
+output:\n  accepted: { status: 200, schema: { type: object } }\n  rejected: { status: 422, schema: { type: object } }\n`);
+  const names = (node: matrix.ItemNode): string[] => [node.name, ...node.children.flatMap(names)];
+  const SELF = '{ $ref: "#/definitions/Folder" }';
+
+  it.each([
+    {
+      name: "an array of the definition",
+      definition: `{ type: object, required: [name], properties: { name: { type: string }, children: { type: array, items: ${SELF} } } }`,
+      expected: ["folder", "folder.name", "folder.children", "folder.children[]", "folder.children[].name", "folder.children[].children"],
+    },
+    {
+      name: "an optional property of the definition",
+      definition: `{ type: object, properties: { parent: ${SELF} } }`,
+      expected: ["folder", "folder.parent"],
+    },
+  ])("returns the nodes down to the second time the way holds the definition: $name", ({ definition, expected }) => {
+    expect(names(matrix.itemNode(recursive(definition).items[0] as never))).toEqual(expected);
+  });
+
+  it("returns the row of a property of the second folder", () => {
+    const spec = recursive(`{ type: object, required: [name], properties: { name: { type: string }, children: { type: array, items: ${SELF} } } }`);
+
+    expect(matrix.buildMatrix(spec).find((entry) => entry.row === "missing:folder.children[].name")).toMatchObject({ expected: "reject", reason: "required:folder.children[].name" });
+  });
+});
+
+describe("buildMatrix for an item with a definition that refers to itself", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Folder: { type: object, properties: { parent: { $ref: "#/definitions/Folder" } } }
+input:
+  body:
+    folder: { required: false, schema: { $ref: "#/definitions/Folder" } }
+    plain: { required: false, schema: { type: object, properties: { parent: { type: object } } } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const folder = (levels: number): object => (levels === 1 ? {} : { parent: folder(levels - 1) });
+  const row = (name: string) => matrix.buildMatrix(spec).find((entry) => entry.row === name);
+
+  it("returns an accepted row with a value of 100 levels", () => {
+    expect(row("value:folder:levels-100")).toMatchObject({ input: { body: { folder: folder(100) } }, expected: "accept", status: 200 });
+  });
+
+  it("returns a rejected row with a value of 101 levels", () => {
+    expect(row("value:folder:levels-101")).toMatchObject({ input: { body: { folder: folder(101) } }, expected: "reject", reason: "depth:folder", status: 422 });
+  });
+
+  it("returns no row of levels for an item without such a definition", () => {
+    expect(matrix.buildMatrix(spec).filter((entry) => entry.row.startsWith("value:plain:levels-"))).toEqual([]);
+  });
+});
+
+describe("itemNode of a definition that holds itself under a required nullable property", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Node: { type: object, required: [next], properties: { next: { $ref: "#/definitions/Node", nullable: true } } }
+input:
+  body:
+    node: { required: false, schema: { $ref: "#/definitions/Node" } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const names = (node: matrix.ItemNode): string[] => [node.name, ...node.children.flatMap(names)];
+
+  it("returns the nodes down to the property of the second node, which takes null", () => {
+    expect(names(matrix.itemNode(spec.items[0] as never))).toEqual(["node", "node.next", "node.next.next"]);
+  });
+
+  it("returns a base row whose value ends in null", () => {
+    expect(matrix.buildMatrix(spec).find((entry) => entry.row === "optional:node")).toMatchObject({ input: { body: { node: { next: null } } }, expected: "accept" });
+  });
+});
+
+describe("itemNode of a union", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Card: { type: object, required: [kind, number], properties: { kind: { type: string }, number: { type: string, minLength: 3 } } }
+  Bank: { type: object, required: [kind], properties: { kind: { type: string }, branch: { type: integer } } }
+input:
+  body:
+    any: { required: false, schema: { anyOf: [{ type: object, required: [a], properties: { a: { type: string } } }, { type: integer }] } }
+    source:
+      required: false
+      schema:
+        oneOf: [{ $ref: "#/definitions/Card" }, { $ref: "#/definitions/Bank" }]
+        discriminator: { propertyName: kind, mapping: { card: "#/definitions/Card", bank: "#/definitions/Bank" } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const names = (node: matrix.ItemNode): string[] => [node.name, ...node.children.flatMap(names)];
+  const row = (name: string) => matrix.buildMatrix(spec).find((entry) => entry.row === name);
+
+  it("returns no node inside a member of anyOf", () => {
+    expect(names(matrix.itemNode(spec.items[0] as never))).toEqual(["any"]);
+  });
+
+  it("returns the nodes of each member under a discriminator, without the property that selects", () => {
+    expect(names(matrix.itemNode(spec.items[1] as never))).toEqual(["source", "source.number", "source.branch"]);
+  });
+
+  it.each([
+    { name: "a missing property of the first member", row: "missing:source.number", expected: { input: { body: { source: { kind: "card" } } }, expected: "reject", reason: "required:source.number" } },
+    { name: "an optional property of the second member under its key", row: "optional:source.branch", expected: { input: { body: { source: { kind: "bank", branch: 0 } } }, expected: "accept" } },
+    { name: "a value of a property of the first member", row: "value:source.number:min-1", expected: { input: { body: { source: { kind: "card", number: "aa" } } }, expected: "reject", reason: "minLength:source.number" } },
+    { name: "a value that no member of anyOf accepts", row: "value:any:no-member", expected: { input: { body: { any: "x" } }, expected: "reject", reason: "anyOf:any" } },
+  ])("returns the row of $name", ({ row: name, expected }) => {
+    expect(row(name)).toMatchObject(expected);
+  });
+});

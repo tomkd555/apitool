@@ -1,0 +1,150 @@
+import { describe, expect, it } from "vitest";
+import { parseSpec } from "../../src/core/load.js";
+import * as testplan from "../../src/core/testplan.js";
+
+describe("testPlan of a definition that refers to itself", () => {
+  const spec = () =>
+    parseSpec(`endpoint: sample.check\nmethod: POST\npath: /sample\ndefinitions:
+  Folder:
+    type: object
+    required: [name]
+    properties:
+      name: { type: string }
+      children: { type: array, items: { $ref: "#/definitions/Folder" } }
+      parent: { $ref: "#/definitions/Folder" }
+input:
+  body:
+    folder:
+      required: false
+      schema: { $ref: "#/definitions/Folder" }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const name = { name: "name", gen: { g: "string", minLength: 0 }, required: true };
+  const second = { g: "object", fields: [name, { name: "children", gen: { g: "const", value: [] }, required: false }] };
+
+  it("returns a generator that leaves out the third folder on a way", () => {
+    expect(testplan.testPlan(spec()).items[0]?.gen).toEqual({
+      g: "object",
+      fields: [name, { name: "children", gen: { g: "array", item: second, minLength: 0 }, required: false }, { name: "parent", gen: second, required: false }],
+    });
+  });
+
+  it("returns the violation of a property of the second folder inside the first", () => {
+    expect(testplan.testPlan(spec()).violations.find((violation) => violation.node === "folder.parent.name" && violation.keyword === "type")?.gen).toEqual({
+      g: "object",
+      fields: [
+        name,
+        { name: "children", gen: { g: "array", item: second, minLength: 0 }, required: false },
+        { name: "parent", gen: { g: "object", fields: [{ name: "name", gen: { g: "const", value: 0 }, required: true }, { name: "children", gen: { g: "const", value: [] }, required: false }] }, required: true },
+      ],
+    });
+  });
+});
+
+describe("testPlan of a map and an array that hold their own definitions", () => {
+  const spec = (definition: string) =>
+    parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Tree: ${definition}
+input:
+  body:
+    tree:
+      required: false
+      schema: { $ref: "#/definitions/Tree" }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const violation = (definition: string, node: string, keyword: string) => testplan.testPlan(spec(definition)).violations.find((entry) => entry.node === node && entry.keyword === keyword)?.gen;
+
+  it("returns the violation of the type of the second tree under an undeclared key", () => {
+    expect(violation('{ type: object, additionalProperties: { $ref: "#/definitions/Tree" } }', "tree.additional", "type")).toEqual({
+      g: "object",
+      fields: [{ name: "additional", gen: { g: "const", value: "x" }, required: true }],
+    });
+  });
+
+  it("returns the violation of maxItems with elements of the second tree", () => {
+    expect(violation('{ type: array, maxItems: 1, items: { $ref: "#/definitions/Tree" } }', "tree", "maxItems")).toEqual({
+      g: "array",
+      item: { g: "const", value: [] },
+      minLength: 2,
+      maxLength: 4,
+    });
+  });
+});
+
+describe("testPlan of a definition that holds itself under a required nullable property", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Node: { type: object, required: [next], properties: { next: { $ref: "#/definitions/Node", nullable: true } } }
+input:
+  body:
+    node: { required: false, schema: { $ref: "#/definitions/Node" } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const ending = { g: "object", fields: [{ name: "next", gen: { g: "const", value: null }, required: true }] };
+
+  it("returns a generator that gives null where a third node would stand", () => {
+    expect(testplan.testPlan(spec).items[0]?.gen).toEqual({ g: "object", fields: [{ name: "next", gen: ending, required: true }] });
+  });
+});
+
+describe("testPlan of a union", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Card: { type: object, required: [kind, number], properties: { kind: { type: string }, number: { type: string, minLength: 3 } } }
+  Bank: { type: object, required: [kind], properties: { kind: { type: string } } }
+input:
+  body:
+    any: { required: false, schema: { anyOf: [{ type: boolean }, { type: integer, minimum: 5 }] } }
+    one: { required: false, schema: { oneOf: [{ type: string, maxLength: 2 }, { type: string, minLength: 2, maxLength: 3 }] } }
+    source:
+      required: false
+      schema:
+        oneOf: [{ $ref: "#/definitions/Card" }, { $ref: "#/definitions/Bank" }]
+        discriminator: { propertyName: kind, mapping: { card: "#/definitions/Card", bank: "#/definitions/Bank" } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  const plan = testplan.testPlan(spec);
+  const valid = (name: string) => plan.items.find((entry) => entry.item.name === name)?.gen;
+  const violation = (node: string, keyword: string) => plan.violations.find((entry) => entry.node === node && entry.keyword === keyword)?.gen;
+
+  it.each([
+    { name: "the generator of the first member for anyOf", item: "any", expected: { g: "bool" } },
+    { name: "the valid test values for oneOf", item: "one", expected: { g: "oneOf", values: ["a", "aaa"] } },
+    { name: "the valid test values for a discriminator", item: "source", expected: { g: "oneOf", values: [{ kind: "card", number: "aaa" }, { kind: "bank" }] } },
+  ])("returns $name as the valid values", ({ item, expected }) => {
+    expect(valid(item)).toEqual(expected);
+  });
+
+  it.each([
+    { name: "the value that no member accepts for anyOf", node: "any", keyword: "anyOf", expected: { g: "const", value: "x" } },
+    { name: "the value that no member accepts for oneOf", node: "one", keyword: "oneOf", expected: { g: "const", value: 0 } },
+    { name: "the text outside mapping for a discriminator", node: "source", keyword: "discriminator", expected: { g: "const", value: { kind: "__invalid__", number: "aaa" } } },
+    {
+      name: "a property of a member under the key of that member",
+      node: "source.number",
+      keyword: "minLength",
+      expected: { g: "object", fields: [{ name: "number", gen: { g: "string", minLength: 0, maxLength: 2 }, required: true }, { name: "kind", gen: { g: "const", value: "card" }, required: true }] },
+    },
+  ])("returns $name as a violation", ({ node, keyword, expected }) => {
+    expect(violation(node, keyword)).toEqual(expected);
+  });
+
+  it("returns no violation of a type for a union", () => {
+    expect(plan.violations.filter((entry) => entry.node === "any").map((entry) => entry.keyword)).toEqual(["anyOf"]);
+  });
+});

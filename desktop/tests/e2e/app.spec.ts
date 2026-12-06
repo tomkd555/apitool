@@ -213,7 +213,7 @@ test.describe('input', () => {
     await expect(yamlPane()).toContainText('format: date')
   })
 
-  test('offers the ten data types', async () => {
+  test('offers the data types', async () => {
     const row = await addBodyItem()
     await row.getByRole('combobox', { name: 'データ型' }).click()
 
@@ -228,7 +228,11 @@ test.describe('input', () => {
       'uuid',
       'array',
       'object',
-      'any'
+      'any',
+      '$ref',
+      'allOf',
+      'anyOf',
+      'oneOf'
     ])
   })
 
@@ -606,5 +610,41 @@ test.describe('request forms', () => {
     await page.getByRole('option', { name: 'application/x-www-form-urlencoded', exact: true }).click()
 
     await expect(yamlPane()).toContainText('requestContentType: application/x-www-form-urlencoded')
+  })
+})
+
+test.describe('definitions and composition', () => {
+  test('writes a definition added in the input category and a $ref to it from a body item', async () => {
+    await category('インプット').click()
+    const definitions = page.getByRole('region', { name: 'definitions', exact: true })
+    await definitions.getByRole('button', { name: '行を追加' }).click()
+    await definitions.getByRole('textbox', { name: '物理名', exact: true }).fill('Abc')
+    await chooseType(definitions, 'object')
+    const row = await addBodyItem()
+    await row.getByRole('textbox', { name: '物理名', exact: true }).fill('def')
+    await chooseType(row, '$ref')
+    await row.getByRole('combobox', { name: '$ref', exact: true }).click()
+    await page.getByRole('option', { name: 'Abc', exact: true }).click()
+
+    await expect(yamlPane()).toContainText('definitions:')
+    await expect(yamlPane()).toContainText('Abc:')
+    await expect(yamlPane()).toContainText('$ref: "#/definitions/Abc"')
+  })
+
+  test('shows the discriminator of a oneOf in an opened file with its members and mapping rows', async () => {
+    await answerOpenDialog(join(__dirname, '..', '..', '..', 'tests', 'fixtures', 'specs', 'composition.forms.yaml'))
+    await page.locator('[data-file-tab]').click()
+    await fileView().locator('[data-command="open"]').click()
+    await expect(endpointField()).toHaveValue('composition.forms')
+    await category('インプット').click()
+    const source = body().getByRole('listitem').nth(2)
+
+    await expect(source.getByRole('combobox', { name: 'データ型', exact: true }).first()).toContainText('oneOf')
+    await expect(source.getByText('oneOf[1]', { exact: true })).toBeVisible()
+    await expect(source.getByRole('textbox', { name: 'propertyName', exact: true })).toHaveValue('kind')
+    await expect(source.getByRole('textbox', { name: /^mapping \d$/ })).toHaveCount(3)
+    await expect(source.getByRole('textbox', { name: 'mapping 2', exact: true })).toHaveValue('credit')
+    await expect(source.getByRole('combobox', { name: 'mapping 3 $ref', exact: true })).toContainText('Bank')
+    await expect(yamlPane()).toContainText('propertyName: kind')
   })
 })

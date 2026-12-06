@@ -1,0 +1,75 @@
+endpoint: definitions.reuse
+method: POST
+path: /folders
+definitions:
+  Code:
+    type: string
+    pattern: ^[A-Z]{3}$
+    examples: { valid: ABC, invalid: abc }
+  Card:
+    type: object
+    required: [number]
+    properties:
+      number: { type: string, minLength: 12, maxLength: 19 }
+      code: { $ref: "#/definitions/Code" }
+  Folder:
+    type: object
+    required: [name]
+    properties:
+      name: { type: string, minLength: 1 }
+      children:
+        type: array
+        maxItems: 2
+        items: { $ref: "#/definitions/Folder" }
+      parent: { $ref: "#/definitions/Folder", nullable: true }
+  Tree:
+    type: object
+    properties:
+      label: { type: string, minLength: 1 }
+    additionalProperties: { $ref: "#/definitions/Tree" }
+  Nest:
+    type: array
+    maxItems: 2
+    items: { $ref: "#/definitions/Nest" }
+input:
+  query:
+    code:
+      required: false
+      schema: { $ref: "#/definitions/Code" }
+    under:
+      required: false
+      style: deepObject
+      schema: { $ref: "#/definitions/Folder" }
+  body:
+    card:
+      required: true
+      schema: { $ref: "#/definitions/Card" }
+    backup:
+      required: false
+      schema: { $ref: "#/definitions/Card", nullable: true, description: A second card }
+    folder:
+      required: false
+      schema: { $ref: "#/definitions/Folder" }
+    tree:
+      required: false
+      schema: { $ref: "#/definitions/Tree" }
+    nest:
+      required: false
+      schema: { $ref: "#/definitions/Nest", nullable: true }
+output:
+  accepted:
+    status: 200
+    schema:
+      type: object
+      required: [folder]
+      properties:
+        folder: { $ref: "#/definitions/Folder" }
+        code: { $ref: "#/definitions/Code" }
+  rejected:
+    status: 400
+    schema:
+      type: object
+      properties:
+        errors:
+          type: array
+          items: { type: string }

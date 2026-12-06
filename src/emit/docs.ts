@@ -2,7 +2,7 @@ import { stringify } from "yaml";
 import { fail } from "../core/errors.js";
 import { type ItemNode, itemNode, type Row } from "../core/matrix.js";
 import { translatePattern } from "../core/regex.js";
-import { JSON_TYPE, type Json, type ResponseDef, responsesOf, type Schema, type SecurityScheme, type Spec } from "../core/schema.js";
+import { contentTypeOf, type Definition, definitionSchema, JSON_TYPE, type Json, type ResponseDef, responsesOf, type Schema, type SecurityScheme, type Spec, targetParts } from "../core/schema.js";
 import type { GeneratedFile } from "./code.js";
 
 export interface Endpoint {
@@ -20,14 +20,50 @@ function withExamples(out: JsonObject, samples: Array<Json | undefined>): JsonOb
   return out;
 }
 
-export function jsonSchema(schema: Schema): JsonObject {
-  const out = typedSchema(schema);
+/** The JSON Schema of `schema`. A schema taken from one of `definitions` is a reference to that definition. */
+export function jsonSchema(schema: Schema, definitions: Definition[] = []): JsonObject {
+  const found = schema.definition === undefined ? undefined : definitions.find((definition) => definition.name === schema.definition);
+  return found === undefined ? writtenSchema(schema, definitions) : reference(schema, definitionSchema(found));
+}
+
+/** Writes the keys for the documents that `schema` holds into `out`. */
+function writeDocumentKeys(schema: Schema, out: JsonObject): void {
+  for (const key of DOCUMENT_KEYS) {
+    if (schema[key] !== undefined) out[key] = schema[key] as Json;
+  }
+}
+
+/** A reference to the definition of `schema`, with the keys that `schema` holds beside the ones of `target`, its definition. */
+function reference(schema: Schema, target: Schema): JsonObject {
+  const ref = { $ref: `#/components/schemas/${schema.definition}` };
+  const out: JsonObject = schema.nullable && !target.nullable ? { anyOf: [ref, { type: "null" }] } : ref;
+  for (const key of DOCUMENT_KEYS) {
+    if (schema[key] !== undefined && JSON.stringify(schema[key]) !== JSON.stringify(target[key])) out[key] = schema[key] as Json;
+  }
+  return schema.example !== undefined && JSON.stringify(schema.example) !== JSON.stringify(target.example) ? withExamples(out, [schema.example]) : out;
+}
+
+/** The JSON Schema of `schema` with its own keys, as a definition holds it. */
+function writtenSchema(schema: Schema, definitions: Definition[]): JsonObject {
+  const out = typedSchema(schema, definitions);
+  delete out.definition;
   if (schema.formatHint !== undefined) {
     delete out.formatHint;
     out.format = schema.formatHint;
   }
   if (!schema.nullable) return out;
   delete out.nullable;
+  if (schema.type === "object" && schema.allOf !== undefined) {
+    // Without a type of its own, the schema takes null as one more choice beside its members.
+    const { allOf, ...beside } = out;
+    return { anyOf: [{ allOf: allOf as Json }, { type: "null" }], ...beside };
+  }
+  if (schema.type === "anyOf") return { ...out, anyOf: [...(out.anyOf as Json[]), { type: "null" }] };
+  if (schema.type === "oneOf") {
+    // Null is judged before the members, so it stands outside the list that takes exactly one of them.
+    const { oneOf, discriminator, ...beside } = out;
+    return { anyOf: [{ oneOf: oneOf as Json, ...(discriminator === undefined ? {} : { discriminator }) }, { type: "null" }], ...beside };
+  }
   // OpenAPI 3.1 writes a nullable value as a second type, and a closed list of values names null itself.
   out.type = [schema.type, "null"];
   if (Array.isArray(out.enum)) out.enum = [...out.enum, null];
@@ -36,14 +72,12 @@ export function jsonSchema(schema: Schema): JsonObject {
 
 const DOCUMENT_KEYS = ["title", "description", "default", "deprecated", "readOnly", "writeOnly"] as const;
 
-function typedSchema(schema: Schema): JsonObject {
+function typedSchema(schema: Schema, definitions: Definition[]): JsonObject {
   switch (schema.type) {
     case "any": {
       // A schema without a type accepts a value of any type.
       const out: JsonObject = {};
-      for (const key of DOCUMENT_KEYS) {
-        if (schema[key] !== undefined) out[key] = schema[key] as Json;
-      }
+      writeDocumentKeys(schema, out);
       return withExamples(out, [schema.example]);
     }
     case "string": {
@@ -61,21 +95,32 @@ function typedSchema(schema: Schema): JsonObject {
     }
     case "array": {
       const { items, example, ...rest } = schema;
-      return withExamples({ ...rest, items: jsonSchema(items) }, [example]);
+      return withExamples({ ...rest, items: jsonSchema(items, definitions) }, [example]);
     }
     case "object": {
-      const out: JsonObject = { type: "object" };
-      for (const key of DOCUMENT_KEYS) {
-        if (schema[key] !== undefined) out[key] = schema[key] as Json;
-      }
+      const out: JsonObject = schema.allOf === undefined ? { type: "object" } : { allOf: schema.allOf.map((member) => jsonSchema(member, definitions)) };
+      writeDocumentKeys(schema, out);
       withExamples(out, [schema.example]);
+      // The members hold the properties of a schema written as `allOf`.
+      if (schema.allOf !== undefined) return out;
       if (schema.properties.length > 0) {
-        out.properties = Object.fromEntries(schema.properties.map((property) => [property.name, jsonSchema(property.schema)]));
+        out.properties = Object.fromEntries(schema.properties.map((property) => [property.name, jsonSchema(property.schema, definitions)]));
       }
       if (schema.required.length > 0) out.required = schema.required;
       if (schema.additionalProperties === false) out.additionalProperties = false;
-      else if (schema.additionalProperties !== undefined) out.additionalProperties = jsonSchema(schema.additionalProperties);
+      else if (schema.additionalProperties !== undefined) out.additionalProperties = jsonSchema(schema.additionalProperties, definitions);
       return out;
+    }
+    case "anyOf":
+    case "oneOf": {
+      const out: JsonObject = { [schema.type]: schema.members.map((member) => jsonSchema(member, definitions)) };
+      if (schema.discriminator !== undefined) {
+        const { propertyName, mapping } = schema.discriminator;
+        const target = (member: number): string => `#/components/schemas/${(schema.members[member] as Schema).definition}`;
+        out.discriminator = { propertyName, mapping: Object.fromEntries(mapping.map(({ key, member }) => [key, target(member)])) };
+      }
+      writeDocumentKeys(schema, out);
+      return withExamples(out, [schema.example]);
     }
   }
 }
@@ -114,11 +159,18 @@ interface ResponseEntry {
   headers: JsonObject;
 }
 
-/** The words that describe a response of the spec in the documents. */
-function responseTitle(target: string): string {
-  if (target === "accepted") return "Response for an accepted input";
-  if (target === "rejected") return "Response for a rejected input";
-  return target.startsWith("rule:") ? `Response for an input that breaks the rule ${target.slice("rule:".length)}` : `Response ${target}`;
+/** The JSON Schema of each definition of `spec` by name. A definition of both sides is written as `input` holds it, with its `examples`. */
+function definitionSchemas(spec: Spec): Array<[string, JsonObject]> {
+  const definitions = spec.definitions ?? [];
+  return definitions.map((definition) => [definition.name, writtenSchema(definitionSchema(definition), definitions)]);
+}
+
+/** The words that describe a response of the spec in the documents, with the id of its rule or its name as `named` writes it. */
+function responseTitle(target: string, named: (name: string) => string = (name) => name): string {
+  const { kind, name } = targetParts(target);
+  if (kind === "accepted") return "Response for an accepted input";
+  if (kind === "rejected") return "Response for a rejected input";
+  return kind === "rule" ? `Response for an input that breaks the rule ${named(name)}` : `Response ${named(name)}`;
 }
 
 function responses(spec: Spec): JsonObject {
@@ -127,8 +179,8 @@ function responses(spec: Spec): JsonObject {
     const entry = byStatus.get(status) ?? { descriptions: [], schemas: new Map<string, JsonObject[]>(), headers: {} };
     entry.descriptions.push(def.description ?? responseTitle(target));
     if (def.schema) {
-      const type = def.contentType ?? JSON_TYPE;
-      const schema = jsonSchema(def.schema);
+      const type = contentTypeOf(def);
+      const schema = jsonSchema(def.schema, spec.definitions);
       const known = entry.schemas.get(type) ?? [];
       if (!known.some((other) => JSON.stringify(other) === JSON.stringify(schema))) known.push(schema);
       entry.schemas.set(type, known);
@@ -168,7 +220,7 @@ function operation({ spec, rows }: Endpoint): JsonObject {
         examples[`P${row.no}`] = { summary: row.row, value: container[item.name] as Json };
       }
     }
-    const schema = jsonSchema(item.schema);
+    const schema = jsonSchema(item.schema, spec.definitions);
     // A handler reads an array or object parameter without a style as JSON text, which OpenAPI writes as a media type.
     const asJson = item.style === undefined && spec.platform !== undefined && (item.schema.type === "array" || item.schema.type === "object");
     const parameter: JsonObject = { name: item.name, in: item.location, required: item.required };
@@ -189,16 +241,19 @@ function operation({ spec, rows }: Endpoint): JsonObject {
       required: items.some((item) => item.required),
       content: {
         [spec.requestContentType ?? JSON_TYPE]: {
-          schema: jsonSchema({
-            type: "object",
-            properties: items.map((item) => {
-              const schema = { ...item.schema };
-              if (item.description !== undefined) schema.description = item.description;
-              if (item.deprecated !== undefined) schema.deprecated = item.deprecated;
-              return { name: item.name, schema };
-            }),
-            required: items.filter((item) => item.required).map((item) => item.name),
-          }),
+          schema: jsonSchema(
+            {
+              type: "object",
+              properties: items.map((item) => {
+                const schema = { ...item.schema };
+                if (item.description !== undefined) schema.description = item.description;
+                if (item.deprecated !== undefined) schema.deprecated = item.deprecated;
+                return { name: item.name, schema };
+              }),
+              required: items.filter((item) => item.required).map((item) => item.name),
+            },
+            spec.definitions,
+          ),
           examples: Object.fromEntries(rows.map((row) => [`P${row.no}`, { summary: row.row, value: row.input.body ?? {} }])),
           ...(bracketed.length === 0 ? {} : { encoding: Object.fromEntries(bracketed.map((item) => [item.name, { style: "deepObject", explode: true }])) }),
         },
@@ -224,22 +279,33 @@ function schemeObject(scheme: SecurityScheme): JsonObject {
   }
 }
 
+/** The objects that the endpoints of a document share, by name, each with the endpoint that wrote it first. */
+type Shared = Map<string, { owner: string; object: JsonObject; text: string }>;
+
+/** Keeps `object` under `name` for the first endpoint that writes it. Returns the endpoint that wrote another object under the name, where one did. */
+function claim(shared: Shared, name: string, owner: string, object: JsonObject): string | undefined {
+  const text = JSON.stringify(object);
+  const first = shared.get(name);
+  if (first === undefined) shared.set(name, { owner, object, text });
+  return first !== undefined && first.text !== text ? first.owner : undefined;
+}
+
 export function openapiDocument(endpoints: Endpoint[]): string {
   const paths: { [path: string]: JsonObject } = {};
-  const schemes = new Map<string, { owner: string; object: JsonObject }>();
+  const schemes: Shared = new Map();
+  const schemas: Shared = new Map();
   for (const endpoint of endpoints) {
     const { spec } = endpoint;
+    for (const [name, object] of definitionSchemas(spec)) {
+      const other = claim(schemas, name, spec.endpoint, object);
+      if (other !== undefined) {
+        fail("spec_format", `${spec.endpoint} and ${other} write the definition "${name}" in different ways. An OpenAPI document can hold one schema under a name.`, "definitions");
+      }
+    }
     for (const scheme of spec.security ?? []) {
-      const object = schemeObject(scheme);
-      const known = schemes.get(scheme.id);
-      if (known === undefined) {
-        schemes.set(scheme.id, { owner: spec.endpoint, object });
-      } else if (JSON.stringify(known.object) !== JSON.stringify(object)) {
-        fail(
-          "spec_format",
-          `${spec.endpoint} and ${known.owner} define the security scheme "${scheme.id}" in different ways. An OpenAPI document can hold one definition of a scheme.`,
-          "security",
-        );
+      const other = claim(schemes, scheme.id, spec.endpoint, schemeObject(scheme));
+      if (other !== undefined) {
+        fail("spec_format", `${spec.endpoint} and ${other} define the security scheme "${scheme.id}" in different ways. An OpenAPI document can hold one definition of a scheme.`, "security");
       }
     }
     const method = spec.method.toLowerCase();
@@ -250,8 +316,11 @@ export function openapiDocument(endpoints: Endpoint[]): string {
     }
     pathItem[method] = operation(endpoint);
   }
-  const components = schemes.size === 0 ? {} : { components: { securitySchemes: Object.fromEntries([...schemes].map(([id, { object }]) => [id, object])) } };
-  return stringify({ openapi: "3.1.0", info: { title: "API specification", version: "1.0.0" }, paths, ...components }, { lineWidth: 0 });
+  const parts: JsonObject = {};
+  if (schemas.size > 0) parts.schemas = Object.fromEntries([...schemas].map(([name, { object }]) => [name, object]));
+  if (schemes.size > 0) parts.securitySchemes = Object.fromEntries([...schemes].map(([id, { object }]) => [id, object]));
+  const components = Object.keys(parts).length === 0 ? {} : { components: parts };
+  return stringify({ openapi: "3.1.0", info: { title: "API specification", version: "1.0.0" }, paths, ...components }, { lineWidth: 0, aliasDuplicateObjects: false });
 }
 
 function constraints(schema: Schema): string {
@@ -328,7 +397,7 @@ function ruleRows(spec: Spec): string[][] {
 }
 
 /** The section of one response: its status, its content type where the spec writes one, its headers and the schema of its body. */
-function outputSection(title: string, def: ResponseDef, status: number | "default"): string[] {
+function outputSection(title: string, def: ResponseDef, status: number | "default", definitions: Definition[] = []): string[] {
   const lines = [`${title} (status code ${status === "default" ? "given by the handler callback" : status})`, ""];
   if (def.description !== undefined) lines.push(def.description, "");
   if (def.contentType !== undefined) lines.push(`Content type: ${code(def.contentType)}`, "");
@@ -336,7 +405,7 @@ function outputSection(title: string, def: ResponseDef, status: number | "defaul
     const rows = def.headers.map((header) => [code(header.name), header.required ? "required" : "optional", header.schema.type, constraints(header.schema)]);
     lines.push(...table(["Header", "Required", "Type", "Values"], rows), "");
   }
-  if (def.schema) lines.push("```json", JSON.stringify(jsonSchema(def.schema), null, 2), "```", "");
+  if (def.schema) lines.push("```json", JSON.stringify(jsonSchema(def.schema, definitions), null, 2), "```", "");
   else lines.push("No body.", "");
   return lines;
 }
@@ -378,10 +447,10 @@ export function markdownDocument(endpoints: Endpoint[]): string {
     lines.push("### Rules", "");
     lines.push(...table(["id", "When", "Required items", "Forbidden items", "Status code on violation"], ruleRows(spec)), "");
     lines.push("### Output", "");
-    for (const { target, def, status } of responsesOf(spec)) {
-      const name = target.startsWith("rule:") ? target.slice("rule:".length) : target;
-      const title = responseTitle(target);
-      lines.push(...outputSection(target === "accepted" || target === "rejected" ? title : title.replace(name, code(name)), def, status));
+    for (const { target, def, status } of responsesOf(spec)) lines.push(...outputSection(responseTitle(target, code), def, status, spec.definitions));
+    if (spec.definitions !== undefined) {
+      lines.push("### Definitions", "");
+      for (const [name, schema] of definitionSchemas(spec)) lines.push(code(name), "", "```json", JSON.stringify(schema, null, 2), "```", "");
     }
     lines.push("### Pattern table", "");
     lines.push(...patternTable(rows), "");

@@ -20,6 +20,9 @@
 # 利用者が読むドキュメント
 !/docs/
 
+# 実装前の設計メモ
+/docs/composition-design.md
+
 # CI が実行するテストと、その実行に必要なファイル
 !/vitest.config.ts
 !/tests/

@@ -652,3 +652,43 @@ describe("requestCases for a form body", () => {
     expect(requests.decodeRequest(FORM, wire({ body: "count=0&name" }))).toMatchObject({ body: { name: "", count: 0 } });
   });
 });
+
+describe("requestsJson of a response with a definition that refers to itself", () => {
+  const recursive = (folder: string) =>
+    parseSpec(`endpoint: sample.check\nmethod: GET\npath: /sample\ndefinitions:\n  Folder: ${folder}\ninput: {}\noutput:\n  accepted: { status: 200, schema: { $ref: "#/definitions/Folder" } }\n  rejected: { status: 422, schema: { type: object } }\n`);
+  const SELF = '{ $ref: "#/definitions/Folder" }';
+
+  it.each([
+    {
+      name: "the written form down to the second folder",
+      folder: `{ type: object, required: [note], properties: { note: { type: string, nullable: true }, children: { type: array, items: ${SELF} } } }`,
+      expected: { note: null, children: [{ note: null, children: [] }] },
+    },
+    {
+      name: "the base value for a definition without a written form",
+      folder: `{ type: object, required: [name], properties: { name: { type: string }, children: { type: array, items: ${SELF} } } }`,
+      expected: { name: "a" },
+    },
+  ])("returns $name", ({ folder, expected }) => {
+    expect(JSON.parse(requests.requestsJson(recursive(folder), [])).responses.accepted).toEqual(expected);
+  });
+});
+
+describe("requestCases for a form body with a definition that refers to itself", () => {
+  const spec = parseSpec(`endpoint: sample.form
+method: POST
+path: /sample
+requestContentType: application/x-www-form-urlencoded
+definitions:
+  Folder: { type: object, properties: { name: { type: string }, children: { type: array, items: { $ref: "#/definitions/Folder" } } } }
+input:
+  body:
+    folder: { required: true, schema: { $ref: "#/definitions/Folder" } }
+${OUTPUT}`);
+  const accepted: Pattern = { id: "sample.form/P1", row: "base", input: { body: { folder: { name: "x" } } }, expected: "accept", response: { status: 200 } };
+
+  it("returns a case with each place of the definition down to the second folder", () => {
+    const body = "folder%5Bname%5D=a&folder%5Bchildren%5D%5B0%5D%5Bname%5D=a&folder%5Bchildren%5D%5B1%5D%5Bname%5D=a";
+    expect(requests.requestCases(spec, [accepted]).find((entry) => entry.request.body === body)?.status).toBe(200);
+  });
+});

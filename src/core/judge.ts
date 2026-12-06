@@ -1,6 +1,7 @@
 import { decIsMultiple, decOf, MAX_SAFE } from "./decimal.js";
 import { compilePattern } from "./regex.js";
 import { type Json, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
+import { LEVEL_LIMIT, levelsOf, refersToItself } from "./depth.js";
 
 /** A violated constraint. `at` is the suffix after the item name: ``, `.city`, `["a.b"]` or `[]`. */
 export interface Violation {
@@ -129,6 +130,24 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
       }
       return null;
     }
+    case "anyOf":
+    case "oneOf": {
+      if (schema.discriminator !== undefined) {
+        const { propertyName, mapping } = schema.discriminator;
+        const text = isPlainObject(value) && Object.hasOwn(value, propertyName) ? value[propertyName] : undefined;
+        const selected = mapping.find(({ key }) => key === text);
+        return selected === undefined ? here("discriminator") : findViolation(schema.members[selected.member] as Schema, value);
+      }
+      let accepting = 0;
+      for (const member of schema.members) {
+        if (findViolation(member, value) !== null) continue;
+        // The first member that accepts settles `anyOf`, and the second settles `oneOf`.
+        if (schema.type === "anyOf") return null;
+        accepting += 1;
+        if (accepting === 2) break;
+      }
+      return accepting === 1 ? null : here(schema.type);
+    }
   }
 }
 
@@ -182,6 +201,10 @@ export function judgeInput(spec: Spec, input: Json): string[] {
     }
     const value = container[item.name] as Json;
     state.set(item.name, value);
+    if (refersToItself(item.schema) && levelsOf(value) > LEVEL_LIMIT) {
+      reasons.push(`depth:${item.name}`);
+      continue;
+    }
     const violation = findViolation(item.schema, value);
     if (violation) reasons.push(`${violation.keyword}:${item.name}${violation.at}`);
   }

@@ -334,3 +334,164 @@ describe("dateTimeOf", () => {
     expect(values.dateTimeOf(length)).toBe(expected);
   });
 });
+
+describe("baseValue of a definition that refers to itself", () => {
+  /** The schema of the definition `name`, whose properties `build` gives from the schema itself. */
+  const recursive = (name: string, required: string[], build: (self: Schema) => Array<{ name: string; schema: Schema }>): Schema => {
+    const self: Extract<Schema, { type: "object" }> = { type: "object", definition: name, required, properties: [] };
+    self.properties.push(...build(self));
+    return self;
+  };
+  const text: Schema = { type: "string" };
+
+  it.each<{ name: string; schema: Schema; expected: unknown }>([
+    {
+      name: "no optional property that holds the definition",
+      schema: recursive("Folder", ["name"], (self) => [{ name: "name", schema: text }, { name: "children", schema: { type: "array", items: self } }]),
+      expected: { name: "a" },
+    },
+    {
+      name: "an empty array where an element would hold the definition",
+      schema: recursive("Folder", ["name", "children"], (self) => [{ name: "name", schema: text }, { name: "children", schema: { type: "array", items: self } }]),
+      expected: { name: "a", children: [] },
+    },
+    {
+      name: "an empty array where a required property of an element would hold the definition",
+      schema: recursive("Tree", ["kids"], (self) => [{ name: "kids", schema: { type: "array", items: { type: "object", required: ["node"], properties: [{ name: "node", schema: self }] } } }]),
+      expected: { kids: [] },
+    },
+    {
+      name: "an element of another definition whose property back is optional",
+      schema: recursive("Tree", ["list"], (self) => [{ name: "list", schema: { type: "array", items: { type: "object", definition: "Leaf", required: [], properties: [{ name: "tree", schema: self }] } } }]),
+      expected: { list: [{}] },
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toEqual(expected);
+  });
+});
+
+describe("levelValue", () => {
+  const folder: Extract<Schema, { type: "object" }> = { type: "object", definition: "Folder", required: ["name"], properties: [{ name: "name", schema: { type: "string" } }] };
+  folder.properties.push({ name: "children", schema: { type: "array", items: folder } });
+  const pair: Schema = { type: "array", minItems: 2, items: { type: "array", items: { type: "integer" } } };
+
+  it.each<{ name: string; schema: Schema; levels: number; expected: unknown }>([
+    { name: "the base value of a scalar for 0 levels", schema: { type: "integer" }, levels: 0, expected: 0 },
+    { name: "no value of a scalar for 1 level", schema: { type: "integer" }, levels: 1, expected: undefined },
+    { name: "no value of an object for 0 levels", schema: folder, levels: 0, expected: undefined },
+    { name: "the base value of an object for 1 level", schema: folder, levels: 1, expected: { name: "a" } },
+    { name: "an empty array a level down for 2 levels", schema: folder, levels: 2, expected: { name: "a", children: [] } },
+    { name: "an element a level down for 3 levels", schema: folder, levels: 3, expected: { name: "a", children: [{ name: "a" }] } },
+    { name: "each element under minItems a level down", schema: pair, levels: 2, expected: [[], []] },
+    { name: "no value above the levels of the schema", schema: pair, levels: 3, expected: undefined },
+    { name: "the key of a map a level down", schema: { type: "object", properties: [], required: [], additionalProperties: { type: "array", items: { type: "integer" } } }, levels: 2, expected: { additional: [] } },
+  ])("returns $name", ({ schema, levels, expected }) => {
+    expect(values.levelValue(schema, levels)).toEqual(expected);
+  });
+});
+
+describe("choices of a map that holds its own definition", () => {
+  const tree: Extract<Schema, { type: "object" }> = { type: "object", definition: "Tree", properties: [], required: [] };
+  tree.additionalProperties = tree;
+
+  it("returns the choices of the second tree under an undeclared key, and none of a third tree", () => {
+    expect(values.choices(tree)).toEqual([
+      { ...invalid("additional:wrong-type", { additional: "x" }, "type"), at: ".additional" },
+      valid("additional:proto", { ["__proto__"]: "x" }),
+      invalid("wrong-type", "x", "type"),
+    ]);
+  });
+});
+
+describe("baseValue of a definition that holds itself under a required nullable place", () => {
+  const node: Extract<Schema, { type: "object" }> = { type: "object", definition: "Node", required: ["next"], properties: [] };
+  node.properties.push({ name: "next", schema: { ...node, nullable: true } });
+  const list: Extract<Schema, { type: "object" }> = { type: "object", definition: "List", required: ["rows"], properties: [] };
+  list.properties.push({ name: "rows", schema: { type: "array", minItems: 2, items: { ...list, nullable: true } } });
+
+  it.each<{ name: string; schema: Schema; expected: unknown }>([
+    { name: "null under the property", schema: node, expected: { next: null } },
+    { name: "null for each element under minItems", schema: list, expected: { rows: [null, null] } },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toEqual(expected);
+  });
+});
+
+describe("choices of anyOf, oneOf and discriminator", () => {
+  const card: Schema = { type: "object", definition: "Card", required: ["kind", "number"], properties: [{ name: "kind", schema: { type: "string" } }, { name: "number", schema: { type: "string" } }] };
+  const bank: Schema = { type: "object", definition: "Bank", required: ["kind"], properties: [{ name: "kind", schema: { type: "string" } }] };
+  it.each<{ name: string; schema: Schema; expected: unknown[] }>([
+    {
+      name: "the value of each member, a value that no member accepts and their further values",
+      schema: { type: "anyOf", members: [{ type: "boolean" }, { type: "integer", minimum: 5 }] },
+      expected: [
+        valid("member-1", true),
+        valid("member-2", 5),
+        invalid("no-member", "x", "anyOf"),
+        valid("member-1:false", false),
+        invalid("member-2:min-1", 4, "anyOf"),
+        valid("member-2:min+1", 6),
+      ],
+    },
+    {
+      name: "a value of 2 members of oneOf under the kind two-members",
+      schema: { type: "oneOf", members: [{ type: "string", maxLength: 2 }, { type: "string", minLength: 2, maxLength: 3 }] },
+      expected: [
+        valid("member-1", "a"),
+        valid("member-2", "aaa"),
+        invalid("no-member", 0, "oneOf"),
+        invalid("two-members", "aa", "oneOf"),
+        invalid("member-2:max+1", "aaaa", "oneOf"),
+      ],
+    },
+    {
+      name: "the base value of the member of each key, and for each member a text outside mapping and a value without the property",
+      schema: { type: "oneOf", members: [card, bank], discriminator: { propertyName: "kind", mapping: [{ key: "card", member: 0 }, { key: "bank", member: 1 }, { key: "__invalid__", member: 1 }] } },
+      expected: [
+        valid("mapped-card", { kind: "card", number: "a" }),
+        valid("mapped-bank", { kind: "bank" }),
+        valid("mapped-__invalid__", { kind: "__invalid__" }),
+        invalid("not-mapped", { kind: "__invalid___", number: "a" }, "discriminator"),
+        invalid("not-mapped:member-2", { kind: "__invalid___" }, "discriminator"),
+        invalid("no-property", { number: "a" }, "discriminator"),
+        invalid("no-property:member-2", {}, "discriminator"),
+      ],
+    },
+  ])("returns $name", ({ schema, expected }) => {
+    expect(values.choices(schema)).toEqual(expected);
+  });
+
+  it("returns a text outside mapping without the underscore that a key of mapping would call for", () => {
+    const schema: Schema = { type: "oneOf", members: [card, bank], discriminator: { propertyName: "kind", mapping: [{ key: "card", member: 0 }, { key: "bank", member: 1 }] } };
+
+    expect(values.choices(schema).filter((choice) => !choice.valid)[0]).toEqual(invalid("not-mapped", { kind: "__invalid__", number: "a" }, "discriminator"));
+  });
+
+  it.each<{ name: string; schema: Schema; expected: unknown }>([
+    { name: "the value of the first member of anyOf", schema: { type: "anyOf", members: [{ type: "boolean" }, { type: "integer" }] }, expected: true },
+    { name: "the base value of the first member of oneOf whose base value no other member accepts", schema: { type: "oneOf", members: [{ type: "string", minLength: 2, maxLength: 3 }, { type: "string", maxLength: 2 }] }, expected: "a" },
+    { name: "a further value of a member of oneOf where 2 members accept each base value", schema: { type: "oneOf", members: [{ type: "string", minLength: 1, maxLength: 3 }, { type: "string", maxLength: 1 }] }, expected: "aa" },
+    { name: "the value of the first key of mapping", schema: { type: "oneOf", members: [card, bank], discriminator: { propertyName: "kind", mapping: [{ key: "bank", member: 1 }, { key: "card", member: 0 }] } }, expected: { kind: "bank" } },
+  ])("baseValue returns $name", ({ schema, expected }) => {
+    expect(values.baseValue(schema)).toEqual(expected);
+  });
+});
+
+describe("choices of a union that holds itself in the elements of a member", () => {
+  const value: Extract<Schema, { type: "anyOf" }> = { type: "anyOf", definition: "Value", members: [{ type: "string", minLength: 2 }] };
+  value.members.push({ type: "array", maxItems: 2, items: value });
+
+  it("returns the values of the array member with elements of the first member", () => {
+    expect(values.choices(value)).toEqual([
+      valid("member-1", "aa"),
+      valid("member-2", []),
+      invalid("no-member", "x", "anyOf"),
+      invalid("member-1:min-1", "a", "anyOf"),
+      valid("member-1:min+1", "aaa"),
+      invalid("member-1:wrong-type", 0, "anyOf"),
+      valid("member-2:max-1", ["aa"]),
+      valid("member-2:max", ["aa", "aa"]),
+      invalid("member-2:max+1", ["aa", "aa", "aa"], "anyOf"),
+    ]);
+  });
+});

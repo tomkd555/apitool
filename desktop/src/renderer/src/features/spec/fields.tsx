@@ -1,4 +1,4 @@
-import { useId, useRef, type ReactNode, type Ref } from 'react'
+import { createContext, useId, useRef, type ReactNode, type Ref } from 'react'
 import { FormField } from '@/components/form-field'
 import { useLanguage, useStrings } from '@/i18n'
 import { Button } from '@/components/ui/button'
@@ -16,6 +16,14 @@ export interface Option {
   value: string
   label: string
 }
+
+/** The options of a select whose labels are its values. */
+export function optionsOf(values: readonly string[]): Option[] {
+  return values.map((value) => ({ value, label: value }))
+}
+
+/** The names of the definitions of the open draft, which a `$ref` row chooses from. */
+export const DefinitionNames = createContext<string[]>([])
 
 /** Hides the label of a field whose column or group already names it; a screen reader still reads it. */
 export const LABEL_HIDDEN = '[&>label]:sr-only'

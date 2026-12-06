@@ -2,6 +2,7 @@ import { useId } from 'react'
 import { useStrings } from '@/i18n'
 import { LOCATIONS, type ItemDraft, type LocationDraft, type Location, type SpecDraft } from '../../../../shared/spec/draft'
 import { examplesFor, newItem, withDeprecated, withDescription, withInput, withStyle } from './edits'
+import { DefinitionsSection } from './DefinitionsSection'
 import { ActionButton, BlockErrors, EmptyText, Section, useNewRow, type Change } from './fields'
 import { SchemaHeader, SchemaRow } from './SchemaRows'
 
@@ -124,7 +125,7 @@ function LocationGroup({
   )
 }
 
-/** The category Input: the four locations, each with its items. */
+/** The category Input: the four locations, each with its items, and the definitions that a `$ref` leads to. */
 export function InputSection({ draft, onChange }: { draft: SpecDraft; onChange: Change<SpecDraft> }) {
   const { form } = useStrings()
   const setInput = (input: LocationDraft[], key?: string) => onChange(withInput(draft, input), key)
@@ -145,6 +146,7 @@ export function InputSection({ draft, onChange }: { draft: SpecDraft; onChange: 
             />
           )
         })}
+        <DefinitionsSection draft={draft} onChange={onChange} />
       </div>
     </Section>
   )

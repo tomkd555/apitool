@@ -921,6 +921,11 @@ describe("parseSpec style of a query item", () => {
     { name: "csv for an array of arrays", text: styled(array(array("{ type: string }")), "csv"), error: formatError("input.query.a.style") },
     { name: "csv for an object", text: styled("{ type: object }", "csv"), error: formatError("input.query.a.style") },
     { name: "deepObject for an integer", text: styled("{ type: integer }", "deepObject"), error: formatError("input.query.a.style") },
+    {
+      name: "deepObject for an object with anyOf under a property",
+      text: styled("{ type: object, properties: { b: { anyOf: [{ type: integer }, { type: boolean }] } } }", "deepObject"),
+      error: formatError("input.query.a.schema"),
+    },
   ])("raises $name", ({ text, error }) => {
     expect(() => load.parseSpec(text)).toThrow(error);
   });
@@ -946,5 +951,267 @@ describe("parseSpec requestContentType", () => {
     },
   ])("raises $name", ({ text, error }) => {
     expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec definitions and $ref", () => {
+  const CARD = "  Card:\n    type: object\n    required: [number]\n    properties:\n      number: { type: string, minLength: 12 }\n";
+  const FOLDER = "  Folder:\n    type: object\n    required: [name]\n    properties:\n      name: { type: string }\n      children:\n        type: array\n        items: { $ref: \"#/definitions/Folder\" }\n";
+  /** A spec with `definitions`, the body items `a` and `b` and the body of the accepted response. */
+  const using = (definitions: string, a: string, b = "{ type: boolean }", accepted = "{ type: object }"): string =>
+    `endpoint: sample.check\nmethod: POST\npath: /sample\ndefinitions:\n${definitions}input:\n  body:\n    a:\n      required: false\n      schema: ${a}\n    b:\n      required: false\n      schema: ${b}\n` +
+    `output:\n  accepted: { status: 200, schema: ${accepted} }\n  rejected: { status: 422, schema: { type: object } }\n`;
+  const REF = '{ $ref: "#/definitions/Card" }';
+  const schemaOfItem = (text: string, index = 0) => load.parseSpec(text).items[index]?.schema;
+
+  it("returns the schema of the definition with its name", () => {
+    expect(schemaOfItem(using(CARD, REF))).toEqual({
+      type: "object",
+      definition: "Card",
+      required: ["number"],
+      properties: [{ name: "number", schema: { type: "string", minLength: 12 } }],
+    });
+  });
+
+  it("returns one schema object for two references on one side", () => {
+    const { items } = load.parseSpec(using(CARD, REF, REF));
+
+    expect(items[1]?.schema).toBe(items[0]?.schema);
+  });
+
+  it("returns the schema of a definition as the target of its reference to itself", () => {
+    const folder = schemaOfItem(using(FOLDER, '{ $ref: "#/definitions/Folder" }')) as ObjectSchema;
+
+    expect((folder.properties[1]?.schema as ArraySchema).items).toBe(folder);
+  });
+
+  it.each([
+    { name: "nullable", beside: "nullable: true", expected: { nullable: true } },
+    { name: "description", beside: "description: aaa", expected: { description: "aaa" } },
+    { name: "a default that the definition accepts", beside: 'default: { number: "123456789012" }', expected: { default: { number: "123456789012" } } },
+  ])("returns a copy of the definition with $name beside the reference", ({ beside, expected }) => {
+    const text = using(CARD, `{ $ref: "#/definitions/Card", ${beside} }`, REF);
+
+    expect(schemaOfItem(text, 0)).toEqual({ ...schemaOfItem(text, 1), ...expected });
+  });
+
+  it("returns a nullable element of a definition that refers to itself", () => {
+    const nullable = FOLDER.replace('{ $ref: "#/definitions/Folder" }', '{ $ref: "#/definitions/Folder", nullable: true }');
+    const folder = schemaOfItem(using(nullable, '{ $ref: "#/definitions/Folder" }')) as ObjectSchema;
+
+    expect((folder.properties[1]?.schema as ArraySchema).items).toEqual({ ...folder, nullable: true });
+  });
+
+  it.each([
+    { name: "the input side for a reference under input", text: using(CARD, REF), expected: ["input"] },
+    { name: "the output side for a reference under output", text: using(CARD, "{ type: boolean }", "{ type: boolean }", REF), expected: ["output"] },
+    { name: "both sides for a reference under each", text: using(CARD, REF, "{ type: boolean }", REF), expected: ["input", "output"] },
+    { name: "the output side for a definition without a reference", text: using(CARD, "{ type: boolean }"), expected: ["output"] },
+  ])("returns the definition with $name", ({ text, expected }) => {
+    const [definition] = load.parseSpec(text).definitions ?? [];
+
+    expect([definition?.name, Object.keys(definition ?? {}).filter((key) => key !== "name")]).toEqual(["Card", expected]);
+  });
+
+  it("returns no definitions for a spec without the key", () => {
+    expect(load.parseSpec(BASIC).definitions).toBeUndefined();
+  });
+
+  it("returns a pattern without examples in a definition that output alone refers to", () => {
+    const code = "  Code:\n    type: string\n    pattern: ^a+$\n";
+
+    expect(load.parseSpec(using(code, "{ type: boolean }", "{ type: boolean }", '{ $ref: "#/definitions/Code" }')).output.accepted.schema).toEqual({ type: "string", pattern: "^a+$", definition: "Code" });
+  });
+
+  it.each([
+    { name: "a reference to a name that definitions lacks", text: using(CARD, '{ $ref: "#/definitions/Bank" }'), error: formatError("input.body.a.schema.$ref") },
+    { name: "a reference in another form", text: using(CARD, '{ $ref: "#/components/schemas/Card" }'), error: formatError("input.body.a.schema.$ref") },
+    { name: "a reference that is no string", text: using(CARD, "{ $ref: 1 }"), error: formatError("input.body.a.schema.$ref") },
+    { name: "a schema keyword beside a reference", text: using(CARD, '{ $ref: "#/definitions/Card", type: object }'), error: formatError("input.body.a.schema.type") },
+    { name: "a default beside a reference that the definition rejects", text: using(CARD, '{ $ref: "#/definitions/Card", default: { number: "1" } }'), error: formatError("input.body.a.schema.default") },
+    { name: "a definition name that starts with a lower-case letter", text: using(CARD.replace("Card", "card"), "{ type: boolean }"), error: formatError("definitions.card") },
+    { name: "a definition name with a separator", text: using(CARD.replace("Card", "Card_a"), "{ type: boolean }"), error: formatError("definitions.Card_a") },
+    { name: "definitions that are no mapping", text: using("  - a\n", "{ type: boolean }"), error: formatError("definitions") },
+    { name: "an error in a definition without a reference", text: using("  Card:\n    type: text\n", "{ type: boolean }"), error: formatError("definitions.Card.type") },
+    {
+      name: "an error in a definition once for references on both sides",
+      text: using("  Card:\n    type: text\n", REF, "{ type: boolean }", REF),
+      error: formatError("definitions.Card.type"),
+    },
+    {
+      name: "a pattern without examples in a definition that input refers to",
+      text: using("  Code:\n    type: string\n    pattern: ^a+$\n", '{ $ref: "#/definitions/Code" }'),
+      error: formatError("definitions.Code.examples"),
+    },
+  ])("raises $name", ({ text, error }) => {
+    expect(() => load.parseSpec(text)).toThrow(error);
+  });
+});
+
+describe("parseSpec of a definition that refers to itself", () => {
+  /** A spec whose body item `a` refers to the first of `definitions`, written as one flow mapping each. */
+  const cyclic = (definitions: { [name: string]: string }): string =>
+    `endpoint: sample.check\nmethod: POST\npath: /sample\ndefinitions:\n${Object.entries(definitions)
+      .map(([name, schema]) => `  ${name}: ${schema}\n`)
+      .join("")}input:\n  body:\n    a:\n      required: false\n      schema: { $ref: "#/definitions/${Object.keys(definitions)[0]}" }\n${OUTPUT}`;
+  const NODE = '{ $ref: "#/definitions/Node" }';
+
+  it.each([
+    { name: "an optional property", definitions: { Node: `{ type: object, properties: { next: ${NODE} } }` } },
+    { name: "a required array without minItems", definitions: { Node: `{ type: object, required: [list], properties: { list: { type: array, items: ${NODE} } } }` } },
+    { name: "a required array with minItems 0", definitions: { Node: `{ type: object, required: [list], properties: { list: { type: array, minItems: 0, items: ${NODE} } } }` } },
+    { name: "a required nullable property", definitions: { Node: '{ type: object, required: [next], properties: { next: { $ref: "#/definitions/Node", nullable: true } } }' } },
+    { name: "an array with minItems 1 of nullable elements", definitions: { Node: '{ type: object, required: [list], properties: { list: { type: array, minItems: 1, items: { $ref: "#/definitions/Node", nullable: true } } } }' } },
+    {
+      name: "a second definition whose property back is optional",
+      definitions: { Node: '{ type: object, required: [b], properties: { b: { $ref: "#/definitions/Leaf" } } }', Leaf: `{ type: object, properties: { a: ${NODE} } }` },
+    },
+  ])("returns a definition that reaches itself through $name", ({ definitions }) => {
+    expect(load.parseSpec(cyclic(definitions)).definitions?.map((definition) => definition.name)).toEqual(Object.keys(definitions));
+  });
+
+  it.each([
+    { name: "a required property", definitions: { Node: `{ type: object, required: [next], properties: { next: ${NODE} } }` } },
+    { name: "an array with minItems 1", definitions: { Node: `{ type: object, required: [list], properties: { list: { type: array, minItems: 1, items: ${NODE} } } }` } },
+    { name: "a required property with a key for the documents beside the reference", definitions: { Node: '{ type: object, required: [next], properties: { next: { $ref: "#/definitions/Node", description: aaa } } }' } },
+  ])("raises a definition that holds itself in every value through $name", ({ definitions }) => {
+    expect(() => load.parseSpec(cyclic(definitions))).toThrow(formatError("definitions.Node"));
+  });
+
+  it("raises each of 2 definitions that hold each other in every value", () => {
+    const text = cyclic({ Node: '{ type: object, required: [b], properties: { b: { $ref: "#/definitions/Leaf" } } }', Leaf: `{ type: object, required: [a], properties: { a: ${NODE} } }` });
+
+    expect(() => load.parseSpec(text)).toThrow(
+      expect.objectContaining({ errors: [expect.objectContaining({ location: "definitions.Node" }), expect.objectContaining({ location: "definitions.Leaf" })] }),
+    );
+  });
+});
+
+describe("parseSpec allOf", () => {
+  /** A spec with the definitions `Base` and `Closed` and the body item `a`. */
+  const using = (a: string, more = ""): string =>
+    `endpoint: sample.check\nmethod: POST\npath: /sample\ndefinitions:\n  Base: { type: object, required: [id], properties: { id: { type: integer } } }\n  Closed: { type: object, additionalProperties: false, properties: { x: { type: string } } }\n${more}` +
+    `input:\n  body:\n    a:\n      required: false\n      schema: ${a}\n${OUTPUT}`;
+  const BASE = '{ $ref: "#/definitions/Base" }';
+  const NAMED = "{ type: object, required: [name], properties: { name: { type: string }, note: { type: string } } }";
+  const schemaOfItem = (text: string) => load.parseSpec(text).items[0]?.schema as ObjectSchema;
+  const id = { name: "id", schema: { type: "integer" } };
+  const name = { name: "name", schema: { type: "string" } };
+  const note = { name: "note", schema: { type: "string" } };
+
+  it("returns one object schema with the properties and the required names of the members in file order", () => {
+    expect(schemaOfItem(using(`{ allOf: [${BASE}, ${NAMED}] }`))).toMatchObject({ type: "object", properties: [id, name, note], required: ["id", "name"] });
+  });
+
+  it("returns the members in file order", () => {
+    expect(schemaOfItem(using(`{ allOf: [${BASE}, ${NAMED}] }`)).allOf).toEqual([
+      { type: "object", definition: "Base", properties: [id], required: ["id"] },
+      { type: "object", properties: [name, note], required: ["name"] },
+    ]);
+  });
+
+  it("returns nullable and the keys for the documents beside the list", () => {
+    expect(schemaOfItem(using(`{ allOf: [${BASE}, ${NAMED}], nullable: true, description: aaa }`))).toMatchObject({ nullable: true, description: "aaa", properties: [id, name, note] });
+  });
+
+  it("returns the properties of a member that is written as allOf itself", () => {
+    expect(schemaOfItem(using(`{ allOf: [{ allOf: [${BASE}, ${NAMED}] }, { type: object, properties: { more: { type: boolean } } }] }`)).properties.map((property) => property.name)).toEqual(["id", "name", "note", "more"]);
+  });
+
+  it("returns the properties of a member that refers to a definition written below the one that holds the list", () => {
+    const text = using('{ $ref: "#/definitions/Dog" }', `  Dog: { allOf: [{ $ref: "#/definitions/Tail" }, ${NAMED}] }\n  Tail: { type: object, properties: { owner: { $ref: "#/definitions/Dog" } } }\n`);
+
+    expect(schemaOfItem(text).properties.map((property) => property.name)).toEqual(["owner", "name", "note"]);
+  });
+
+  it.each([
+    { name: "a list of 1 member", a: `{ allOf: [${BASE}] }`, location: "input.body.a.schema.allOf" },
+    { name: "a value that is no list", a: `{ allOf: ${BASE} }`, location: "input.body.a.schema.allOf" },
+    { name: "a member of a scalar type", a: `{ allOf: [${BASE}, { type: string }] }`, location: "input.body.a.schema.allOf[1]" },
+    { name: "a member with nullable", a: `{ allOf: [${BASE}, { type: object, nullable: true }] }`, location: "input.body.a.schema.allOf[1]" },
+    { name: "a member that refuses other properties", a: `{ allOf: [${BASE}, { $ref: "#/definitions/Closed" }] }`, location: "input.body.a.schema.allOf[1]" },
+    { name: "a member with a schema for its other properties", a: `{ allOf: [${BASE}, { type: object, additionalProperties: { type: string } }] }`, location: "input.body.a.schema.allOf[1]" },
+    { name: "2 members with one property name", a: `{ allOf: [${BASE}, { type: object, properties: { id: { type: string } } }] }`, location: "input.body.a.schema.allOf" },
+    { name: "a type beside the list", a: `{ allOf: [${BASE}, ${NAMED}], type: object }`, location: "input.body.a.schema.type" },
+    { name: "a default that a member rejects", a: `{ allOf: [${BASE}, ${NAMED}], default: { id: 1 } }`, location: "input.body.a.schema.default" },
+    { name: "an error inside a member", a: `{ allOf: [${BASE}, { type: object, properties: { name: { type: text } } }] }`, location: "input.body.a.schema.allOf[1].properties.name.type" },
+  ])("raises $name", ({ a, location }) => {
+    expect(() => load.parseSpec(using(a))).toThrow(formatError(location));
+  });
+});
+
+describe("parseSpec anyOf, oneOf and discriminator", () => {
+  const DEFINITIONS =
+    "  Card: { type: object, required: [kind, number], properties: { kind: { type: string, enum: [card, credit] }, number: { type: string } } }\n" +
+    "  Bank: { type: object, required: [kind], properties: { kind: { type: string }, branch: { type: integer } } }\n" +
+    "  Loose: { type: object, properties: { kind: { type: string } } }\n" +
+    "  Count: { type: object, required: [kind], properties: { kind: { type: integer } } }\n";
+  /** A spec with the definitions above, more of them in `more`, and the body item `a`. */
+  const using = (a: string, more = "", head = ""): string =>
+    `endpoint: sample.check\nmethod: POST\npath: /sample\n${head}definitions:\n${DEFINITIONS}${more}input:\n  body:\n    a:\n      required: false\n      schema: ${a}\n${OUTPUT}`;
+  const CARD = '{ $ref: "#/definitions/Card" }';
+  const BANK = '{ $ref: "#/definitions/Bank" }';
+  const mapped = (members: string, mapping: string) => `{ oneOf: [${members}], discriminator: { propertyName: kind, mapping: ${mapping} } }`;
+  const schemaOfItem = (text: string) => load.parseSpec(text).items[0]?.schema;
+
+  it.each([
+    { name: "anyOf with its members in file order", a: "{ anyOf: [{ type: string }, { type: integer }] }", expected: { type: "anyOf", members: [{ type: "string" }, { type: "integer" }] } },
+    { name: "oneOf with its members in file order", a: "{ oneOf: [{ type: string }, { type: integer }] }", expected: { type: "oneOf", members: [{ type: "string" }, { type: "integer" }] } },
+    {
+      name: "nullable and a key for the documents beside the list",
+      a: "{ anyOf: [{ type: string }, { type: integer }], nullable: true, description: aaa }",
+      expected: { type: "anyOf", members: [{ type: "string" }, { type: "integer" }], nullable: true, description: "aaa" },
+    },
+  ])("returns $name", ({ a, expected }) => {
+    expect(schemaOfItem(using(a))).toEqual(expected);
+  });
+
+  it("returns each key of mapping with the place of its member", () => {
+    const schema = schemaOfItem(using(mapped(`${CARD}, ${BANK}`, '{ card: "#/definitions/Card", bank: "#/definitions/Bank", credit: "#/definitions/Card" }')));
+
+    expect(schema).toMatchObject({ type: "oneOf", discriminator: { propertyName: "kind", mapping: [{ key: "card", member: 0 }, { key: "bank", member: 1 }, { key: "credit", member: 0 }] } });
+  });
+
+  it("returns a definition that holds itself in one member of 2", () => {
+    const text = using('{ $ref: "#/definitions/Expr" }', '  Expr: { anyOf: [{ type: array, minItems: 1, items: { $ref: "#/definitions/Expr" } }, { type: integer }] }\n');
+
+    expect(load.parseSpec(text).definitions?.map((definition) => definition.name)).toContain("Expr");
+  });
+
+  it.each([
+    { name: "a list of 1 member", a: "{ anyOf: [{ type: string }] }", location: "input.body.a.schema.anyOf" },
+    { name: "a value that is no list", a: "{ oneOf: { type: string } }", location: "input.body.a.schema.oneOf" },
+    { name: "a type beside the list", a: "{ anyOf: [{ type: string }, { type: integer }], type: string }", location: "input.body.a.schema.type" },
+    { name: "a discriminator beside anyOf", a: `{ anyOf: [${CARD}, ${BANK}], discriminator: { propertyName: kind, mapping: {} } }`, location: "input.body.a.schema.discriminator" },
+    { name: "an error inside a member", a: "{ anyOf: [{ type: string }, { type: text }] }", location: "input.body.a.schema.anyOf[1].type" },
+    { name: "a member of oneOf whose values all meet another member", a: "{ oneOf: [{ type: string, minLength: 2 }, { type: string }] }", location: "input.body.a.schema.oneOf[0]" },
+    { name: "a default that no member accepts", a: "{ anyOf: [{ type: string }, { type: integer }], default: true }", location: "input.body.a.schema.default" },
+    { name: "a mapping that leaves a member out", a: mapped(`${CARD}, ${BANK}`, '{ card: "#/definitions/Card" }'), location: "input.body.a.schema.discriminator.mapping" },
+    { name: "a mapping to a definition outside the list", a: mapped(`${CARD}, ${BANK}`, '{ card: "#/definitions/Card", bank: "#/definitions/Bank", loose: "#/definitions/Loose" }'), location: "input.body.a.schema.discriminator.mapping.loose" },
+    { name: "a discriminator without mapping", a: `{ oneOf: [${CARD}, ${BANK}], discriminator: { propertyName: kind } }`, location: "input.body.a.schema.discriminator" },
+    { name: "a discriminator without propertyName", a: `{ oneOf: [${CARD}, ${BANK}], discriminator: { mapping: { card: "#/definitions/Card", bank: "#/definitions/Bank" } } }`, location: "input.body.a.schema.discriminator.propertyName" },
+    {
+      name: "a member under a discriminator that is written in place",
+      a: mapped(`${CARD}, { type: object, required: [kind], properties: { kind: { type: string } } }`, '{ card: "#/definitions/Card" }'),
+      location: "input.body.a.schema.discriminator.mapping",
+    },
+    { name: "a member whose property is optional", a: mapped(`${CARD}, { $ref: "#/definitions/Loose" }`, '{ card: "#/definitions/Card", loose: "#/definitions/Loose" }'), location: "input.body.a.schema.oneOf[1]" },
+    { name: "a member whose property is no string", a: mapped(`${CARD}, { $ref: "#/definitions/Count" }`, '{ card: "#/definitions/Card", count: "#/definitions/Count" }'), location: "input.body.a.schema.oneOf[1]" },
+    { name: "a member whose property rejects its key", a: mapped(`${CARD}, ${BANK}`, '{ debit: "#/definitions/Card", bank: "#/definitions/Bank" }'), location: "input.body.a.schema.oneOf[0]" },
+    {
+      name: "a definition that holds itself in each member",
+      a: '{ $ref: "#/definitions/Expr" }',
+      more: '  Expr: { anyOf: [{ type: array, minItems: 1, items: { $ref: "#/definitions/Expr" } }, { type: object, required: [of], properties: { of: { $ref: "#/definitions/Expr" } } }] }\n',
+      location: "definitions.Expr",
+    },
+    { name: "a union under a form field", a: "{ type: object, properties: { b: { anyOf: [{ type: string }, { type: integer }] } } }", head: "requestContentType: application/x-www-form-urlencoded\n", location: "input.body.a.schema" },
+  ])("raises $name", ({ a, more, head, location }) => {
+    expect(() => load.parseSpec(using(a, more, head))).toThrow(formatError(location));
+  });
+
+  it("raises a union in the when of a rule", () => {
+    const text = `${using("{ anyOf: [{ type: string }, { type: integer }] }")}rules:\n  - id: r\n    when: { a: x }\n    require: [a]\n`;
+
+    expect(() => load.parseSpec(text)).toThrow(formatError("rules[0].when.a"));
   });
 });

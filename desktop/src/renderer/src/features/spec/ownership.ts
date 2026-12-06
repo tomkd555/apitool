@@ -19,6 +19,7 @@ export type Category = (typeof CATEGORIES)[number]
 export function categoryOf(location: string): Category | null {
   const head = location.split(/[.[]/, 1)[0]
   if (head === '') return null
+  if (head === 'definitions') return 'input'
   return head === 'input' || head === 'rules' || head === 'output' ? head : 'basic'
 }
 

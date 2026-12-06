@@ -13,12 +13,11 @@ import {
 import { useStrings } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { changeSchemeType, toggleFlow, withSecurity } from './edits'
-import { ActionButton, BlockErrors, CheckField, LABEL_HIDDEN, RemoveButton, SelectField, TextField, useNewRow, type Change } from './fields'
+import { ActionButton, BlockErrors, CheckField, LABEL_HIDDEN, optionsOf, RemoveButton, SelectField, TextField, useNewRow, type Change } from './fields'
 
-const options = (values: readonly string[]) => values.map((value) => ({ value, label: value }))
-const TYPE_OPTIONS = options(SCHEME_TYPES)
-const PLACE_OPTIONS = options(API_KEY_PLACES)
-const HTTP_OPTIONS = options(HTTP_SCHEMES)
+const TYPE_OPTIONS = optionsOf(SCHEME_TYPES)
+const PLACE_OPTIONS = optionsOf(API_KEY_PLACES)
+const HTTP_OPTIONS = optionsOf(HTTP_SCHEMES)
 /** The URL keys that each flow needs. */
 const FLOW_URLS: Record<FlowDraft['name'], ReadonlyArray<'authorizationUrl' | 'tokenUrl'>> = {
   implicit: ['authorizationUrl'],

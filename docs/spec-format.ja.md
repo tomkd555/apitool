@@ -91,6 +91,7 @@ output:
 | `combination` | 任意 | `2` または `3`。既定値は `2` です。 |
 | `language` | 任意 | `typescript`、`python`、`java` のいずれか。生成するコードの言語です。 |
 | `platform` | 任意 | `aws-lambda` または `azure-functions`。生成するハンドラーのプラットフォームです。 |
+| `definitions` | 任意 | ファイルで名前を付け、`$ref` で参照するスキーマ |
 | `input` | 任意 | 場所ごとの入力の項目 |
 | `rules` | 任意 | 項目の間の条件 |
 | `output` | 必須 | エンドポイントのレスポンス |
@@ -322,7 +323,7 @@ __defineGetter__  __defineSetter__  __lookupGetter__  __lookupSetter__
 | `object` | `properties`、`required`、`additionalProperties` |
 | `any` | なし |
 
-また、スキーマは、`items` と `properties` を通して、何階層でも入れ子にできます。
+また、スキーマは、`items` と `properties` を通して、何階層でも入れ子にできます。ファイルの[定義](#定義と-ref)への `$ref`、[`allOf`](#allof)、[`anyOf` と `oneOf`](#anyof-と-oneof) としても記述できます。
 
 ### `title`
 
@@ -521,6 +522,148 @@ metadata:
 - また、`export-openapi` は、このスキーマを `type` なしで出力します。
 - なお、生成されるコードは、この値を TypeScript では `unknown`、Python では `Any`、Java では `JsonNode` として扱います。
 
+### 定義と `$ref`
+
+トップレベルの `definitions` でスキーマに名前を付けると、`$ref` を記述したスキーマは、その名前のスキーマになります。1 つの定義は、複数の項目、プロパティ、レスポンスから参照できます。
+
+```yaml
+definitions:
+  Code:
+    type: string
+    pattern: "^[A-Z]{3}$"
+    examples: { valid: ABC, invalid: abc }
+  Folder:
+    type: object
+    required: [name]
+    properties:
+      name: { type: string, minLength: 1 }
+      children:
+        type: array
+        items: { $ref: "#/definitions/Folder" }
+input:
+  query:
+    code:
+      required: false
+      schema: { $ref: "#/definitions/Code" }
+  body:
+    folder:
+      required: true
+      schema: { $ref: "#/definitions/Folder", description: The folder to store }
+```
+
+- 定義の名前は、英大文字で始まり、英字と数字で構成します。`^[A-Z][A-Za-z0-9]*$` に一致する名前です。
+- `$ref` は、同じファイルの定義の名前を使用して、`"#/definitions/<Name>"` の形式で記述します。`definitions` にない名前を記述すると、エラーになります。
+- `$ref` と同じ階層には、`nullable` と[文書用のキー](#文書用のキー)を記述できます。ほかのキーを記述すると、エラーになります。
+- `pattern` のある `string` の定義では、`examples` を定義の中に記述します。
+- 値は、定義のスキーマで判定されます。また、理由には、定義を参照している場所の名前が入り、`minLength:folder.name` のようになります。
+- `export-openapi` は、定義を `components.schemas` に、`$ref` を `#/components/schemas/<Name>` として出力します。なお、同じ名前のスキーマが仕様ファイルの間で異なる場合は、エラーを報告します。
+
+生成されるコードでは、定義ごとに、その名前のコードが 1 つ作成されます。
+
+| 言語 | データ型が `object` の定義 | そのほかのデータ型の定義 |
+| --- | --- | --- |
+| TypeScript | 定数とデータ型 | 定数とデータ型 |
+| Python | モデルクラス | データ型の別名 |
+| Java | レコード | 値を読み取るメソッド。Java にはデータ型の別名がないためです。なお、この種類の定義が自分自身を参照する場合は、コンポーネント `value` を 1 つ持つレコードになります。 |
+
+定義は、自分自身を参照できます。`Folder` は直接参照していますが、ほかの定義を経由した参照も記述できます。このような定義には、次の規則が適用されます。
+
+- 定義には、大きさが有限の値が必要です。そのため、自分自身に戻る参照がすべて必須のプロパティを通る定義は、エラーになります。`minItems` が 1 以上の配列を通る場合も同じです。
+- テストパターンは、1 つの項目の中で入れ子になった同じ定義を、2 つ目まで対象にします。たとえば、`Folder` の中の 2 つ目の `Folder` にはテストパターンがあります。一方、3 つ目の `Folder` にはありません。
+- このような定義を持つ項目の値は、配列とオブジェクトを 100 階層まで入れ子にできます。階層数は、スカラー値が 0、`[]` と `{}` が 1 です。バリデーションコードは、スキーマで判定する前に、階層数が 100 を超える値を理由 `depth:<name>` で拒否します。`<name>` は項目の名前です。
+- テストパターンの行 `value:<name>:levels-100` は、100 階層の値を受理します。また、行 `value:<name>:levels-101` は、101 階層の値を拒否します。
+
+### `allOf`
+
+`allOf` を記述したスキーマは、2 つ以上のオブジェクトのスキーマのリストを持ちます。このスキーマは、リストのすべてのメンバーが受理する値を受理します。`allOf` は、`type` の代わりに記述します。
+
+```yaml
+definitions:
+  Animal:
+    type: object
+    required: [id]
+    properties:
+      id: { type: integer, minimum: 1 }
+  Dog:
+    allOf:
+      - { $ref: "#/definitions/Animal" }
+      - type: object
+        required: [name]
+        properties:
+          name: { type: string, minLength: 1 }
+```
+
+- メンバーには、データ型が `object` のスキーマ、そのスキーマへの `$ref`、`allOf` を記述したスキーマを指定できます。
+- プロパティ名は、メンバーの間で重複しないように指定します。2 つのメンバーに同じプロパティ名があると、エラーになります。
+- `nullable` と[文書用のキー](#文書用のキー)は、`allOf` と同じ階層に記述します。メンバーに `nullable` または `additionalProperties` を記述すると、エラーになります。
+- apitool は、すべてのメンバーのプロパティと必須の名前を持つ 1 つのオブジェクトとして、値を判定します。拒否する値の理由は、リストの順で最初に拒否するメンバーの理由で、`required:dog.name` のようになります。
+- 生成されるコードは、すべてのメンバーのプロパティを持つ 1 つのデータ型になります。また、`export-openapi` は、メンバーを `allOf` に出力します。
+
+### `anyOf` と `oneOf`
+
+`anyOf` または `oneOf` を記述したスキーマは、`type` の代わりに、2 つ以上のスキーマのリストを持ちます。`anyOf` は 1 つ以上のメンバーが受理する値を受理し、`oneOf` はちょうど 1 つのメンバーが受理する値を受理します。
+
+```yaml
+contact:
+  required: false
+  schema:
+    anyOf:
+      - { type: string, minLength: 3 }
+      - { type: integer, minimum: 1 }
+    nullable: true
+```
+
+- `nullable` と[文書用のキー](#文書用のキー)は、リストと同じ階層に記述します。`nullable: true` がある場合、スキーマは、メンバーを判定する前に `null` を受理します。
+- 拒否する値の理由は、`anyOf:<name>` または `oneOf:<name>` です。
+- バリデーションコードは、リストの順にメンバーを判定します。`anyOf` は最初に受理したメンバーで判定を終了し、`oneOf` は 2 つ目に受理したメンバーで判定を終了します。
+- `oneOf` のメンバーには、そのメンバーだけが受理するテスト値が必要です。テスト値がすべてほかのメンバーにも受理されるメンバーは、エラーになります。たとえば、`number` と並べた `integer` が該当します。この場合は、`discriminator` を追加するか、ほかのメンバーにない必須のプロパティを追加してください。
+- この形式のクエリ、パス、ヘッダーの項目は、JSON のテキストとして読み取られます。また、JSON として解析できないテキストは、文字列のまま扱われます。そのため、`ref=1` は数値の 1 になります。
+- フォームのフィールドと、スタイルが `deepObject` の項目には、この形式を含まないスキーマを記述します。条件の `when` に記述する項目も同じです。
+
+テストパターンには、この形式の項目とプロパティについて、次の行があります。
+
+| 行 | 値 | 期待する結果 |
+| --- | --- | --- |
+| `value:<name>:member-<n>` | スキーマが受理する、メンバー `n` の有効な値 | 受理 |
+| `value:<name>:member-<n>:<kind>` | メンバー `n` のそのほかのテスト値 | その値に対するスキーマの判定 |
+| `value:<name>:member-<n>.<property>:<kind>` | メンバー `n` の中のプロパティまたは要素のテスト値 | その値に対するスキーマの判定 |
+| `value:<name>:no-member` | `"x"`、`0`、`true`、`[]`、`{}` のうち、すべてのメンバーが拒否する最初の値 | 拒否 |
+| `value:<name>:two-members` | `oneOf` で、2 つのメンバーが受理する最初のテスト値 | 拒否 |
+
+生成されるコードでは、コールバックは、値を受理したメンバーの値を受け取ります。
+
+| 言語 | 値のデータ型 | コールバックでメンバーを区別する方法 |
+| --- | --- | --- |
+| TypeScript | メンバーのデータ型のユニオン | `discriminator` のプロパティ、または `typeof` などのチェック |
+| Python | メンバーのデータ型のユニオン | `isinstance` または `match` |
+| Java | シールインターフェース | レコードごとのパターンを使用した `switch` |
+
+Java のインターフェースは、スキーマが定義の場合、その定義の名前になります。そのほかの場合は、入れ子のレコードと同じ規則で、項目とプロパティから名前が決まります。データ型が `object` の定義への `$ref` のメンバーは、その定義のレコードです。それ以外のメンバーは、インターフェースの中のレコード `Member<n>` になり、`<n>` はリストでの順番で、1 から始まります。なお、データ型が `object` 以外のメンバーのレコードは、コンポーネント `value` を 1 つ持ちます。
+
+### `discriminator`
+
+`oneOf` と同じ階層に `discriminator` を記述すると、1 つのプロパティのテキストで、値を判定するメンバーが決まります。
+
+```yaml
+source:
+  required: true
+  schema:
+    oneOf:
+      - { $ref: "#/definitions/Card" }
+      - { $ref: "#/definitions/Bank" }
+    discriminator:
+      propertyName: kind
+      mapping: { card: "#/definitions/Card", bank: "#/definitions/Bank" }
+```
+
+- `propertyName` にはプロパティの名前を記述し、`mapping` にはテキストとメンバーの `$ref` の対応を記述します。
+- メンバーには、データ型が `object` の定義への `$ref` を、ほかのキーなしで記述します。その定義では、このプロパティを必須にし、データ型を `string` にして、`mapping` のキーを受理するようにします。
+- `mapping` は、メンバーと過不足なく対応させます。各メンバーを 1 つ以上のキーの値にし、各値をメンバーの `$ref` にしてください。
+- 値は、キーに対応するメンバーで判定されます。拒否する値の理由は、そのメンバーの理由で、`minLength:source.number` のようになります。
+- バリデーションコードは、プロパティのない値、`mapping` にないテキスト、データ型が `object` 以外の値を、`discriminator:<name>` で拒否します。
+
+テストパターンには、キーごとに行 `value:<name>:mapped-<key>` があり、そのメンバーの基本の値を使用します。行 `value:<name>:not-mapped` は、プロパティにテキスト `__invalid__` を持ちます。一方、行 `value:<name>:no-property` は、プロパティを持ちません。この 2 つの行は、最初のメンバーの基本の値を使用します。2 つ目以降のメンバーには、同じ 2 つの行が `not-mapped:member-<n>` と `no-property:member-<n>` の名前であります。また、メンバーのプロパティには、項目の名前を使用した専用の行があり、`value:source.number:min-1` のようになります。
+
 ## パターン
 
 `pattern` には、次の表の構文で正規表現を記述します。apitool は、TypeScript、Python、Java のバリデーションコードが同じ判定をするように、このパターンを各言語の構文に変換します。
@@ -704,6 +847,10 @@ output:
 | `<keyword>:<name>` | そのキーワードへの違反。`minimum:age` や `type:plan` のようになります。 |
 | `additionalProperties:<name>` | `properties` にないプロパティを持つオブジェクト |
 | `uniqueItems:<name>` | 等しい要素が2つある配列 |
+| `anyOf:<name>` | `anyOf` のどのメンバーも受理しない値 |
+| `oneOf:<name>` | `oneOf` のどのメンバーも受理しない値、または 2 つのメンバーが受理する値 |
+| `discriminator:<name>` | `discriminator` のプロパティでメンバーが決まらない値 |
+| `depth:<name>` | 自分自身を参照する定義を持つ項目で、配列とオブジェクトの入れ子が 100 階層を超える値 |
 | `rule:<id>` | その条件への違反 |
 
 項目の中の名前は、プロパティを「.」、配列の要素を `[]` で表します。たとえば、`required:address.city`、`minLength:tags[]`、`enum:lines[].sku` と表記されます。
@@ -1163,6 +1310,12 @@ Python のテストは、次のリクエストも送信します。
 | `nullable: true` | `type: [<type>, "null"]`。`enum` がある場合は、その要素に `null` が追加されます。 |
 | `example` | `examples` の要素 |
 | `type: any` | `type` のないスキーマ |
+| `definitions` | `components.schemas`。名前ごとに 1 つのスキーマになります。 |
+| `allOf` | メンバーを持つ `allOf`。`nullable: true` がある場合は、このリストが `type: "null"` と並ぶ `anyOf` の要素になります。 |
+| `anyOf` | メンバーを持つ `anyOf`。`nullable: true` がある場合は、`type: "null"` がメンバーに追加されます。 |
+| `oneOf` | メンバーを持つ `oneOf`。`nullable: true` がある場合は、このリストが `type: "null"` と並ぶ `anyOf` の要素になります。 |
+| `discriminator` | `oneOf` と同じ階層の `discriminator`。`mapping` の各値は `#/components/schemas/<Name>` になります。 |
+| `$ref` | `$ref: "#/components/schemas/<Name>"`。文書用のキーは、同じ階層に出力されます。`nullable: true` がある場合は、この参照が `type: "null"` と並ぶ `anyOf` の要素になります。 |
 | 項目の `description` と `deprecated` | パラメーターの同じキー。`body` の項目では、プロパティの同じキーです。 |
 | `schema` のないレスポンス | `content` のないレスポンス |
 | レスポンスの `headers` | レスポンスの `headers`。各ヘッダーに `schema` が出力され、必須のヘッダーには `required: true` も出力されます。 |

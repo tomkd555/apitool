@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as judge from "../../src/core/judge.js";
+import { parseSpec } from "../../src/core/load.js";
 import { fixtureSpec } from "../helpers.js";
 
 const conformance = fixtureSpec("conformance.cases");
@@ -171,5 +172,104 @@ describe("judgeInput with property names that hold separators", () => {
     { name: "a missing property inside a name in brackets", input: value({ "p:q": {} }), expected: ['required:value["p:q"]["r.s"]'] },
   ])("returns $name", ({ input, expected }) => {
     expect(judge.judgeInput(names, input)).toEqual(expected);
+  });
+});
+
+describe("judgeInput of an item with a definition that refers to itself", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Folder: { type: object, properties: { name: { type: string }, parent: { $ref: "#/definitions/Folder" } } }
+input:
+  body:
+    folder: { required: false, schema: { $ref: "#/definitions/Folder" } }
+    other: { required: false, schema: { type: any } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+  /** A folder of `levels` levels, whose last folder holds `last`. */
+  const folder = (levels: number, last: object = {}): object => (levels === 1 ? last : { parent: folder(levels - 1, last) });
+
+  it.each([
+    { name: "no reason for a value of 100 levels", body: { folder: folder(100) }, expected: [] },
+    { name: "depth for a value of 101 levels", body: { folder: folder(101) }, expected: ["depth:folder"] },
+    { name: "the reason of the schema for a value of 100 levels that breaks it", body: { folder: folder(100, { name: 1 }) }, expected: [`type:folder${".parent".repeat(99)}.name`] },
+    { name: "depth alone for a value of 101 levels that breaks the schema", body: { folder: folder(101, { name: 1 }) }, expected: ["depth:folder"] },
+    { name: "no reason for 101 levels in an item without such a definition", body: { other: folder(101) }, expected: [] },
+  ])("returns $name", ({ body, expected }) => {
+    expect(judge.judgeInput(spec, { body })).toEqual(expected);
+  });
+});
+
+describe("judgeInput of a schema written as allOf", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+input:
+  body:
+    pet:
+      required: false
+      schema:
+        allOf:
+          - { type: object, required: [id], properties: { id: { type: integer }, tag: { type: string } } }
+          - { type: object, required: [name], properties: { name: { type: string } } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+
+  it.each([
+    { name: "no reason for a value that every member accepts", pet: { id: 1, name: "a" }, expected: [] },
+    { name: "the reason of the second member for a value that the first accepts", pet: { id: 1 }, expected: ["required:pet.name"] },
+    { name: "the reason of the first member for a value that both reject", pet: { tag: 1, name: 1 }, expected: ["required:pet.id"] },
+    { name: "type for null", pet: null, expected: ["type:pet"] },
+    { name: "no reason for a property outside the members", pet: { id: 1, name: "a", aaa: 1 }, expected: [] },
+  ])("returns $name", ({ pet, expected }) => {
+    expect(judge.judgeInput(spec, { body: { pet } })).toEqual(expected);
+  });
+});
+
+describe("judgeInput of anyOf, oneOf and discriminator", () => {
+  const spec = parseSpec(`endpoint: sample.check
+method: POST
+path: /sample
+definitions:
+  Card: { type: object, required: [kind, number], properties: { kind: { type: string }, number: { type: string, minLength: 3 } } }
+  Bank: { type: object, required: [kind], properties: { kind: { type: string }, branch: { type: integer } } }
+input:
+  body:
+    any: { required: false, schema: { anyOf: [{ type: string, minLength: 2 }, { type: integer }] } }
+    one: { required: false, schema: { oneOf: [{ type: string, maxLength: 2 }, { type: string, minLength: 2, maxLength: 4 }, { type: integer }] } }
+    open: { required: false, schema: { oneOf: [{ type: string }, { type: integer }], nullable: true } }
+    source:
+      required: false
+      schema:
+        oneOf: [{ $ref: "#/definitions/Card" }, { $ref: "#/definitions/Bank" }]
+        discriminator: { propertyName: kind, mapping: { card: "#/definitions/Card", bank: "#/definitions/Bank" } }
+output:
+  accepted: { status: 200, schema: { type: object } }
+  rejected: { status: 422, schema: { type: object } }
+`);
+
+  it.each([
+    { name: "no reason for a value of the second member of anyOf", body: { any: 1 }, expected: [] },
+    { name: "anyOf for a value that every member rejects", body: { any: "a" }, expected: ["anyOf:any"] },
+    { name: "anyOf for null without nullable", body: { any: null }, expected: ["anyOf:any"] },
+    { name: "no reason for a value of one member of oneOf", body: { one: "aaa" }, expected: [] },
+    { name: "oneOf for a value of 2 members", body: { one: "aa" }, expected: ["oneOf:one"] },
+    { name: "oneOf for a value that every member rejects", body: { one: "aaaaa" }, expected: ["oneOf:one"] },
+    { name: "no reason for null under nullable beside oneOf", body: { open: null }, expected: [] },
+    { name: "no reason for a value of the member that the property selects", body: { source: { kind: "bank" } }, expected: [] },
+    { name: "the reason of the selected member", body: { source: { kind: "card", number: "aa" } }, expected: ["minLength:source.number"] },
+    { name: "the reason of the selected member for a value that another member accepts", body: { source: { kind: "card" } }, expected: ["required:source.number"] },
+    { name: "discriminator for a text outside mapping", body: { source: { kind: "aaa", number: "aaa" } }, expected: ["discriminator:source"] },
+    { name: "discriminator for a value without the property", body: { source: { number: "aaa" } }, expected: ["discriminator:source"] },
+    { name: "discriminator for a property that is no text", body: { source: { kind: 1 } }, expected: ["discriminator:source"] },
+    { name: "discriminator for null", body: { source: null }, expected: ["discriminator:source"] },
+    { name: "discriminator for an array", body: { source: ["card"] }, expected: ["discriminator:source"] },
+  ])("returns $name", ({ body, expected }) => {
+    expect(judge.judgeInput(spec, { body })).toEqual(expected);
   });
 });
