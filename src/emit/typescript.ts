@@ -814,8 +814,18 @@ function testFile(spec: Spec): GeneratedFile {
   w.line("}");
   w.line();
 
+  w.line("/** The patterns whose input no earlier pattern holds: the same input gets the same verdict. */");
+  w.line("const inputs = new Set<string>();");
+  w.line("const decided = patterns.filter((pattern) => {");
+  w.line("  // A string and an integer of 64 bits take a mark of their own, so that no two inputs share a key.");
+  w.line('  const key = JSON.stringify(pattern.input, (_key, value: unknown) => (typeof value === "string" ? `s${value}` : typeof value === "bigint" ? `b${value}` : value));');
+  w.line("  if (inputs.has(key)) return false;");
+  w.line("  inputs.add(key);");
+  w.line("  return true;");
+  w.line("});");
+  w.line();
   w.line('describe("validate", () => {');
-  w.line('  it.each(patterns)("decides $id as $expected", ({ input, expected }) => {');
+  w.line('  it.each(decided)("decides $id as $expected", ({ input, expected }) => {');
   w.line('    expect(validate(input)).toBe(expected === "accept");');
   w.line("  });");
   w.line();

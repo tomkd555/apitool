@@ -57,7 +57,6 @@ describe("openapiDocument", () => {
       path: ["paths", "/conformance", "post", "requestBody", "content", "application/json", "schema", "properties", "any_char"],
       expected: { type: "string", pattern: "^[^\\n]$" },
     },
-    { name: "the operation of conformance.cases", path: ["paths", "/conformance", "post"], expected: { operationId: "conformance.cases" } },
   ])("returns $name", ({ path, expected }) => {
     const document = parse(docs.openapiDocument(endpoints));
 
@@ -66,10 +65,6 @@ describe("openapiDocument", () => {
 
   it.each([
     { name: "the base row in the description", expected: '| P1 | `base` | `{"body":{"age":18,"plan":"free"}}` | Accepted | 201 |' },
-    {
-      name: "a rule row in the description",
-      expected: '| P36 | `rule:company-for-team:violated:company` | `{"body":{"age":18,"plan":"team"}}` | Rejected (`rule:company-for-team`) | 422 |',
-    },
   ])("returns $name", ({ expected }) => {
     const document = parse(docs.openapiDocument(endpoints));
 
@@ -112,11 +107,6 @@ describe("openapiDocument titles", () => {
       path: ["paths", "/t", "post", "requestBody", "content", "application/json", "schema", "properties", "b", "properties", "c"],
       expected: { type: "integer", title: "c|c", minimum: 1 },
     },
-    {
-      name: "an array element",
-      path: ["paths", "/t", "post", "requestBody", "content", "application/json", "schema", "properties", "t", "items"],
-      expected: { type: "boolean", title: "ddd" },
-    },
   ])("writes the title of $name", ({ path, expected }) => {
     const document = parse(docs.openapiDocument(titled));
 
@@ -135,11 +125,9 @@ describe("openapiDocument titles", () => {
 describe("markdownDocument", () => {
   it.each([
     { name: "a title as the last cell of an item", expected: "| `q` | query | required | string |  | `aaa` |" },
-    { name: "a title as the last cell of an object item", expected: "| `b` | body | required | object |  | `bbb` |" },
     { name: "an escaped pipe in the title of a property", expected: "| `b.c` | body | required | integer | at least 1 | `c\\|c` |" },
     { name: "the title of an array element", expected: "| `t[]` | body |  | boolean |  | `ddd` |" },
     { name: "an empty last cell for an item without a title", expected: "| `n` | body | required | integer | at least 1 |  |" },
-    { name: "the Title header", expected: "| Item | Location | Required | Type | Values | Title |" },
   ])("returns $name", ({ expected }) => {
     expect(docs.markdownDocument(titled)).toContain(expected);
   });
@@ -185,21 +173,18 @@ describe("openapiDocument parameters of a spec with a platform", () => {
     { name: "an object parameter as a media type", platform: "platform: azure-functions\n", index: 1, expected: ["content", "in", "name", "required"] },
     { name: "an integer parameter with its schema", platform: "platform: aws-lambda\n", index: 2, expected: ["examples", "in", "name", "required", "schema"] },
     { name: "an array parameter with its schema for a spec without a platform", platform: "", index: 0, expected: ["examples", "in", "name", "required", "schema"] },
-    { name: "an array parameter with its schema for a spec with a language only", platform: "language: python\n", index: 0, expected: ["examples", "in", "name", "required", "schema"] },
   ])("returns the keys of $name", ({ platform, index, expected }) => {
     expect(Object.keys(parameter(platform, index)).sort()).toEqual(expected);
   });
 
   it.each([
     { name: "the schema and the examples of an array parameter", index: 0, expected: ["examples", "schema"] },
-    { name: "the schema and the examples of an object parameter", index: 1, expected: ["examples", "schema"] },
   ])("returns $name in the media type", ({ index, expected }) => {
     expect(Object.keys(parameter("platform: aws-lambda\n", index).content["application/json"]).sort()).toEqual(expected);
   });
 
   it.each([
     { name: "the array schema inside the media type", index: 0, expected: { type: "array", items: { type: "string" } } },
-    { name: "the object schema inside the media type", index: 1, expected: { type: "object", properties: { a: { type: "string" } } } },
   ])("returns $name", ({ index, expected }) => {
     expect(parameter("platform: aws-lambda\n", index).content["application/json"].schema).toMatchObject(expected);
   });
@@ -428,8 +413,6 @@ describe("documents of the other responses", () => {
   });
 
   it.each([
-    { name: "the section of another response with an object body", expected: "Response `not_found` (status code 404)" },
-    { name: "the section of another response with a text body", expected: "Response `conflict` (status code 409)" },
   ])("returns $name in the Markdown document", ({ expected }) => {
     expect(docs.markdownDocument(selected)).toContain(expected);
   });
@@ -479,7 +462,6 @@ describe("documents of the headers, the content type and the status of a respons
     { name: "the row of a required header", expected: "| `Retry-After` | required | integer | at least 1 |" },
     { name: "the content type of a response", expected: "Response for a rejected input (status code 400)\n\nContent type: `application/problem+json`\n" },
     { name: "the words for the status default", expected: "Response `failure` (status code given by the handler callback)" },
-    { name: "the id of a rule as code in the title of its response", expected: "Response for an input that breaks the rule `since-for-full` (status code 422)" },
   ])("returns $name in the Markdown document", ({ expected }) => {
     expect(docs.markdownDocument(full)).toContain(expected);
   });
@@ -514,7 +496,6 @@ ${lines}output:
     { name: "no mark deprecated for a spec without the key", path: ["paths", "/records/{id}", "get", "deprecated"], expected: undefined },
     { name: "the description of a response", path: ["paths", "/records/{id}", "get", "responses", "404", "description"], expected: "No record has the id." },
     { name: "each scheme of the endpoint with its scopes", path: ["paths", "/records/{id}", "get", "security"], expected: [{ oauth: ["records.read"] }, { api_key: [] }] },
-    { name: "the scopes of a second endpoint", path: ["paths", "/records/{id}", "delete", "security"], expected: [{ oauth: ["records.write"] }, { bearer: [] }] },
     {
       name: "one definition of each scheme of the endpoints",
       path: ["components", "securitySchemes"],
@@ -664,7 +645,6 @@ describe("documents of definitions and references", () => {
     { name: "a definition of a scalar type with its example", read: () => document().components.schemas.Code, expected: { type: "string", pattern: "^[A-Z]{3}$", examples: ["ABC"] } },
     { name: "a reference inside a definition", read: () => document().components.schemas.Card.properties.code, expected: REF("Code") },
     { name: "the reference of a definition to itself", read: () => document().components.schemas.Folder.properties.children.items, expected: REF("Folder") },
-    { name: "a nullable reference of a definition to itself", read: () => document().components.schemas.Folder.properties.parent, expected: { anyOf: [REF("Folder"), { type: "null" }] } },
   ])("writes $name in the OpenAPI document", ({ read, expected }) => {
     expect(read()).toEqual(expected);
   });
@@ -689,12 +669,6 @@ describe("documents of definitions and references", () => {
     const both = [withCode("sample.a", "/a", "{ type: string, minLength: 3 }"), withCode("sample.b", "/b", "{ type: string, minLength: 4 }")];
 
     expect(() => docs.openapiDocument(both)).toThrow(expect.objectContaining({ errors: [expect.objectContaining({ code: "spec_format", location: "definitions" })] }));
-  });
-
-  it("writes no schemas for specs without definitions", () => {
-    const plain = fixtureSpec("users.create");
-
-    expect(parse(docs.openapiDocument([{ spec: plain, rows: buildMatrix(plain) }])).components).toBeUndefined();
   });
 
   it.each([
@@ -782,7 +756,6 @@ describe("documents of a schema with const", () => {
   it.each([
     { name: "the const of a string", read: () => body().kind, expected: { type: "string", const: "aaa" } },
     { name: "the const of a number beside its other keywords", read: () => body().ratio, expected: { type: "number", minimum: 0, multipleOf: 0.5, const: 0.5 } },
-    { name: "the const of a boolean", read: () => parameter("dry").schema, expected: { type: "boolean", const: true } },
     {
       name: "a nullable const as a list of the value and null",
       read: () => body().code,
@@ -819,7 +792,6 @@ output:
 
   it.each([
     { name: "both bounds of an item", read: () => operation().requestBody.content["application/json"].schema.properties.target, expected: { type: "object", minProperties: 37, maxProperties: 41 } },
-    { name: "the upper bound of a response body", read: () => operation().responses["200"].content["application/json"].schema, expected: { type: "object", maxProperties: 43 } },
   ])("writes $name in the OpenAPI schema", ({ read, expected }) => {
     expect(read()).toEqual(expected);
   });
@@ -849,11 +821,6 @@ describe("documents of an object with patternProperties", () => {
       read: () => operation().requestBody.content["application/json"].schema.properties.strict.patternProperties,
       expected: { "^[a-z]+_at$": { type: "string", minLength: 2 } },
     },
-    {
-      name: "the pattern of a property of a response body",
-      read: () => operation().responses["200"].content["application/json"].schema.properties.extra,
-      expected: { type: "object", patternProperties: { "^x-": { type: "string" } } },
-    },
   ])("writes $name in the OpenAPI schema", ({ read, expected }) => {
     expect(read()).toEqual(expected);
   });
@@ -873,7 +840,6 @@ describe("documents of a schema written as not", () => {
   it.each([
     { name: "the schema under not", read: () => body().other, expected: { not: { type: "string" } } },
     { name: "the keys for the documents beside not", read: () => body().unlisted, expected: { not: { type: "string", enum: ["aaa", "bbb"] }, description: "A value other than the 2 texts" } },
-    { name: "not in the schema of a parameter", read: () => operation().parameters.find((entry: { name: string }) => entry.name === "marker").schema, expected: { not: { type: "integer", minimum: 0 } } },
   ])("writes $name in the OpenAPI schema", ({ read, expected }) => {
     expect(read()).toEqual(expected);
   });

@@ -1384,14 +1384,20 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, marked: boolean): Gene
   w.line("}");
   w.line();
   if (hasWideBody(spec)) w.block(WIDEST).line();
+  w.line('const firsts = ["accepted", "rejected"].map((response) => file.cases.find((testCase) => testCase.response === response));');
+  w.line("/** The cases that payload version 1.0 sends as well: the versions differ in the path, the query, the headers and a missing body. */");
+  w.line("const versionCases = file.cases.filter((testCase) => {");
+  w.line("  const { path, query, header, body } = testCase.request;");
+  w.line("  return Object.keys({ ...path, ...query, ...header }).length > 0 || body === null || firsts.includes(testCase);");
+  w.line("});");
   w.line("const shapes = [");
-  w.line('  { version: "1.0", build: eventV1 },');
-  w.line('  { version: "2.0", build: eventV2 },');
+  w.line('  { version: "1.0", build: eventV1, cases: versionCases },');
+  w.line('  { version: "2.0", build: eventV2, cases: file.cases },');
   w.line("];");
   w.line();
   w.line('describe("handler", () => {');
-  w.line('  describe.each(shapes)("with payload version $version", ({ build }) => {');
-  w.line('    it.each(file.cases)("answers $id with status $status and the $response response", async (testCase) => {');
+  w.line('  describe.each(shapes)("with payload version $version", ({ build, cases }) => {');
+  w.line('    it.each(cases)("answers $id with status $status and the $response response", async (testCase) => {');
   w.line(`      const { responses, calls } = ${caseRecording(spec)};`);
   w.line('      const context = { awsRequestId: "aaa" } as Context;');
   w.line(`      const event = build(testCase.request, ${base64});`);
@@ -1433,6 +1439,11 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, marked: boolean): Gene
   }
   if (hasBody) {
     const rejected = spec.output.rejected.status;
+    // Both payload versions carry a Base64 body in `body` and `isBase64Encoded`, so one version shows how the handler reads it.
+    w.line("  });");
+    w.line();
+    w.line('  describe("with a Base64 body in payload version 2.0", () => {');
+    w.line("    const build = eventV2;");
     w.line();
     w.line("    /** The base body of the first accepted case, as bytes. */");
     if (bytes) {

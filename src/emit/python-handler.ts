@@ -1061,7 +1061,9 @@ interface Flavor {
   extra: (spec: Spec) => string[];
 }
 
-const CASE_PARAMETER = '@pytest.mark.parametrize("case", CASES, ids=[case["id"] for case in CASES])';
+/** The parametrization of `case` over the first case of each callback in the Python list `cases`. */
+const firstOfEachParameter = (cases: string): string =>
+  `@pytest.mark.parametrize("case", [pytest.param(case, id=case["id"]) for case in {case["response"]: case for case in reversed(${cases})}.values()])`;
 const ACCEPTED_PARAMETER = '@pytest.mark.parametrize("case", ACCEPTED_CASES[:1], ids=[case["id"] for case in ACCEPTED_CASES[:1]])';
 
 /** The tests that run every case of the request case file: one test per case, which checks the response and the call of the handler. */
@@ -1071,21 +1073,26 @@ function caseTests(spec: Spec, flavor: Flavor, hasModels: boolean): string[] {
   const bodiless = featuresOf(spec).bodiless;
   const media = hasMedia(spec);
   const forms = bodyForms(spec);
-  /** The test of the cases in the Python list `cases`, named after `kind`, whose body the lines `body` check. A model is returned where `withModel` is set. */
+  /**
+   * The test of the cases in the Python list `cases`, named after `kind`, whose body the lines `body` check. Where
+   * `withModel` is set, a second test returns a model for the first case of each callback.
+   */
   const test = (kind: string, cases: string, withModel: boolean, body: string[]): string[] => {
-    const model = withModel && hasModels;
     const params = `case${versions ? ", version" : ""}`;
-    return [
-      ...(model ? ['@pytest.mark.parametrize("as_model", [False, True], ids=["plain", "model"])'] : []),
-      ...(versions ? ['@pytest.mark.parametrize("version", VERSIONS)'] : []),
-      cases === "CASES" ? CASE_PARAMETER : `@pytest.mark.parametrize("case", ${cases}, ids=[case["id"] for case in ${cases}])`,
-      `def test_handler_${kind}_case_returns_case_response(${params}${model ? ", as_model" : ""}):`,
-      `    response, calls, request, context = _invoke(${params}, ${model ? "as_model" : "False"})`,
+    const one = (name: string, parameters: string[], asModel: boolean): string[] => [
+      ...parameters,
+      `def test_handler_${name}_case_returns_case_response(${params}):`,
+      `    response, calls, request, context = _invoke(${params}, ${asModel ? "True" : "False"})`,
       `    assert ${flavor.status} == case["status"]`,
       `    assert ${writes(spec) ? `${flavor.headers} == _expected_headers(${sent})` : flavor.contentType}`,
       ...body,
       "    _check_call(calls, case, request, context)",
     ];
+    const plain = versions
+      ? [`@pytest.mark.parametrize(("case", "version"), [pytest.param(case, version, id=f'{case["id"]}-{version}') for case, version in _versioned(${cases})])`]
+      : [`@pytest.mark.parametrize("case", ${cases}, ids=[case["id"] for case in ${cases}])`];
+    const model = [...(versions ? ['@pytest.mark.parametrize("version", VERSIONS)'] : []), firstOfEachParameter(cases)];
+    return withModel && hasModels ? [...one(kind, plain, false), "", "", ...one(`${kind}_model`, model, true)] : one(kind, plain, false);
   };
   const json = media ? "JSON_CASES" : bodiless ? "BODY_CASES" : "CASES";
   const tests = [
@@ -1280,6 +1287,21 @@ function lambdaFlavor(spec: Spec): Flavor {
     versions: true,
     builders: [
       'VERSIONS = ["1.0", "2.0"]',
+      "",
+      "",
+      "def _versioned(cases):",
+      '    """Return each case with payload format 2.0, and with 1.0 where the formats differ for it.',
+      "",
+      "    The formats differ in the path, the query, the headers and a missing body. The first accepted and the first",
+      "    rejected case show the rest in both formats.",
+      '    """',
+      '    firsts = [next((case for case in cases if case["response"] == name), None) for name in ("accepted", "rejected")]',
+      "",
+      "    def differs(case):",
+      '        request = case["request"]',
+      '        return bool(request["path"] or request["query"] or request["header"]) or request["body"] is None or any(case is first for first in firsts)',
+      "",
+      '    return [(case, "2.0") for case in cases] + [(case, "1.0") for case in cases if differs(case)]',
       "",
       "",
       "def _event(case, version):",
@@ -1554,7 +1576,7 @@ function azureFlavor(spec: Spec): Flavor {
       "    assert _registered([])[0].get_trigger().auth_level == func.AuthLevel.ADMIN",
       "",
       "",
-      CASE_PARAMETER,
+      firstOfEachParameter("CASES"),
       "def test_blueprint_function_request_case_returns_case_status(case):",
       "    calls = []",
       `    function = _registered(calls${registered(spec).map(({ argument }) => `, ${argument}`).join("")})[0].get_user_function()`,

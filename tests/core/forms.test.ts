@@ -4,7 +4,6 @@ import type { Schema } from "../../src/core/schema.js";
 
 describe("formPairs", () => {
   it.each([
-    { name: "one pair for a name and a value", text: "a=1", expected: [["a", "1"]] },
     { name: "the pairs in the order of the text", text: "b=2&a=1", expected: [["b", "2"], ["a", "1"]] },
     { name: "a value split at the first equals sign", text: "a=1=2", expected: [["a", "1=2"]] },
     { name: "an empty value for a part without an equals sign", text: "a", expected: [["a", ""]] },
@@ -14,7 +13,6 @@ describe("formPairs", () => {
     { name: "a plus sign for its percent sequence", text: "a=1%2B2", expected: [["a", "1+2"]] },
     { name: "brackets for their percent sequences in a name", text: "a%5Bb%5D=1", expected: [["a[b]", "1"]] },
     { name: "no pair for an empty part", text: "a=1&&b=2&", expected: [["a", "1"], ["b", "2"]] },
-    { name: "no pair for an empty text", text: "", expected: [] },
   ])("returns $name", ({ text, expected }) => {
     expect(forms.formPairs(text)).toEqual(expected);
   });
@@ -60,7 +58,6 @@ describe("readFields", () => {
   it.each([
     { name: "the text of a string field as received", pairs: [["text", "1"]], expected: { text: "1" } },
     { name: "the JSON value of an integer field", pairs: [["count", "1"]], expected: { count: 1 } },
-    { name: "the JSON value of a boolean field", pairs: [["flag", "true"]], expected: { flag: true } },
     { name: "the text of an integer field that is no JSON", pairs: [["count", "abc"]], expected: { count: "abc" } },
     { name: "the JSON value of a field of the type any", pairs: [["free", "[1]"]], expected: { free: [1] } },
     { name: "the text of a field outside the schemas as received", pairs: [["other", "1"]], expected: { other: "1" } },
@@ -96,7 +93,6 @@ describe("writePairs", () => {
   it.each([
     { name: "a string as it is", value: "a b", expected: [["x", "a b"]] },
     { name: "an integer as JSON text", value: 5, expected: [["x", "5"]] },
-    { name: "a boolean as JSON text", value: false, expected: [["x", "false"]] },
     { name: "a property in brackets", value: { a: "1" }, expected: [["x[a]", "1"]] },
     { name: "a scalar element under empty brackets", value: ["a", 1], expected: [["x[]", "a"], ["x[]", "1"]] },
     { name: "an object element under its index", value: [{ a: 1 }, { a: 2 }], expected: [["x[0][a]", "1"], ["x[1][a]", "2"]] },

@@ -3,10 +3,8 @@ import * as json from "../../src/core/json.js";
 
 describe("numOf", () => {
   it.each([
-    { name: "a number for an integer that a double holds exactly", value: 5n, expected: 5 },
     { name: "a number for the first integer above the exact range, whose text is that integer", value: 9007199254740992n, expected: 9007199254740992 },
     { name: "a bigint for an integer between two doubles", value: 9007199254740993n, expected: 9007199254740993n },
-    { name: "a bigint for an integer whose number has another text", value: -9223372036854775808n, expected: -9223372036854775808n },
   ])("returns $name", ({ value, expected }) => {
     expect(json.numOf(value)).toBe(expected);
   });

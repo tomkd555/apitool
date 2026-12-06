@@ -22,7 +22,7 @@
     "check:typescript": "npm run build && node scripts/check-generated.mjs typescript",
     "check:python": "npm run build && node scripts/check-generated.mjs python",
     "check:java": "npm run build && node scripts/check-generated.mjs java",
-    "agreement": "npm run build && node scripts/agreement.mjs typescript python java",
+    "agreement": "npm run build && node scripts/generate-fixtures.mjs typescript python java && node scripts/java-build.mjs && node scripts/agreement.mjs typescript python java",
     "mutation": "npm run build && node scripts/mutation-report.mjs typescript python java"
   },
   "dependencies": {

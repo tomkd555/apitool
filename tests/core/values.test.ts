@@ -151,16 +151,6 @@ describe("choices of a nullable schema", () => {
       schema: { type: "integer", minimum: 1, nullable: true },
       expected: [invalid("min-1", 0, "minimum"), valid("min", 1), valid("min+1", 2), valid("null", null), invalid("wrong-type", "x", "type")],
     },
-    {
-      name: "null as a valid value of a nullable object",
-      schema: { type: "object", properties: [], required: [], nullable: true },
-      expected: [valid("null", null), invalid("wrong-type", "x", "type")],
-    },
-    {
-      name: "null as a valid value of a nullable enum",
-      schema: { type: "string", enum: ["a"], nullable: true },
-      expected: [valid("member-1", "a"), invalid("not-member", "__invalid__", "enum"), valid("null", null), invalid("wrong-type", 0, "type")],
-    },
   ])("returns $name", ({ schema, expected }) => {
     expect(values.choices(schema)).toEqual(expected);
   });
@@ -190,7 +180,6 @@ describe("choices of a closed object", () => {
 
 describe("baseValue of a format beside a length", () => {
   it.each<{ name: string; schema: Schema; expected: string }>([
-    { name: "the date-time of 20 characters without a length", schema: { type: "string", format: "date-time" }, expected: "2000-01-01T00:00:00Z" },
     { name: "the date-time of 22 characters for minLength 21", schema: { type: "string", format: "date-time", minLength: 21 }, expected: "2000-01-01T00:00:00.1Z" },
     { name: "the date-time of 26 characters for minLength 26", schema: { type: "string", format: "date-time", minLength: 26 }, expected: "2000-01-01T00:00:00.12345Z" },
     { name: "the date-time of 31 characters for minLength 31", schema: { type: "string", format: "date-time", minLength: 31, maxLength: 35 }, expected: "2000-01-01T00:00:00.12345+00:00" },

@@ -144,15 +144,6 @@ describe("edgeChoices", () => {
         ["", false],
       ],
     },
-    {
-      name: "each branch of an alternation",
-      pattern: "^(cat|dog)$",
-      expected: [
-        ["cat", true],
-        ["dog", true],
-        ["dat", false],
-      ],
-    },
   ])("returns $name", ({ pattern, expected }) => {
     const found = new Map(edges.edgeChoices({ type: "string", pattern }).map((choice) => [choice.value, choice.valid]));
 

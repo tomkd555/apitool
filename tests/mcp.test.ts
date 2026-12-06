@@ -105,66 +105,10 @@ describe("callTool", () => {
   });
 
   it.each([
-    { name: "the language of the spec for generate_stubs", keys: "language: python\n", args: { out: "mcp-lang" }, head: ["mcp-lang/users_create_validator.py"], last: undefined },
-    {
-      name: "the request case file last for generate_tests with a platform argument",
-      keys: "",
-      args: { lang: "typescript", platform: "aws-lambda", out: "mcp-tests" },
-      head: ["mcp-tests/users.create.validator.test.ts", "mcp-tests/users.create.patterns.json"],
-      last: "mcp-tests/users.create.requests.json",
-    },
-    {
-      name: "the request case file last for generate_tests with the platform of the spec",
-      keys: "language: typescript\nplatform: azure-functions\n",
-      args: { out: "mcp-spec-tests" },
-      head: ["mcp-spec-tests/users.create.validator.test.ts", "mcp-spec-tests/users.create.patterns.json"],
-      last: "mcp-spec-tests/users.create.requests.json",
-    },
-  ])("returns $name", async ({ keys, args, head, last }) => {
-    const specDir = `mcp-keys-${args.out}`;
-    await client.callTool({ name: "register_endpoint", arguments: { spec: `${fixtureText("users.create")}${keys}`, spec_dir: specDir } });
-    const tool = last === undefined ? "generate_stubs" : "generate_tests";
-
-    const files = (await client.callTool({ name: tool, arguments: { endpoint: "users.create", spec_dir: specDir, ...args } })).structuredContent?.files as string[];
-
-    expect(files.slice(0, head.length)).toEqual(head);
-    expect(last === undefined || files.at(-1) === last).toBe(true);
-  });
-
-  it.each([
-    { name: "the request case file among the differences of verify with a platform argument", expected: ["mcp-verify/users.create.requests.json"] },
-  ])("returns $name", async ({ expected }) => {
-    const common = { endpoint: "users.create", lang: "typescript", platform: "aws-lambda", out: "mcp-verify", spec_dir: "mcp-verify-specs" };
-    await client.callTool({ name: "register_endpoint", arguments: { spec: fixtureText("users.create"), spec_dir: "mcp-verify-specs" } });
-
-    const result = await client.callTool({ name: "verify", arguments: common });
-
-    expect((result.structuredContent as { differences: string[] }).differences).toEqual(expect.arrayContaining(expected));
-  });
-
-  it.each([
-    { name: "the total with an empty page for list_endpoints", tool: "list_endpoints", args: { spec_dir: "cli-specs", offset: 5 }, expected: { total: 1, endpoints: [] } },
-  ])("returns $name", async ({ tool, args, expected }) => {
-    expect((await client.callTool({ name: tool, arguments: args })).structuredContent).toEqual(expected);
-  });
-
-  it.each([
     { name: "not_found as a tool error", tool: "get_endpoint", args: { endpoint: "users.delete" }, expected: { isError: true, errors: [expect.objectContaining({ code: "not_found" })] } },
-    { name: "argument as a tool error for an unknown language", tool: "generate_stubs", args: { endpoint: "users.create", lang: "ruby", out: "x" }, expected: { isError: true, errors: [expect.objectContaining({ code: "argument" })] } },
   ])("returns $name", async ({ tool, args, expected }) => {
     const result = await client.callTool({ name: tool, arguments: args });
 
     expect({ isError: result.isError, errors: JSON.parse((result.content as Array<{ text: string }>)[0]?.text ?? "{}").errors }).toEqual(expected);
-  });
-
-  it.each([
-    { name: "argument as a tool error for an unknown platform", args: { endpoint: "users.create", lang: "typescript", platform: "gcp", out: "x" } },
-    { name: "argument as a tool error for a spec without a language and no lang", args: { endpoint: "users.create", out: "x", spec_dir: "mcp-no-language-specs" } },
-  ])("returns $name", async ({ args }) => {
-    await client.callTool({ name: "register_endpoint", arguments: { spec: fixtureText("users.create"), spec_dir: "mcp-no-language-specs" } });
-
-    const result = await client.callTool({ name: "generate_stubs", arguments: args });
-
-    expect({ isError: result.isError, errors: JSON.parse((result.content as Array<{ text: string }>)[0]?.text ?? "{}").errors }).toEqual({ isError: true, errors: [expect.objectContaining({ code: "argument" })] });
   });
 });

@@ -551,16 +551,55 @@ function unusedName(spec: Spec, location: "query" | "header", stem: string): str
   return name;
 }
 
-/** The cases of the request case file, in the order of the plan: the patterns that can be sent, then the cases of the wire. */
+/**
+ * The kind of each value a handler decodes from a request, and the callback that answers it: two requests of one
+ * signature take the same path through a handler. A JSON body is read whole, so it counts as one value.
+ */
+function handlerSignature(spec: Spec, input: Json, response: string): string {
+  const wide = (value: Json): boolean =>
+    typeof value === "bigint" || (Array.isArray(value) ? value.some(wide) : isObject(value) && Object.values(value).some(wide));
+  const kind = (value: Json): string => {
+    if (value === null) return "null";
+    if (typeof value === "bigint") return "wide";
+    if (typeof value === "number") return Number.isInteger(value) ? "integer" : "number";
+    if (Array.isArray(value)) return `[${[...new Set(value.map(kind))].sort().join(",")}]`;
+    if (isObject(value)) return `{${Object.entries(value).map(([name, inner]) => `${JSON.stringify(name)}:${kind(inner)}`).join(",")}}`;
+    return typeof value;
+  };
+  const read = isObject(input) ? input : {};
+  const parts = Object.entries(read).map(([location, value]) =>
+    location === "body" && spec.requestContentType === undefined ? [location, value === null ? "null" : Array.isArray(value) ? "array" : typeof value, wide(value)] : [location, kind(value)],
+  );
+  return toText([response, ...parts]);
+}
+
+/**
+ * The cases of the request case file, in the order of the plan: the first pattern of each handler signature that can be
+ * sent, then the cases of the wire. The cases of the wire are derived from every pattern that can be sent.
+ */
 export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
   const cases: RequestCase[] = [];
+  // Every request sent or derived so far, the patterns that share a signature with a case included.
+  const pool: Array<{ request: WireRequest; input: Json; response: string }> = [];
   const seen = new Set<string>();
-  const add = (request: WireRequest, base64 = false): void => {
+  const pooled = new Set<string>();
+  const signatures = new Set<string>();
+  const add = (request: WireRequest, base64 = false, signed = false): void => {
     const key = toText([request, base64]);
     if (seen.has(key)) return;
-    seen.add(key);
     const input = decodeRequest(spec, request);
     const { response, status } = responseOf(spec, input);
+    if (!pooled.has(key)) {
+      pooled.add(key);
+      pool.push({ request, input, response });
+    }
+    if (signed) {
+      const signature = handlerSignature(spec, input, response);
+      // A dropped pattern stays out of `seen`, so a case of the wire that sends the same request is still kept.
+      if (signatures.has(signature)) return;
+      signatures.add(signature);
+    }
+    seen.add(key);
     const id = `${spec.endpoint}/R${cases.length + 1}`;
     cases.push({
       id,
@@ -579,16 +618,16 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
 
   for (const pattern of patterns) {
     const request = buildRequest(spec, pattern.input);
-    if (request) add(request);
+    if (request) add(request, false, true);
   }
 
-  const base = cases.find((entry) => entry.response === "accepted")?.request;
+  const base = pool.find((entry) => entry.response === "accepted")?.request;
   // Cases that follow the cases of the rules.
   const last: WireRequest[] = [];
   if (base) {
-    const rejectedOnHeader = cases.find((entry) => {
+    const rejectedOnHeader = pool.find((entry) => {
       if (entry.response === "accepted") return false;
-      const reasons = judgeInput(spec, decodeRequest(spec, entry.request));
+      const reasons = judgeInput(spec, entry.input);
       const names = reasonItems(reasons);
       const onHeader = (name: string): boolean => spec.items.some((item) => item.location === "header" && item.name === name);
       return reasons.length > 0 && names.every(onHeader) && names.some((name) => Object.hasOwn(entry.request.header, name));
@@ -637,7 +676,8 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
       const location = item.location as "path" | "query" | "header" | "cookie";
       const carried = (request: WireRequest): string | string[] | undefined =>
         location === "cookie" ? cookieTexts(request).get(item.name) : Object.hasOwn(request[location], item.name) ? request[location][item.name] : undefined;
-      const sample = cases.map((entry) => (entry.response === "accepted" ? carried(entry.request) : undefined)).find((text) => text !== undefined);
+      const sampled = pool.find((entry) => entry.response === "accepted" && carried(entry.request) !== undefined);
+      const sample = sampled && carried(sampled.request);
       for (const candidate of [sample === undefined ? undefined : toText(sample), "1"]) {
         if (candidate === undefined) continue;
         const request = wire(item, candidate);
@@ -654,7 +694,7 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
       add(derive(base, (request) => void (request.header[unusedName(spec, "header", "X-Apitool-Unknown")] = "abc")));
     }
     // The forms of the `Cookie` header, on the first of the accepted requests that carry the most cookies.
-    const sent = cases.filter((entry) => entry.response === "accepted").map((entry) => entry.request);
+    const sent = pool.filter((entry) => entry.response === "accepted").map((entry) => entry.request);
     const most = Math.max(...sent.map((request) => cookieTexts(request).size));
     const cookied = spec.locations.includes("cookie") ? sent.find((request) => cookieTexts(request).size === most) : undefined;
     if (cookied) {

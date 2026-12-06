@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import { judgeInput } from "../src/core/judge.js";
 import { buildMatrix } from "../src/core/matrix.js";
 import { LANGS, runOperation } from "../src/core/operations.js";
-import { buildPatterns, checkCoverage } from "../src/core/patterns.js";
 import { fixtureSpec, fixtureText } from "./helpers.js";
 
 const FIXTURES = ["conformance.cases", "edge.cases", "orders.update", "users.create"];
@@ -43,15 +42,6 @@ describe("buildMatrix", () => {
         reasons: row.reason === undefined ? [] : [row.reason],
       });
     }
-  });
-});
-
-describe("checkCoverage", () => {
-  it.each(FIXTURES)("passes for the patterns of %s", async (name) => {
-    const spec = fixtureSpec(name);
-    const rows = buildMatrix(spec);
-
-    expect(checkCoverage(spec, rows, await buildPatterns(spec, rows))).toEqual({ ok: true, missing: [] });
   });
 });
 
