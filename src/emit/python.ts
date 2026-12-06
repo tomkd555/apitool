@@ -1213,7 +1213,10 @@ def ${helper}(`)).map((entry) =>
   w.line('    assert validate(pattern["input"]) is (pattern["expected"] == "accept")');
   if (hasIntegers) {
     w.line().line();
-    w.line('@pytest.mark.parametrize("pattern", PATTERNS, ids=[pattern["id"] for pattern in PATTERNS])');
+    w.line("# The patterns whose input holds an integer: the input of every other pattern stays as it is.");
+    w.line('INTEGER_PATTERNS = [pattern for pattern in PATTERNS if json.dumps(_as_floats(pattern["input"])) != json.dumps(pattern["input"])]');
+    w.line().line();
+    w.line('@pytest.mark.parametrize("pattern", INTEGER_PATTERNS, ids=[pattern["id"] for pattern in INTEGER_PATTERNS])');
     w.line("def test_validate_pattern_with_whole_floats(pattern):");
     w.line('    assert validate(_as_floats(pattern["input"])) is (pattern["expected"] == "accept")');
   }

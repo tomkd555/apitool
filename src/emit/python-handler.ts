@@ -1064,93 +1064,37 @@ interface Flavor {
 const CASE_PARAMETER = '@pytest.mark.parametrize("case", CASES, ids=[case["id"] for case in CASES])';
 const ACCEPTED_PARAMETER = '@pytest.mark.parametrize("case", ACCEPTED_CASES[:1], ids=[case["id"] for case in ACCEPTED_CASES[:1]])';
 
-/** The tests that run every case of the request case file. */
+/** The tests that run every case of the request case file: one test per case, which checks the response and the call of the handler. */
 function caseTests(spec: Spec, flavor: Flavor, hasModels: boolean): string[] {
   const { versions } = flavor;
   const sent = sentOf(spec);
   const bodiless = featuresOf(spec).bodiless;
   const media = hasMedia(spec);
   const forms = bodyForms(spec);
-  const stack = (withModel: boolean, cases = "CASES"): string[] => [
-    ...(withModel && hasModels ? ['@pytest.mark.parametrize("as_model", [False, True], ids=["plain", "model"])'] : []),
-    ...(versions ? ['@pytest.mark.parametrize("version", VERSIONS)'] : []),
-    cases === "CASES" ? CASE_PARAMETER : `@pytest.mark.parametrize("case", ${cases}, ids=[case["id"] for case in ${cases}])`,
+  /** The test of the cases in the Python list `cases`, named after `kind`, whose body the lines `body` check. A model is returned where `withModel` is set. */
+  const test = (kind: string, cases: string, withModel: boolean, body: string[]): string[] => {
+    const model = withModel && hasModels;
+    const params = `case${versions ? ", version" : ""}`;
+    return [
+      ...(model ? ['@pytest.mark.parametrize("as_model", [False, True], ids=["plain", "model"])'] : []),
+      ...(versions ? ['@pytest.mark.parametrize("version", VERSIONS)'] : []),
+      cases === "CASES" ? CASE_PARAMETER : `@pytest.mark.parametrize("case", ${cases}, ids=[case["id"] for case in ${cases}])`,
+      `def test_handler_${kind}_case_returns_case_response(${params}${model ? ", as_model" : ""}):`,
+      `    response, calls, request, context = _invoke(${params}, ${model ? "as_model" : "False"})`,
+      `    assert ${flavor.status} == case["status"]`,
+      `    assert ${writes(spec) ? `${flavor.headers} == _expected_headers(${sent})` : flavor.contentType}`,
+      ...body,
+      "    _check_call(calls, case, request, context)",
+    ];
+  };
+  const json = media ? "JSON_CASES" : bodiless ? "BODY_CASES" : "CASES";
+  const tests = [
+    ...(!media || forms.includes("json") ? [test(json === "CASES" ? "request" : "json", json, true, [`    assert json.loads(${flavor.body}) == RESPONSES[${sent}]`])] : []),
+    ...(forms.includes("text") ? [test("text", "TEXT_CASES", false, [`    assert ${flavor.textBody} == RESPONSES[${sent}]`])] : []),
+    ...(forms.includes("binary") ? [test("binary", "BINARY_CASES", false, [...flavor.bytesChecks, `    assert ${flavor.bytesBody} == _body(${sent})`])] : []),
+    ...(bodiless ? [test("bodiless", "BODILESS_CASES", false, [`    assert not ${flavor.body}`])] : []),
   ];
-  const params = (withModel: boolean): string => `case${versions ? ", version" : ""}${withModel && hasModels ? ", as_model" : ""}`;
-  const call = (withModel: boolean): string => `_invoke(case${versions ? ", version" : ""}, ${withModel && hasModels ? "as_model" : "False"})`;
-  return [
-    ...stack(false),
-    `def test_handler_request_case_returns_case_status(${params(false)}):`,
-    `    response, _, _, _ = ${call(false)}`,
-    `    assert ${flavor.status} == case["status"]`,
-    "",
-    "",
-    ...stack(true),
-    ...(writes(spec)
-      ? [`def test_handler_request_case_returns_headers_of_response(${params(true)}):`, `    response, _, _, _ = ${call(true)}`, `    assert ${flavor.headers} == _expected_headers(${sent})`]
-      : [`def test_handler_request_case_returns_json_content_type(${params(true)}):`, `    response, _, _, _ = ${call(true)}`, `    assert ${flavor.contentType}`]),
-    ...(!media || forms.includes("json")
-      ? [
-          "",
-          "",
-          ...stack(true, media ? "JSON_CASES" : bodiless ? "BODY_CASES" : "CASES"),
-          `def test_handler_request_case_returns_sample_json_body(${params(true)}):`,
-          `    response, _, _, _ = ${call(true)}`,
-          `    assert json.loads(${flavor.body}) == RESPONSES[${sent}]`,
-        ]
-      : []),
-    ...(forms.includes("text")
-      ? [
-          "",
-          "",
-          ...stack(false, "TEXT_CASES"),
-          `def test_handler_request_case_returns_sample_text_body(${params(false)}):`,
-          `    response, _, _, _ = ${call(false)}`,
-          `    assert ${flavor.textBody} == RESPONSES[${sent}]`,
-        ]
-      : []),
-    ...(forms.includes("binary")
-      ? [
-          "",
-          "",
-          ...stack(false, "BINARY_CASES"),
-          `def test_handler_request_case_returns_sample_bytes_body(${params(false)}):`,
-          `    response, _, _, _ = ${call(false)}`,
-          ...flavor.bytesChecks,
-          `    assert ${flavor.bytesBody} == _body(${sent})`,
-        ]
-      : []),
-    ...(bodiless
-      ? [
-          "",
-          "",
-          ...stack(false, "BODILESS_CASES"),
-          `def test_handler_request_case_without_body_returns_empty_body(${params(false)}):`,
-          `    response, _, _, _ = ${call(false)}`,
-          `    assert not ${flavor.body}`,
-        ]
-      : []),
-    "",
-    "",
-    ...stack(false),
-    `def test_handler_request_case_calls_only_the_callback_of_the_response(${params(false)}):`,
-    `    _, calls, _, _ = ${call(false)}`,
-    '    assert [call[0] for call in calls] == [case["response"]]',
-    "",
-    "",
-    '@pytest.mark.parametrize("case", ACCEPTED_CASES, ids=[case["id"] for case in ACCEPTED_CASES])',
-    ...(versions ? ['@pytest.mark.parametrize("version", VERSIONS)'] : []),
-    `def test_handler_accepted_case_passes_parsed_input(case${versions ? ", version" : ""}):`,
-    `    _, calls, _, _ = ${call(false)}`,
-    '    assert calls[0][1] == Input.model_validate(case["input"])',
-    "",
-    "",
-    ...stack(false),
-    `def test_handler_request_case_passes_request_and_context(${params(false)}):`,
-    `    _, calls, request, context = ${call(false)}`,
-    "    assert calls[0][-2] is request",
-    "    assert calls[0][-1] is context",
-  ];
+  return tests.flatMap((lines, index) => (index === 0 ? lines : ["", "", ...lines]));
 }
 
 /** The request case file, as far as the tests read it. */
@@ -1612,15 +1556,9 @@ function azureFlavor(spec: Spec): Flavor {
       "",
       CASE_PARAMETER,
       "def test_blueprint_function_request_case_returns_case_status(case):",
-      `    function = _registered([]${registered(spec).map(({ argument }) => `, ${argument}`).join("")})[0].get_user_function()`,
-      '    assert function(_request(case, _body_of(case)), object()).status_code == case["status"]',
-      "",
-      "",
-      CASE_PARAMETER,
-      "def test_blueprint_function_request_case_calls_only_the_callback_of_the_response(case):",
       "    calls = []",
-      "    function = _registered(calls)[0].get_user_function()",
-      "    function(_request(case, _body_of(case)), object())",
+      `    function = _registered(calls${registered(spec).map(({ argument }) => `, ${argument}`).join("")})[0].get_user_function()`,
+      '    assert function(_request(case, _body_of(case)), object()).status_code == case["status"]',
       '    assert [call[0] for call in calls] == [case["response"]]',
     ],
   };
@@ -1783,6 +1721,18 @@ function sharedTestLines(spec: Spec, models: Array<[string, string]>): string[] 
           '    return {"accepted": accepted, "rejected": rejected, "rules": rules}',
         ]
       : ['    return {"accepted": accepted, "rejected": rejected}']),
+    "",
+    "",
+    "def _check_call(calls, case, request, context):",
+    '    """Check that the handler called only the callback of the response of ``case``.',
+    "",
+    "    The call holds the parsed input where the case is accepted, then the request and the context.",
+    '    """',
+    '    assert [call[0] for call in calls] == [case["response"]]',
+    '    if case["response"] == "accepted":',
+    '        assert calls[0][1] == Input.model_validate(case["input"])',
+    "    assert calls[0][-2] is request",
+    "    assert calls[0][-1] is context",
   ];
 }
 
