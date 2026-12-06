@@ -694,6 +694,9 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
         // A name in another case is another cookie.
         const recased = [asciiUpper(name), asciiLower(name)].find((other) => other !== name);
         if (recased !== undefined) add(put([`${recased}=${text}`, ...others].join("; ")));
+        // A vertical tab or a letter before the name of the first part.
+        add(put([`\u000b${name}=${text}`, ...others].join("; ")));
+        add(put([`X${name}=${text}`, ...others].join("; ")));
       }
       add(put(undefined));
       add(put(""));
@@ -903,6 +906,11 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
     `${MULTIPART_TYPE}; boundary=${BOUNDARY.slice(0, -1)}`,
     `${MULTIPART_TYPE}; boundary=${BOUNDARY}x`,
     `  \t ${MULTIPART_TYPE} \t ;  \t boundary=${BOUNDARY} \t  `,
+    // A vertical tab or a letter at an end of a piece of the value.
+    `${MULTIPART_TYPE};\u000bboundary=${BOUNDARY}`,
+    `X${MULTIPART_TYPE}; boundary=${BOUNDARY}`,
+    `${MULTIPART_TYPE}; Xboundary=${BOUNDARY}`,
+    `${MULTIPART_TYPE}; boundary=${BOUNDARY}X`,
   ]) {
     out.push(typed(text));
   }
@@ -971,6 +979,12 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
     [`Content-Disposition: form-data; name="apitool_x"`, line],
     [`Content-Disposition: attachment; ${quoted}`],
     [`Content-Disposition: \t form-data \t ;  \t ${quoted} \t  `],
+    [`Content-Disposition:\u000bform-data; ${quoted}`],
+    [`Content-Disposition: Xform-data; ${quoted}`],
+    [`Content-Disposition: form-dataX; ${quoted}`],
+    [`Content-Disposition: form-data;\u000b${quoted}`],
+    [`Content-Disposition: form-data; X${quoted}`],
+    [`Content-Disposition: form-data; ${quoted}X`],
     ["Content-Disposition", line],
     [`Content-Disposition: form-data; name="${name}x`],
     [`Content-Disposition: form-data; name=x${name}"`],
@@ -989,7 +1003,7 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
   ]) {
     out.push(swapped({ head: head.join("\r\n"), content: chosen.content }));
   }
-  // A part of another name, which the reading leaves out when it holds: the lines of its content are no headers, a part without an empty line after its headers is no part, and a colon in its name makes it another name.
+  // One more piece in three forms: a part without a disposition whose content is the head of a part, a piece without an empty line after its head, and a part whose name starts with a colon.
   const extra = partHead("apitool_x");
   out.push(
     send([...parts, { head: "Content-Type: text/plain", content: extra }]),
@@ -1013,7 +1027,22 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
     const item = spec.items.find((candidate) => candidate.location === "body" && candidate.name === partName(part.head));
     return item !== undefined && partSchema(item).type !== "string";
   });
-  if (typedPart) out.push(send(parts.map((other) => (other === typedPart ? { head: other.head, content: "abc" } : other))));
+  if (typedPart) {
+    out.push(send(parts.map((other) => (other === typedPart ? { head: other.head, content: "abc" } : other))));
+    // A second empty line, inside the content of the part.
+    out.push(send(parts.map((other) => (other === typedPart ? { head: other.head, content: `${other.content}\r\n\r\n${other.content}` } : other))));
+  }
+
+  // A constant that JSON lacks, in a key of an object part that the schema leaves out.
+  const objectPart = parts.find((part) => {
+    const item = spec.items.find((candidate) => candidate.location === "body" && candidate.name === partName(part.head));
+    return item !== undefined && partSchema(item).type === "object" && part.content.startsWith("{");
+  });
+  if (objectPart) {
+    const rest = objectPart.content.slice(1);
+    const content = `{"apitool_extra":NaN${rest.trimStart().startsWith("}") ? "" : ","}${rest}`;
+    out.push(send(parts.map((other) => (other === objectPart ? { head: other.head, content } : other))));
+  }
 
   // Parts of other names, which the reading leaves out, and a second part of each item.
   out.push(send([...parts, { head: partHead("apitool_x"), content: "ÿ" }]), send([{ head: partHead(""), content: "a" }, ...parts]));
