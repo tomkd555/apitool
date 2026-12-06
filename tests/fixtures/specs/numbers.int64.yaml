@@ -29,6 +29,9 @@ input:
     marker:
       required: false
       schema: { type: integer, format: int64, const: 9007199254740993 }
+    tag:
+      required: false
+      schema: { type: any }
 rules:
   - id: no-marker-for-last-kind
     when: { kind: 9223372036854775807 }
