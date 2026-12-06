@@ -689,6 +689,8 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
         add(put([`${name}=${text}=`, ...others].join("; ")));
         add(put([`${name}="${text}"`, ...others].join("; ")));
         add(put([`${name}=${text}%41`, ...others].join("; ")));
+        // A header name of the length of `Cookie` that is another name holds no cookie.
+        add(put(parts.join("; "), `${COOKIE.slice(0, -1)}z`));
         // A name in another case is another cookie.
         const recased = [asciiUpper(name), asciiLower(name)].find((other) => other !== name);
         if (recased !== undefined) add(put([`${recased}=${text}`, ...others].join("; ")));
@@ -782,6 +784,12 @@ export function requestCases(spec: Spec, patterns: Pattern[]): RequestCase[] {
     const text = derive(base, (request) => putBytes(request, toBytes("aé")));
     add(text);
     add(text, true);
+    // A header whose name has the length of a declared name and another letter at the end is no declared header.
+    const declared = spec.items.filter((item) => item.location === "header").map((item) => asciiLower(item.name));
+    for (const item of spec.items.filter((entry) => entry.location === "header")) {
+      const other = ["x", "y", "z"].map((letter) => item.name.slice(0, -1) + letter).find((candidate) => !declared.includes(asciiLower(candidate)));
+      if (other !== undefined) add(derive(base, (request) => void (request.header[other] = "abc")));
+    }
   }
   if (base && spec.requestContentType === MULTIPART_TYPE) {
     const sent = multipartCases(spec, base);
@@ -898,6 +906,17 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
   ]) {
     out.push(typed(text));
   }
+  // A header of the name of the content type with another letter at the end is no content type, and a header text with another letter at the end of the type or of the parameter holds no boundary.
+  out.push(typed(`${MULTIPART_TYPE}; boundary=${BOUNDARY}`, `${CONTENT_TYPE.slice(0, -1)}f`));
+  for (const text of [`${MULTIPART_TYPE.slice(0, -1)}b; boundary=${BOUNDARY}`, `${MULTIPART_TYPE}; boundarx=${BOUNDARY}`, `MULTIPART/FORM-DATA; BOUNDARY=${BOUNDARY}`, `${MULTIPART_TYPE}; boundary=; boundary=${BOUNDARY}`]) {
+    out.push(typed(text));
+  }
+  // A body of an empty boundary under a header that names no boundary reads as no body.
+  for (const text of [undefined, "application/json", MULTIPART_TYPE]) {
+    const request = typed(text);
+    putBytes(request, multipartBody(parts, ""));
+    out.push(request);
+  }
   // Boundaries with quotes and spaces: the quotes come off a boundary that starts and ends with one, and the boundary is empty only if its text is.
   for (const [text, boundary] of [['"a b"', "a b"], ['x"', 'x"'], ['"x', '"x'], ['""', '""'], ["", ""], ['x"y"', 'x"y"'], ['"a"b', '"a"b']] as const) {
     const request = structuredClone(whole);
@@ -963,6 +982,9 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
     [`Content-Disposition: form-data; x${quoted}`],
     ['Content-Disposition: form-data; name="ÿ"'],
     ["Content-Type: text/plain"],
+    [`Content-Dispositiom: ${value}`],
+    [`Content-Disposition: form-datb; ${quoted}`],
+    [`CONTENT-DISPOSITION: FORM-DATA; ${quoted}`],
     [""],
   ]) {
     out.push(swapped({ head: head.join("\r\n"), content: chosen.content }));
@@ -974,6 +996,10 @@ function multipartCases(spec: Spec, base: WireRequest): WireRequest[] {
     body(`${raw.slice(0, -last.length)}--${BOUNDARY}\r\n${extra}Z\r\n${last}`),
     send([...parts, { head: `Content-Disposition: form-data; name=":${name}"`, content: "a" }]),
   );
+  // A part that names no item, for each way a part can lack a name: the reading refuses the body whatever the other parts hold.
+  for (const head of ['Content-Disposition: attachment; name="apitool_x"', "Content-Disposition: form-data", "Content-Disposition: form-data; apitool=x", 'Content-Disposition: form-data; name="apitool_x', 'Content-Disposition: form-data; name=apitool_x"']) {
+    out.push(send([...parts, { head, content: "a" }]));
+  }
   // Content that is no UTF-8 text, in each part of text.
   for (const part of parts) {
     if (!isFile(part)) out.push(send(parts.map((other) => (other === part ? { head: part.head, content: "ÿ" } : other))));
