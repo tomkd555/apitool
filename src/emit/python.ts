@@ -70,7 +70,7 @@ const adapterName = (definition: string): string => `_${definition}_ADAPTER`;
 /** Builds the model classes of one validator module, nested models first. */
 class Models {
   readonly classes: string[][] = [];
-  readonly uses = { annotated: false, levels: false, reentered: false, adapter: false, aliasType: false, union: false, members: false, oneOf: false, selected: false, string: false, integer: false, int64: false, number: false, multiple: false, date: false, dateTime: false, uuid: false, literal: false, optional: false, nullable: false, nullWritten: false, additional: false, collected: false, patterned: false, counted: false, negated: false, member: false, unique: false };
+  readonly uses = { annotated: false, levels: false, reentered: false, adapter: false, aliasType: false, union: false, members: false, oneOf: false, selected: false, string: false, integer: false, int64: false, number: false, multiple: false, date: false, dateTime: false, uuid: false, literal: false, optional: false, nullable: false, nullWritten: false, additional: false, collected: false, patterned: false, counted: false, negated: false, bare: false, member: false, unique: false };
   private readonly classNames = new Names();
   /** The name of the class or alias of each definition. */
   private readonly defined = new Map<string, string>();
@@ -180,6 +180,11 @@ class Models {
     return ["Optional[", `${indent}    ${lines[0] as string}`, ...lines.slice(1).map((line) => `    ${line}`), `${indent}]`];
   }
 
+  /** Records that `lines` stand for a model class, which `_adapter` takes without the config of the models. */
+  private noteBare(lines: string[]): void {
+    if (/^[A-Za-z_]\w*$/.test(lines[0] as string) && !["Any", "bool", "float", "int", "str"].includes(lines[0] as string)) this.uses.bare = true;
+  }
+
   private typedLines(schema: Schema, indent: string, path: string[]): string[] {
     const annotated = (base: string[], extras: string[]): string[] => (extras.length === 0 ? base : this.annotate(base, extras, indent));
     const field = (argument: string): string => `Field(${argument})`;
@@ -187,8 +192,9 @@ class Models {
       case "any": {
         if (schema.not === undefined) return ["Any"];
         this.uses.annotated = this.uses.negated = this.uses.members = true;
-        const inner = this.typeLines(schema.not, `${indent}        `, [...path, "not"]);
-        return ["Annotated[", `${indent}    Any,`, `${indent}    _outside(`, `${indent}        ${inner[0] as string}`, ...inner.slice(1), `${indent}    ),`, `${indent}]`];
+        const inner = this.typeLines(schema.not, `${indent}                `, [...path, "not"]);
+        this.noteBare(inner);
+        return ["Annotated[", `${indent}    Any,`, `${indent}    AfterValidator(`, `${indent}        partial(`, `${indent}            _outside,`, `${indent}            adapter=_adapter(`, `${indent}                ${inner[0] as string}`, ...inner.slice(1), `${indent}            ),`, `${indent}        ),`, `${indent}    ),`, `${indent}]`];
       }
       case "string": {
         if (schema.enum !== undefined || schema.const !== undefined) {
@@ -288,6 +294,7 @@ class Models {
     this.uses.union = true;
     const inner = `${indent}        `;
     const members = schema.members.map((member, at) => this.typeLines(member, inner, [...path, `member${at + 1}`]));
+    for (const lines of members) this.noteBare(lines);
     const listed = (open: string, close: string): string[] => [
       `${indent}    ${open}`,
       ...members.flatMap((lines) => [`${inner}${lines[0] as string}`, ...lines.slice(1)].map((line, at, all) => (at === all.length - 1 ? `${line},` : line))),
@@ -630,11 +637,12 @@ const HELPERS = {
     "            result[other][name] = value",
     "    return result",
   ],
-  members: [
+  members: (bare: boolean) => [
     "def _adapter(member: Any) -> Any:",
     '    """Return the adapter that validates a value as ``member`` does, with the strict types of the models."""',
-    "    bare = isinstance(member, type) and issubclass(member, BaseModel)",
-    "    return TypeAdapter(member, config=None if bare else _Model.model_config)",
+    ...(bare
+      ? ["    bare = isinstance(member, type) and issubclass(member, BaseModel)", "    return TypeAdapter(member, config=None if bare else _Model.model_config)"]
+      : ["    return TypeAdapter(member, config=_Model.model_config)"]),
   ],
   accepted: [
     "def _accepted(member: Any, value: Any) -> list[Any]:",
@@ -661,16 +669,11 @@ const HELPERS = {
     "    return WrapValidator(lambda value, handler: _one_of(members, value))",
   ],
   negated: [
-    "def _outside(member: Any) -> AfterValidator:",
-    '    """Return the validator of a ``not`` over the ``member`` type: it refuses a value that ``member`` accepts."""',
-    "    adapter = _adapter(member)",
-    "",
-    "    def check(value: Any) -> Any:",
-    "        if _accepted(adapter, value):",
-    '            raise ValueError("the value meets the schema under not")',
-    "        return value",
-    "",
-    "    return AfterValidator(check)",
+    "def _outside(value: Any, adapter: Any) -> Any:",
+    '    """Refuse ``value`` when ``adapter`` accepts it, which a ``not`` over its type does not allow."""',
+    "    if _accepted(adapter, value):",
+    '        raise ValueError("the value meets the schema under not")',
+    "    return value",
   ],
   selected: [
     "def _select(name: str, members: dict[str, Any], value: Any) -> Any:",
@@ -836,7 +839,7 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   if (uses.number) w.line("import math");
   if (uses.date || uses.uuid) w.line("import re");
   if (uses.multiple) w.line("from fractions import Fraction");
-  if (uses.multiple || uses.member) w.line("from functools import partial");
+  if (uses.multiple || uses.member || uses.negated) w.line("from functools import partial");
   const typing = [...(uses.annotated ? ["Annotated"] : []), "Any", ...(uses.nullable || uses.additional || uses.patterned ? ["ClassVar"] : []), ...(uses.literal ? ["Literal"] : []), ...(uses.optional ? ["Optional"] : []), ...(uses.union ? ["Union"] : [])];
   w.line(`from typing import ${typing.join(", ")}`);
   w.line();
@@ -875,7 +878,7 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   helper(HELPERS.collect, "collected");
   helper(HELPERS.distribute, "patterned");
   helper(HELPERS.levels, "levels");
-  helper(HELPERS.members, "members");
+  if (uses.members) helper(HELPERS.members(uses.bare));
   if (uses.oneOf || uses.negated) helper(HELPERS.accepted);
   helper(HELPERS.negated, "negated");
   helper(HELPERS.oneOf, "oneOf");
@@ -995,11 +998,13 @@ const CHECK_CASES: Array<{ helper: string; id: string; call: string; value: stri
   { helper: "_integer", id: "integer-boolean", call: "_integer", value: "True", cause: "a boolean is not an integer" },
   { helper: "_integer", id: "integer-above-range", call: "_integer", value: "9007199254740992", cause: "the integer is out of range" },
   { helper: "_integer", id: "integer-below-range", call: "_integer", value: "-9007199254740992", cause: "the integer is out of range" },
+  { helper: "_integer", id: "integer-whole-float-above-range", call: "_integer", value: "9007199254740992.0", cause: "the integer is out of range" },
   { helper: "_integer", id: "integer-largest", call: "_integer", value: "9007199254740991" },
   { helper: "_integer", id: "integer-smallest", call: "_integer", value: "-9007199254740991" },
   { helper: "_int64", id: "int64-boolean", call: "_int64", value: "True", cause: "a boolean is not an integer" },
   { helper: "_int64", id: "int64-above-range", call: "_int64", value: "9223372036854775808", cause: "the integer is out of range" },
   { helper: "_int64", id: "int64-below-range", call: "_int64", value: "-9223372036854775809", cause: "the integer is out of range" },
+  { helper: "_int64", id: "int64-whole-float-above-range", call: "_int64", value: "9223372036854775808.0", cause: "the integer is out of range" },
   { helper: "_int64", id: "int64-largest", call: "_int64", value: "9223372036854775807" },
   { helper: "_int64", id: "int64-smallest", call: "_int64", value: "-9223372036854775808" },
   { helper: "_number", id: "number-boolean", call: "_number", value: "True", cause: "a boolean is not a number" },
@@ -1015,6 +1020,8 @@ const CHECK_CASES: Array<{ helper: string; id: string; call: string; value: stri
   { helper: "_unique", id: "unique-equal-integer-and-float", call: "_unique", value: "[1, 2, 1.0]", cause: "two elements are equal" },
   { helper: "_unique", id: "unique-distinct-elements", call: "_unique", value: "[1, 2, 3]" },
   { helper: "_accepted", id: "accepted-text-for-strict-integer-member", call: "lambda value: _accepted(_adapter(int), value) or value", value: '"1"' },
+  { helper: "_outside", id: "outside-value-of-the-type", call: "lambda value: _outside(value, _adapter(int))", value: "1", cause: "the value meets the schema under not" },
+  { helper: "_outside", id: "outside-value-of-another-type", call: "lambda value: _outside(value, _adapter(int))", value: '"1"' },
   { helper: "_one_of", id: "one-of-two-members-accept", call: "partial(_one_of, [TypeAdapter(int), TypeAdapter(int)])", value: "1", cause: "not exactly one member accepts the value" },
   { helper: "_one_of", id: "one-of-no-member-accepts", call: "partial(_one_of, [TypeAdapter(int), TypeAdapter(int)])", value: '"x"', cause: "not exactly one member accepts the value" },
   { helper: "_one_of", id: "one-of-one-member-accepts", call: "partial(_one_of, [TypeAdapter(int), TypeAdapter(str)])", value: "1" },
@@ -1022,6 +1029,7 @@ const CHECK_CASES: Array<{ helper: string; id: string; call: string; value: stri
   { helper: "_select", id: "select-key-outside-the-mapping", call: 'partial(_select, "kind", {"a": TypeAdapter(dict)})', value: '{"kind": "b"}', cause: "no member is selected" },
   { helper: "_select", id: "select-key-that-is-no-text", call: 'partial(_select, "kind", {"a": TypeAdapter(dict)})', value: '{"kind": ["a"]}', cause: "no member is selected" },
   { helper: "_select", id: "select-member-of-the-key", call: 'partial(_select, "kind", {"a": TypeAdapter(dict)})', value: '{"kind": "a"}' },
+  { helper: "_count", id: "count-outside-sizes", call: "partial(_count, sizes=range(1, 2))", value: "{}", cause: "the count of properties is out of range" },
   { helper: "_count", id: "count-value-that-is-no-mapping", call: "partial(_count, sizes=range(1, 2))", value: "[1, 2]" },
   { helper: "_distribute", id: "distribute-value-that-is-no-mapping", call: "partial(_distribute, declared=frozenset(), patterns=())", value: "[1]" },
   { helper: "_distribute", id: "distribute-proto-key-of-closed-mapping", call: "partial(_distribute, declared=frozenset(), patterns=(), closed=True)", value: '{"__proto__": 1}', cause: "the property is not declared" },
@@ -1107,7 +1115,7 @@ def ${helper}(`)).map((entry) =>
     ...(outputTypes.has("rejected") ? ["Rejected"] : []),
     ...(kinds.has("rule") ? ["RULE_RESPONSES"] : []),
     ...(kinds.has("other") ? ["OTHER_RESPONSES"] : []),
-    ...(checked.includes("_accepted") ? ["_adapter"] : []),
+    ...(checked.includes("_accepted") || checked.includes("_outside") ? ["_adapter"] : []),
     ...checked,
     "validate",
   ];

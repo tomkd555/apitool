@@ -1,4 +1,4 @@
-import { shapedDefinitions } from "../core/depth.js";
+import { schemasOf, shapedDefinitions } from "../core/depth.js";
 import { fromText } from "../core/json.js";
 import { findViolation } from "../core/judge.js";
 import { BINARY_TYPE, bodyForm, defaultResponse, hasFormBody, hasReplies, hasStyles, headerTypeOf, isBinary, type Item, type Json, type Location, MULTIPART_TYPE, type OutputDef, partSchema, type Platform, type ResponseDef, responsesOf, rootItem, type Schema, type Spec, snakeName, styleElement, targetParts, TEXT_TYPE } from "../core/schema.js";
@@ -58,27 +58,39 @@ function encodeLines(spec: Spec): string[] {
   ];
 }
 
+/** `blocks` with the block `read` cut down to what the other blocks call: `_item` goes when no block calls it, and the whole block when none reads JSON. */
+function trimmedRead(blocks: string[][], read: string[]): string[][] {
+  const others = blocks.filter((block) => block !== read).map((block) => block.join("\n")).join("\n");
+  const item = read.findIndex((line) => line.startsWith("def _item("));
+  const calledItem = others.includes("_item(");
+  const kept = calledItem ? read : read.slice(0, item - 2);
+  return blocks.flatMap((block) => (block !== read ? [block] : calledItem || /_read\(|_NOT_JSON/.test(others) ? [kept] : []));
+}
+
 /** Joins top-level blocks of Python with two blank lines between them. */
 function join(blocks: string[][]): string[] {
   return blocks.flatMap((block, index) => (index === 0 ? block : ["", "", ...block]));
 }
 
-const READ = [
+/**
+ * Whether the JSON that the handler reads can hold NaN or an infinity where the validator takes no notice of it: a JSON
+ * body, a free value, or an object, whose keys outside its properties are left out.
+ */
+const readsConstants = (spec: Spec): boolean =>
+  hasJsonBody(spec) || spec.items.some((item) => schemasOf(item.schema).some((schema) => schema.type === "any" || (schema.type === "object" && schema.additionalProperties === undefined)));
+
+const readLinesOf = (refuse: boolean): string[] => [
   "_NOT_JSON = object()",
   "",
   "",
-  "def _refuse_constant(name: str) -> Any:",
-  '    """Raise ValueError for NaN and the infinities, which JSON cannot hold."""',
-  "    raise ValueError",
-  "",
-  "",
+  ...(refuse ? ["def _refuse_constant(name: str) -> Any:", '    """Raise ValueError for NaN and the infinities, which JSON cannot hold."""', "    raise ValueError", "", ""] : []),
   "def _read(text: str) -> Any:",
   '    """Return the JSON value of ``text``, or ``_NOT_JSON``.',
   "",
   "    ``_NOT_JSON`` stands for text that fails to parse as JSON or nests too deeply.",
   '    """',
   "    try:",
-  "        return json.loads(text, parse_constant=_refuse_constant)",
+  refuse ? "        return json.loads(text, parse_constant=_refuse_constant)" : "        return json.loads(text)",
   "    except (ValueError, RecursionError):",
   "        return _NOT_JSON",
   "",
@@ -88,8 +100,21 @@ const READ = [
 /** The name of the parameter that tells `_item` how to read a text, and the type of the entries of the item tables: whether the item is a string, or for a spec with a union item the mode of the item. */
 const readerOf = (spec: Spec): { parameter: string; entry: string } => (hasUnionItem(spec) ? { parameter: "mode", entry: "tuple[str, str]" } : { parameter: "is_string", entry: "tuple[str, bool]" });
 
+/** How the handler reads the texts of the items without a style: every one as JSON or as received, so that the tables hold the names alone, else by the table of each item. */
+const readsOf = (spec: Spec): "json" | "text" | "table" => {
+  if (hasUnionItem(spec)) return "table";
+  const kinds = new Set(spec.items.filter((item) => item.location !== "body" && item.style === undefined).map((item) => item.schema.type === "string"));
+  return kinds.size === 2 ? "table" : kinds.has(true) ? "text" : "json";
+};
+const readsJson = (spec: Spec): boolean => readsOf(spec) !== "table";
+/** The Python expression that reads `text` for a spec whose tables hold the names alone. */
+const readNamed = (spec: Spec, text: string): string => (readsOf(spec) === "json" ? `_read(${text})` : text);
+
 const pickLines = (spec: Spec): string[] => {
   const { parameter, entry } = readerOf(spec);
+  if (readsJson(spec)) {
+    return ["def _pick(received: Any, items: list[str]) -> dict[str, Any]:", '    """Return the declared ``items`` that ``received`` holds."""', `    return {name: ${readNamed(spec, "received[name]")} for name in items if name in received}`];
+  }
   return [
     `def _pick(received: Any, items: list[${entry}]) -> dict[str, Any]:`,
     '    """Return the declared ``items`` that ``received`` holds."""',
@@ -314,11 +339,11 @@ const hasUnionItem = (spec: Spec): boolean => spec.items.some((item) => item.loc
 /** How the handler reads the text of an item without a style: `text` as received, `json` as JSON, `either` as JSON where the text parses and as received otherwise. */
 const modeOf = (item: Item): "text" | "json" | "either" => (item.schema.type === "string" ? "text" : readsEither(item.schema) ? "either" : "json");
 
-/** The lines of `READ` and `_item`; for a spec with a union item, `_item` takes the mode of the item in place of whether it is a string, with the branches that the modes of the items need. */
+/** The lines of `readLinesOf` and `_item`; for a spec with a union item, `_item` takes the mode of the item in place of whether it is a string, with the branches that the modes of the items need. */
 function readLines(spec: Spec): string[] {
   if (!hasUnionItem(spec)) {
     return [
-      ...READ,
+      ...readLinesOf(readsConstants(spec)),
       "def _item(text: str, is_string: bool) -> Any:",
       '    """Return ``text`` for a string item, else its JSON value.',
       "",
@@ -329,7 +354,7 @@ function readLines(spec: Spec): string[] {
   }
   const modes = new Set(spec.items.filter((item) => item.location !== "body" && item.style === undefined).map(modeOf));
   return [
-    ...READ,
+    ...readLinesOf(readsConstants(spec)),
     "def _item(text: str, mode: str) -> Any:",
     '    """Return the value that the text of an item holds, as the ``mode`` of the item reads it.',
     "",
@@ -437,12 +462,13 @@ function answerLines(spec: Spec): string[] {
 
 function constantLines(spec: Spec): string[] {
   const union = hasUnionItem(spec);
-  const lines = ["_Callback = Callable[..., Any]", "", `# The declared items of each location: the name the spec writes and ${union ? "how its text is read: text, json or either" : "whether the schema type is string"}.`];
+  const lines = ["_Callback = Callable[..., Any]", "", `# The declared items of each location: the name the spec writes${readsJson(spec) ? "" : ` and ${union ? "how its text is read: text, json or either" : "whether the schema type is string"}`}.`];
   const isText = (item: Item): string => (union ? quote(modeOf(item)) : bool(item.schema.type === "string"));
   for (const location of ["path", "query", "header", "cookie"] as const) {
     if (!hasTable(spec, location)) continue;
     const items = plainItems(spec, location);
-    lines.push(`${ITEMS_NAME[location]}: list[${readerOf(spec).entry}] = [${items.map((item) => `(${quote(item.name)}, ${isText(item)})`).join(", ")}]`);
+    if (readsJson(spec)) lines.push(`${ITEMS_NAME[location]}: list[str] = [${items.map((item) => quote(item.name)).join(", ")}]`);
+    else lines.push(`${ITEMS_NAME[location]}: list[${readerOf(spec).entry}] = [${items.map((item) => `(${quote(item.name)}, ${isText(item)})`).join(", ")}]`);
   }
   if (hasReplies(spec)) return lines;
   const typed = featuresOf(spec).typed;
@@ -609,11 +635,11 @@ function multipartLines(spec: Spec): string[] {
     '    for piece in (b"\\r\\n" + body).split(b"\\r\\n--" + boundary)[1:]:',
     '        if piece.startswith(b"--"):',
     "            return parts",
-    '        end = piece.find(b"\\r\\n\\r\\n")',
-    '        name = _name(piece[2:end]) if piece.startswith(b"\\r\\n") and end >= 0 else None',
+    '        head, blank, content = piece.partition(b"\\r\\n\\r\\n")',
+    '        name = _name(head[2:]) if blank and head.startswith(b"\\r\\n") else None',
     "        if name is None:",
     "            return None",
-    "        parts.append((name, piece[end + 4 :]))",
+    "        parts.append((name, content))",
     "    return None",
     "",
     "",
@@ -654,7 +680,8 @@ function lambdaModule(spec: Spec): string[] {
     `from ${snakeName(spec.endpoint)}_validator import Input`,
   ];
   const { parameter } = readerOf(spec);
-  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), readLines(spec)];
+  const read = readLines(spec);
+  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), read];
   if (hasTable(spec, "path") || hasTable(spec, "query") || hasTable(spec, "cookie")) blocks.push(pickLines(spec));
   if (spec.locations.includes("header") || spec.locations.includes("cookie")) blocks.push(['_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")']);
   if (spec.locations.includes("header")) {
@@ -665,10 +692,10 @@ function lambdaModule(spec: Spec): string[] {
       "    Each is the first header whose name equals the item name, ignoring ASCII case.",
       '    """',
       "    found: dict[str, Any] = {}",
-      `    for name, ${parameter} in HEADER_ITEMS:`,
+      readsJson(spec) ? "    for name in HEADER_ITEMS:" : `    for name, ${parameter} in HEADER_ITEMS:`,
       "        for key, text in received.items():",
       "            if key.translate(_LOWER) == name.translate(_LOWER):",
-      `                found[name] = _item(text, ${parameter})`,
+      readsJson(spec) ? `                found[name] = ${readNamed(spec, "text")}` : `                found[name] = _item(text, ${parameter})`,
       "                break",
       "    return found",
     ]);
@@ -680,9 +707,9 @@ function lambdaModule(spec: Spec): string[] {
       "",
       "    Payload format 2.0 lists the parts of the header in ``cookies``, and format 1.0 holds the header.",
       '    """',
-      '    header = next((text for key, text in (event.get("headers") or {}).items() if key.translate(_LOWER) == "cookie"), "")',
+      '    header = next((text for key, text in (event.get("headers") or {}).items() if key.translate(_LOWER) == "cookie"), None)',
       "    texts: dict[str, str] = {}",
-      '    for part in event.get("cookies") or header.split(";"):',
+      '    for part in event.get("cookies") or ([] if header is None else header.split(";")):',
       '        name, equals, text = part.strip(" \\t").partition("=")',
       "        if equals:",
       "            texts[name] = text",
@@ -818,7 +845,7 @@ function lambdaModule(spec: Spec): string[] {
     "",
     "    return handle",
   ]);
-  return [header(spec), `"""The ${TITLE["aws-lambda"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...join(blocks)];
+  return [header(spec), `"""The ${TITLE["aws-lambda"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...join(trimmedRead(blocks, read))];
 }
 
 /** The route of the endpoint: its path without the leading slash. */
@@ -842,7 +869,8 @@ function azureModule(spec: Spec): string[] {
     "",
     `from ${snakeName(spec.endpoint)}_validator import Input`,
   ];
-  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), readLines(spec)];
+  const read = readLines(spec);
+  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), read];
   if (hasTable(spec, "path") || hasTable(spec, "query") || hasTable(spec, "cookie")) blocks.push(pickLines(spec));
   if (hasBody && spec.requestContentType !== BINARY_TYPE) blocks.push(UTF8);
   if (spec.requestContentType === MULTIPART_TYPE) blocks.push(multipartLines(spec));
@@ -856,16 +884,17 @@ function azureModule(spec: Spec): string[] {
   if (spec.locations.includes("header")) {
     input.push(
       '    value["header"] = {',
-      `        name: _item(text, ${readerOf(spec).parameter})`,
-      `        for name, ${readerOf(spec).parameter} in HEADER_ITEMS`,
+      readsJson(spec) ? `        name: ${readNamed(spec, "text")}` : `        name: _item(text, ${readerOf(spec).parameter})`,
+      readsJson(spec) ? "        for name in HEADER_ITEMS" : `        for name, ${readerOf(spec).parameter} in HEADER_ITEMS`,
       "        if (text := req.headers.get(name)) is not None",
       "    }",
     );
   }
   if (spec.locations.includes("cookie")) {
     input.push(
+      '    header = req.headers.get("cookie")',
       "    texts: dict[str, str] = {}",
-      '    for part in req.headers.get("cookie", "").split(";"):',
+      '    for part in [] if header is None else header.split(";"):',
       '        name, equals, text = part.strip(" \\t").partition("=")',
       "        if equals:",
       "            texts[name] = text",
@@ -950,7 +979,7 @@ function azureModule(spec: Spec): string[] {
     "",
     "    return bp",
   ]);
-  return [header(spec), `"""The ${TITLE["azure-functions"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...join(blocks)];
+  return [header(spec), `"""The ${TITLE["azure-functions"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...join(trimmedRead(blocks, read))];
 }
 
 /** The model class of each response whose schema is an object and accepts its sample in the request case file text `requests`, as the validator module names it. */
