@@ -235,6 +235,14 @@ describe("testPlan of an object with patternProperties", () => {
   ])("returns $name", ({ node, keyword, expected }) => {
     expect(violation(node, keyword)).toEqual(expected);
   });
+
+  it("returns no field under a sample name that a second pattern matches as the valid values", () => {
+    expect(valid("shared")).toEqual({ g: "object", fields: [first] });
+  });
+
+  it("returns no violation under a sample name that a second pattern matches", () => {
+    expect(plan.violations.filter((entry) => entry.node.startsWith("shared.")).map((entry) => entry.node)).toEqual(["shared.x-", "shared.x-"]);
+  });
 });
 
 describe("testPlan of a schema written as not", () => {

@@ -477,16 +477,8 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
       ];
     }
     case "object": {
-      const withProperty = (name: string, value: Json): Json => {
-        const own = baseValue(schema) as { [key: string]: Json };
-        // Under `maxProperties`, the last properties outside `required` make room for the one that the value adds.
-        for (const held of Object.keys(own).reverse()) {
-          if (schema.maxProperties === undefined || Object.keys(own).length < schema.maxProperties) break;
-          if (!schema.required.includes(held)) delete own[held];
-        }
-        return { ...own, [name]: value };
-      };
-      const with_ = (value: Json): Json => withProperty(undeclaredName(schema), value);
+      const put = (name: string, value: Json): Json => withProperty(schema, name, value);
+      const with_ = (value: Json): Json => put(undeclaredName(schema), value);
       const judged = schema.additionalProperties;
       const here = enter(way, schema);
       // The sizes that the schema has no object for are left out.
@@ -494,11 +486,11 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
       const matched = (schema.patternProperties ?? []).flatMap((entry, index): Array<[string, Json]> => {
         if (!holds(entry.schema, here)) return [];
         const inner = choices(entry.schema, here);
-        const rows: Array<[string, Json]> = [[`pattern-${index + 1}:base`, withProperty(entry.sample, baseValue(entry.schema, here))]];
-        for (const choice of inner) rows.push([`pattern-${index + 1}:${choice.kind}`, withProperty(entry.sample, choice.value)]);
+        const rows: Array<[string, Json]> = [[`pattern-${index + 1}:base`, put(entry.sample, baseValue(entry.schema, here))]];
+        for (const choice of inner) rows.push([`pattern-${index + 1}:${choice.kind}`, put(entry.sample, choice.value)]);
         // The key `__proto__` matches no pattern, so a value that the schema rejects is judged as a property outside the patterns.
         const refused = inner.find((choice) => !choice.valid);
-        if (refused && compilePattern(entry.pattern).test("__proto__")) rows.push([`pattern-${index + 1}:proto`, withProperty("__proto__", refused.value)]);
+        if (refused && compilePattern(entry.pattern).test("__proto__")) rows.push([`pattern-${index + 1}:proto`, put("__proto__", refused.value)]);
         return rows;
       });
       sized.push(...matched);
@@ -516,6 +508,26 @@ function typedValues(schema: Schema, way: Way): Array<[string, Json]> {
     case "oneOf":
       return unionValues(schema, way);
   }
+}
+
+/**
+ * The patterns of `schema` whose sample name no second pattern matches. A value of the schema of one of these stands under its
+ * sample name, and a value under a name that 2 patterns match has to meet both schemas.
+ */
+export function lonePatterns(schema: ObjectSchema): NonNullable<ObjectSchema["patternProperties"]> {
+  const patterns = schema.patternProperties ?? [];
+  return patterns.filter((entry) => !patterns.some((other) => other !== entry && compilePattern(other.pattern).test(entry.sample)));
+}
+
+/** The base value of `schema` with the property `name` set to `value`. */
+export function withProperty(schema: ObjectSchema, name: string, value: Json): Json {
+  const own = baseValue(schema) as { [key: string]: Json };
+  // Under `maxProperties`, the last properties outside `required` make room for the one that the value adds.
+  for (const held of Object.keys(own).reverse()) {
+    if (schema.maxProperties === undefined || Object.keys(own).length < schema.maxProperties) break;
+    if (!schema.required.includes(held)) delete own[held];
+  }
+  return { ...own, [name]: value };
 }
 
 /** Whether `schema` judges a property of this name by `properties` or by a pattern. */

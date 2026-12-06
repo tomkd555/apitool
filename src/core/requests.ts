@@ -23,7 +23,7 @@ import {
   type Spec,
   styleElement,
 } from "./schema.js";
-import { baseValue, undeclaredName } from "./values.js";
+import { baseValue, lonePatterns, undeclaredName } from "./values.js";
 import { enter, holds, NO_WAY, schemasOf, type Way } from "./depth.js";
 
 /**
@@ -461,7 +461,7 @@ function fullValue(schema: Schema, way: Way = NO_WAY): Json {
     const held = schema.properties.filter((property) => schema.required.includes(property.name) || stands(property.schema));
     value = Object.fromEntries([
       ...held.map((property): [string, Json] => [property.name, fullValue(property.schema, here)]),
-      ...(schema.patternProperties ?? []).filter((entry) => stands(entry.schema)).map((entry): [string, Json] => [entry.sample, fullValue(entry.schema, here)]),
+      ...lonePatterns(schema).filter((entry) => stands(entry.schema)).map((entry): [string, Json] => [entry.sample, fullValue(entry.schema, here)]),
       ...(judged === undefined || judged === false || !stands(judged) ? [] : [[undeclaredName(schema), fullValue(judged, here)] as [string, Json]]),
     ]);
   } else if (schema.type === "array" && !schema.uniqueItems && holds(schema.items, here)) {
@@ -1125,7 +1125,7 @@ function writtenSample(schema: Schema, required = false, way: Way = NO_WAY): Jso
   }
   const judged = schema.additionalProperties;
   const keyed = [
-    ...(schema.patternProperties ?? []).map((entry): [string, Schema] => [entry.sample, entry.schema]),
+    ...lonePatterns(schema).map((entry): [string, Schema] => [entry.sample, entry.schema]),
     ...(judged === undefined || judged === false ? [] : [[undeclaredName(schema), judged] as [string, Schema]]),
   ];
   for (const [name, judging] of keyed) {

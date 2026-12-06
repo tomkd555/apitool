@@ -2,7 +2,7 @@ import { decOf, decQuotient, MAX_SAFE, nextDouble } from "./decimal.js";
 import { type ItemNode, itemNode } from "./matrix.js";
 import { numOf } from "./json.js";
 import { INT64_MAX, INT64_MIN, isInt64, type Item, type Json, type Num, type NumericSchema, type ObjectSchema, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
-import { ANY_VALUES, baseValue, choices, duplicated, keyOf, nonMember, objectOf, otherThanConst, padded, selects, undeclaredName, validValues } from "./values.js";
+import { ANY_VALUES, baseValue, choices, duplicated, keyOf, lonePatterns, nonMember, objectOf, otherThanConst, padded, selects, undeclaredName, validValues } from "./values.js";
 import { enter, fits, holds, NO_WAY, type Way } from "./depth.js";
 
 /**
@@ -185,7 +185,7 @@ export function validGen(schema: Schema, way: Way = NO_WAY): Gen {
           gen: validGen(property.schema, here),
           required: schema.required.includes(property.name),
         }));
-      for (const entry of schema.patternProperties ?? []) {
+      for (const entry of lonePatterns(schema)) {
         if (fits(entry.schema, here)) fields.push({ name: entry.sample, gen: validGen(entry.schema, here), required: false });
       }
       const judged = schema.additionalProperties;
@@ -323,7 +323,7 @@ function ownViolations(schema: Schema, way: Way = NO_WAY): Array<{ keyword: stri
       const under = (name: string, judging: Schema): void => {
         for (const inner of ownViolations(judging, here)) out.push({ keyword: inner.keyword, gen: withField(name, inner.gen), at: `${propertySuffix(name)}${inner.at ?? ""}` });
       };
-      for (const entry of schema.patternProperties ?? []) {
+      for (const entry of lonePatterns(schema)) {
         if (holds(entry.schema, here)) under(entry.sample, entry.schema);
       }
       const judged = schema.additionalProperties;

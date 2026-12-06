@@ -62,6 +62,13 @@ input:
         patternProperties:
           "^x-": { type: string, minLength: 1 }
           "^_": { type: integer, minimum: 0 }
+    shared:
+      required: false
+      schema:
+        type: object
+        patternProperties:
+          "^x-": { type: string, minLength: 1 }
+          "^x-n": { type: string, maxLength: 2 }
     strict:
       required: false
       schema:

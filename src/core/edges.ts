@@ -1,9 +1,10 @@
 import { decOf, MAX_SAFE } from "./decimal.js";
-import { findViolation } from "./judge.js";
-import { parsePattern, type RegexAlt, type RegexNode } from "./regex.js";
+import { findViolation, isWellFormed } from "./judge.js";
+import { compilePattern, parsePattern, type RegexAlt, type RegexNode } from "./regex.js";
 import { numOf, toText } from "./json.js";
-import { INT64_MAX, INT64_MIN, isInt64, type Json, type NumericSchema, type Schema, type StringSchema } from "./schema.js";
-import { baseValue, type Choice, choices } from "./values.js";
+import { INT64_MAX, INT64_MIN, isInt64, type Json, type NumericSchema, type ObjectSchema, type Schema, type StringSchema } from "./schema.js";
+import { baseValue, type Choice, choices, withProperty } from "./values.js";
+import { enter, holds, NO_WAY } from "./depth.js";
 
 type Candidate = [kind: string, value: Json];
 
@@ -311,6 +312,28 @@ function numericCandidates(schema: NumericSchema): Candidate[] {
   return out;
 }
 
+/**
+ * Objects with one property whose name is at an edge of a pattern of `patternProperties`. The value of the property is one that the
+ * schema of the pattern and the judgement of a property outside the patterns treat differently, so that the verdict tells which of
+ * the two judged the name. A name that `properties` declares or that a second pattern matches is left out.
+ */
+function patternedObjects(schema: ObjectSchema): Candidate[] {
+  const patterns = schema.patternProperties ?? [];
+  const rest = schema.additionalProperties;
+  const outside = (value: Json): boolean => rest === undefined || (rest !== false && findViolation(rest, value) === null);
+  return patterns.flatMap((entry, index): Candidate[] => {
+    if (!holds(entry.schema, enter(NO_WAY, schema))) return [];
+    const differing = choices(entry.schema).find((choice) => choice.valid !== outside(choice.value));
+    if (differing === undefined) return [];
+    const others = patterns.filter((other) => other !== entry).map((other) => compilePattern(other.pattern));
+    return patternCandidates(entry.pattern)
+      .map(([, text]) => text as string)
+      .filter((name) => name !== "" && name !== "__proto__" && isWellFormed(name))
+      .filter((name) => !schema.properties.some((property) => property.name === name) && !others.some((other) => other.test(name)))
+      .map((name, at): Candidate => [`pattern-${index + 1}:name-${at + 1}`, withProperty(schema, name, differing.value)]);
+  });
+}
+
 function candidates(schema: Schema): Candidate[] {
   switch (schema.type) {
     case "any":
@@ -334,7 +357,7 @@ function candidates(schema: Schema): Candidate[] {
     case "array":
       return [["object", {}]];
     case "object":
-      return [["array", []]];
+      return [["array", []], ...patternedObjects(schema)];
     case "anyOf":
     case "oneOf":
       return [];
@@ -368,7 +391,10 @@ export function edgeChoices(schema: Schema): Choice[] {
     seen.add(key);
     const violation = findViolation(schema, value);
     if (violation === null) out.push({ kind, value, valid: true });
-    else if (violation.keyword === "type" || probed(schema).includes(violation.keyword)) out.push({ kind, value, valid: false, keyword: violation.keyword });
+    // A candidate of an object holds one property beside its base value, and the violation is the one of that property.
+    else if (violation.keyword === "type" || schema.type === "object" || probed(schema).includes(violation.keyword)) {
+      out.push({ kind, value, valid: false, keyword: violation.keyword, ...(violation.at === "" ? {} : { at: violation.at }) });
+    }
   }
   return out;
 }
