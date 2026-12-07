@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { LANGS, runOperation } from "../src/core/operations.js";
@@ -39,6 +39,58 @@ describe("runOperation with a platform", () => {
 
     expect(first.size).toBeGreaterThan(0);
     expect(second).toEqual(first);
+  });
+});
+
+const STARTERS = [
+  { lang: "typescript", platform: "aws-lambda", starter: "users.create.aws-lambda.handler.ts" },
+  { lang: "python", platform: "azure-functions", starter: "users_create_azure_functions_handler.py" },
+  { lang: "java", platform: "google-cloud-functions", starter: "main/java/apitool/handlers/UsersCreateGoogleCloudFunctionsHandler.java" },
+] as const;
+
+/** A folder with the spec of users.create registered, and the arguments that name it for `lang` and `platform`. */
+async function usersCreate(lang: string, platform: Platform): Promise<{ out: string; args: Record<string, unknown> }> {
+  const dir = mkdtempSync(join("build", "tmp", "starter-")).replaceAll("\\", "/");
+  const specDir = `${dir}/specs`;
+  await runOperation("register_endpoint", { spec: fixtureText("users.create"), spec_dir: specDir });
+  return { out: `${dir}/out`, args: { endpoint: "users.create", lang, platform, out: `${dir}/out`, spec_dir: specDir } };
+}
+
+describe("runOperation generate_stubs with a platform", () => {
+  it.each(STARTERS)("lists the $lang starter file of $platform last on a first run", async ({ lang, platform, starter }) => {
+    const { out, args } = await usersCreate(lang, platform);
+
+    const result = await runOperation("generate_stubs", args);
+
+    expect({ last: (result.files as string[]).at(-1), kept: result.kept }).toEqual({ last: `${out}/${starter}`, kept: undefined });
+  });
+
+  it.each(STARTERS)("keeps an edited $lang starter file of $platform on a second run", async ({ lang, platform, starter }) => {
+    const { out, args } = await usersCreate(lang, platform);
+    await runOperation("generate_stubs", args);
+    writeFileSync(`${out}/${starter}`, "edited");
+
+    const result = await runOperation("generate_stubs", args);
+
+    expect({ kept: result.kept, listed: (result.files as string[]).includes(`${out}/${starter}`), content: readFileSync(`${out}/${starter}`, "utf8") }).toEqual({
+      kept: [`${out}/${starter}`],
+      listed: false,
+      content: "edited",
+    });
+  });
+});
+
+describe("runOperation verify with a platform", () => {
+  it.each([
+    { name: "an edited starter file", change: (path: string) => writeFileSync(path, "edited") },
+    { name: "no starter file", change: (path: string) => rmSync(path) },
+  ])("returns a match with $name", async ({ change }) => {
+    const { out, args } = await usersCreate("typescript", "aws-lambda");
+    await runOperation("generate_stubs", args);
+    await runOperation("generate_tests", args);
+    change(`${out}/users.create.aws-lambda.handler.ts`);
+
+    expect(await runOperation("verify", args)).toEqual({ match: true, differences: [] });
   });
 });
 

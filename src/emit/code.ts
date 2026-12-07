@@ -31,6 +31,8 @@ export interface Emitter {
   tests(spec: import("../core/schema.js").Spec, patterns: string): GeneratedFile[];
   /** The handler of `platform`, which calls the validation code. */
   handler(spec: import("../core/schema.js").Spec, platform: import("../core/schema.js").Platform): GeneratedFile[];
+  /** The starter file of `platform`: the entry point that the developer edits, with a callback for each response. */
+  starter(spec: import("../core/schema.js").Spec, platform: import("../core/schema.js").Platform): GeneratedFile[];
   /** The tests of the handler of `platform`, and the request case file that `requests` holds. */
   handlerTests(spec: import("../core/schema.js").Spec, platform: import("../core/schema.js").Platform, requests: string): GeneratedFile[];
 }

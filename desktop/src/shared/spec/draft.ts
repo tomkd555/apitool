@@ -17,7 +17,7 @@ export type FormName = (typeof FORMS)[number]
 export const LOCATIONS = ['path', 'query', 'header', 'cookie', 'body'] as const
 export type Location = (typeof LOCATIONS)[number]
 
-export const PLATFORMS = ['aws-lambda', 'azure-functions'] as const
+export const PLATFORMS = ['aws-lambda', 'azure-functions', 'google-cloud-functions'] as const
 export type Platform = (typeof PLATFORMS)[number]
 
 export const METHODS = ['GET', 'PUT', 'POST', 'DELETE', 'OPTIONS', 'HEAD', 'PATCH', 'TRACE', 'QUERY'] as const

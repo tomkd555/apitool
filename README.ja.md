@@ -14,7 +14,8 @@ API の入出力仕様（YAML）から、仕様書・バリデーションコー
 
 * YAML で書いた仕様ファイル 1 つから、仕様書、型定義、テストコードを一括で生成します。
 * TypeScript、Python、Java に対応しています。
-* AWS Lambda と Azure Functions のハンドラーも生成します。ハンドラーは HTTP リクエストをバリデーションコードに渡し、仕様に定義したレスポンスを返します。
+* AWS Lambda、Azure Functions、Google Cloud Run functions のハンドラーも生成します。ハンドラーは HTTP リクエストをバリデーションコードに渡し、仕様に定義したレスポンスを返します。
+* ハンドラーと一緒に、スターターファイルも出力します。スターターファイルは、入力のバリデーションを組み込んだプラットフォームのエントリーポイントで、レスポンスごとに空のコールバックがあります。開発者は、このファイルからエンドポイントの処理を書き始められます。
 * PICT（組合せテストツール）を利用して、どの 2 つの入力項目についても値の組合せをすべて網羅するテストを自動生成します（`combination: 3` では 3 項目の組合せ）。
 * 生成されるテストでは、データ型、`format`、正規表現の `pattern` ごとの境界値（2月29日、対になっていないサロゲートなど）も、入力値と出力値に使います。
 * Claude Code や Codex から、MCP で利用できます。
@@ -81,14 +82,14 @@ apitool generate-tests --endpoint users.create --lang typescript --out ./generat
 
 ### 3. サーバーレスのハンドラーの生成
 
-`generate-stubs` と `generate-tests` に、`--platform` で `aws-lambda` または `azure-functions` を指定します。
+`generate-stubs` と `generate-tests` に、`--platform` で `aws-lambda`、`azure-functions`、`google-cloud-functions` のいずれかを指定します。
 
 ```bash
 apitool generate-stubs --endpoint users.create --lang typescript --platform aws-lambda --out ./generated
 apitool generate-tests --endpoint users.create --lang typescript --platform aws-lambda --out ./generated
 ```
 
-このとき、`generate-stubs` は `generated/users.create.aws-lambda.ts` も出力します。`generate-tests` は、`generated/users.create.aws-lambda.test.ts` も出力します。リクエストケースファイル `generated/users.create.requests.json` も、`generate-tests` が出力します。ただし、レスポンスのボディを返すコールバックは、開発者が記述します。
+このとき、`generate-stubs` は、ハンドラー `generated/users.create.aws-lambda.ts` とスターターファイル `generated/users.create.aws-lambda.handler.ts` も出力します。`generate-tests` は、`generated/users.create.aws-lambda.test.ts` も出力します。リクエストケースファイル `generated/users.create.requests.json` も、`generate-tests` が出力します。レスポンスのボディを返すコールバックは、開発者がスターターファイルに記述します。`generate-stubs` をもう一度実行しても、スターターファイルは上書きされません。
 
 仕様ファイルにキー `language` と `platform` を記述すると、`--lang` と `--platform` を省略できます。
 
@@ -121,11 +122,11 @@ claude mcp add apitool -- apitool mcp
 
 生成されるコードは、言語ごとに次のライブラリを使います。
 
-| 言語 | バリデーションと型定義のライブラリ | テストのライブラリ | AWS Lambda のハンドラーが使うライブラリ | Azure Functions のハンドラーが使うライブラリ |
-| ----- | ----- | ----- | ----- | ----- |
-| **TypeScript** | Zod 4.6+ | Vitest / fast-check | @types/aws-lambda 8.10.164 | @azure/functions 4.17.1 |
-| **Python** | Pydantic 2 | pytest / Hypothesis | Pydantic 2 | azure-functions 2.4.0 |
-| **Java** | Jakarta Validation / Jackson 3 | JUnit 6 | aws-lambda-java-core 1.4.1 | azure-functions-java-library 3.3.0 |
+| 言語 | バリデーションと型定義のライブラリ | テストのライブラリ | AWS Lambda のハンドラーが使うライブラリ | Azure Functions のハンドラーが使うライブラリ | Google Cloud Run functions のハンドラーが使うライブラリ |
+| ----- | ----- | ----- | ----- | ----- | ----- |
+| **TypeScript** | Zod 4.6+ | Vitest / fast-check | @types/aws-lambda 8.10.164 | @azure/functions 4.17.1 | @google-cloud/functions-framework 5.0.5 |
+| **Python** | Pydantic 2 | pytest / Hypothesis | Pydantic 2 | azure-functions 2.4.0 | functions-framework 3.10.3 |
+| **Java** | Jakarta Validation / Jackson 3 | JUnit 6 | aws-lambda-java-core 1.4.1 | azure-functions-java-library 3.3.0 | functions-framework-api 2.0.2 |
 
 ## 開発
 

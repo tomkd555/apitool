@@ -24,7 +24,7 @@ const RUNNERS = {
       JSON.stringify({
         testRunner: "vitest",
         plugins: ["@stryker-mutator/vitest-runner"],
-        mutate: ["*.validator.ts", "*.aws-lambda.ts", "*.azure-functions.ts"],
+        mutate: ["*.validator.ts", "*.aws-lambda.ts", "*.azure-functions.ts", "*.google-cloud-functions.ts"],
         reporters: ["json"],
         jsonReporter: { fileName: "reports/mutation.json" },
         tempDirName: ".stryker-tmp",
@@ -49,7 +49,7 @@ const RUNNERS = {
   python() {
     const dir = generated("python");
     const files = readdirSync(dir);
-    const modules = files.filter((name) => /_(validator|aws_lambda|azure_functions)\.py$/.test(name) && !name.startsWith("test_"));
+    const modules = files.filter((name) => /_(validator|aws_lambda|azure_functions|google_cloud_functions)\.py$/.test(name) && !name.startsWith("test_"));
     const patterns = files.filter((name) => name.endsWith(".patterns.json") || name.endsWith(".requests.json"));
     const list = (names) => `[${names.map((name) => JSON.stringify(name)).join(", ")}]`;
     // mutmut names each test of a mutation in its own argument, and pytest resolves the arguments one at a time.
@@ -95,7 +95,7 @@ timeout_constant = 20.0
 timeout_multiplier = 15.0
 `,
     );
-    const uv = ["run", "--no-project", "--with", "mutmut", "--with", "pydantic", "--with", "azure-functions", "--with", "hypothesis", "--with", "pytest"];
+    const uv = ["run", "--no-project", "--with", "mutmut", "--with", "pydantic", "--with", "azure-functions", "--with", "functions-framework", "--with", "hypothesis", "--with", "pytest"];
     run("uv", [...uv, "mutmut", "run"], { cwd: dir });
     const listing = execFileSync("uv", [...uv, "mutmut", "results", "--all", "true"], { cwd: dir, encoding: "utf8" });
     const results = { killed: "detected", "caught by type check": "detected", survived: "undetected", "no tests": "no coverage", timeout: "timeout" };

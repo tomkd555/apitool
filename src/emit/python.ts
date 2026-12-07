@@ -5,7 +5,7 @@ import { bodyForm, camelName, type Definition, definitionSchema, isInt64, type I
 import { outputRows, whenValue } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
-import { handlerFiles, handlerTestFiles } from "./python-handler.js";
+import { handlerFiles, handlerTestFiles, starterFiles } from "./python-handler.js";
 
 /** A Python string literal. JSON escapes are also Python escapes. */
 export const quote = (text: string): string => JSON.stringify(text);
@@ -1080,7 +1080,6 @@ function testFile(spec: Spec): GeneratedFile {
   const hasIntegers = plan.items.some(({ gen }) => usesGen(gen, "int"));
 
   w.line(header(spec));
-  w.line(`"""Tests of the validator of ${spec.endpoint}."""`);
   w.line();
   const validator = validatorFile(spec).content;
   // A validator with a nullable schema reads the nullable names of the model.
@@ -1131,12 +1130,10 @@ def ${helper}(`)).map((entry) =>
   if (uses("dateTime")) w.block(STRATEGY_HELPERS.dateTimes);
   if (uses("uuid")) w.block(STRATEGY_HELPERS.uuids);
   if (uses("date") || uses("dateTime") || uses("uuid")) w.line();
-  w.line("# Valid values of each item.");
   w.line("ITEMS = {");
   for (const { item, gen } of plan.items) w.line(`    ${quote(item.name)}: ${strategy(gen, "    ")},`);
   w.line("}");
   w.line();
-  w.line("# Inputs that meet the constraints of every item.");
   w.line("VALID_INPUT = st.fixed_dictionaries(");
   w.line("    {");
   for (const location of spec.locations) {
@@ -1190,7 +1187,7 @@ def ${helper}(`)).map((entry) =>
   }
   if (hasIntegers) {
     w.line("def _as_floats(value):");
-    w.line('    """Return ``value`` with every integer written as a float: 1 and 1.0 are the same JSON number."""');
+    w.line("    # 1 and 1.0 are the same JSON number.");
     w.line("    if isinstance(value, bool):");
     w.line("        return value");
     w.line("    if isinstance(value, int):");
@@ -1208,7 +1205,7 @@ def ${helper}(`)).map((entry) =>
     w.line("    return value");
     w.line().line();
   }
-  w.line("# The patterns whose input no earlier pattern holds: the same input gets the same verdict.");
+  w.line("# The same input gets the same verdict.");
   w.line('_FIRST = {json.dumps(pattern["input"]): pattern for pattern in reversed(PATTERNS)}');
   w.line('DECIDED = [pattern for pattern in PATTERNS if _FIRST[json.dumps(pattern["input"])] is pattern]');
   w.line().line();
@@ -1218,7 +1215,6 @@ def ${helper}(`)).map((entry) =>
   if (hasIntegers) {
     w.line().line();
     w.line("def _integers(value, place=()):");
-    w.line('    """Return the integers in ``value`` by their place."""');
     w.line("    if type(value) is int:");
     w.line("        return {place: value}");
     w.line("    if isinstance(value, (list, dict)):");
@@ -1226,8 +1222,8 @@ def ${helper}(`)).map((entry) =>
     w.line("        return {found: number for key, item in pairs for found, number in _integers(item, (*place, key)).items()}");
     w.line("    return {}");
     w.line().line();
-    w.line("# The patterns whose input holds an integer that the first pattern lacks at its place: the first pattern shows");
-    w.line("# each integer it shares with them as a float, and the input of a pattern without integers stays as it is.");
+    w.line("# The first pattern shows each integer it shares with the others as a float, and the input of a pattern without");
+    w.line("# integers stays as it is.");
     w.line('FIRST_INTEGERS = _integers(DECIDED[0]["input"])');
     w.line('INTEGER_PATTERNS = [pattern for pattern in DECIDED if _integers(pattern["input"]).items() - FIRST_INTEGERS.items() or pattern is DECIDED[0] and FIRST_INTEGERS]');
     w.line().line();
@@ -1303,14 +1299,13 @@ def ${helper}(`)).map((entry) =>
   }
   if (outputs.length > 0) {
     w.line().line();
-    w.line("# Values for the Output data types: the id, the data type, the value and whether the spec accepts it.");
+    w.line("# The id, the data type, the value and whether the spec accepts the value.");
     w.line("OUTPUTS = [");
     for (const row of outputs) w.line(`    (${quote(row.id)}, ${quote(row.target)}, ${literal(row.value)}, ${row.expected === "accept" ? "True" : "False"}),`);
     w.line("]");
     w.line(`OUTPUT_TYPES = {${[...outputTypes].map(([target, type]) => `${quote(target)}: ${type}`).join(", ")}}`);
     w.line().line();
     w.line("def _accepts(output, value):");
-    w.line('    """Return whether the Output data type ``output`` takes ``value``."""');
     w.line("    try:");
     w.line("        if isinstance(output, type) and issubclass(output, BaseModel):");
     w.line("            output.model_validate(value)");
@@ -1326,7 +1321,6 @@ def ${helper}(`)).map((entry) =>
   }
   if (checks.length > 0) {
     w.line().line();
-    w.line("# Values each check of the validator refuses, with the cause it reports.");
     w.line("REFUSALS = [");
     for (const { id, call, value, cause } of checks) {
       if (cause !== undefined) w.line(`    (${quote(id)}, ${call}, ${value}, ${quote(cause)}),`);
@@ -1353,5 +1347,6 @@ export const pythonEmitter: Emitter = {
   stubs: (spec) => [validatorFile(spec)],
   tests: (spec, patterns) => [testFile(spec), { path: `${spec.endpoint}.patterns.json`, content: patterns }],
   handler: handlerFiles,
+  starter: starterFiles,
   handlerTests: handlerTestFiles,
 };

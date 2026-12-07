@@ -55,16 +55,20 @@ function className(endpoint: string): string {
     .join('')
 }
 
-const PLATFORM_CLASS = { 'aws-lambda': 'AwsLambda', 'azure-functions': 'AzureFunctions' } as const
+const PLATFORM_CLASS = { 'aws-lambda': 'AwsLambda', 'azure-functions': 'AzureFunctions', 'google-cloud-functions': 'GoogleCloudFunctions' } as const
 
-/** The handler module of a platform in one language, as the core names it. */
+/** The handler module of a platform in one language and the starter file after it, as the core names them. */
 function handlerFiles(lang: Lang, platform: Platform, endpoint: string, root: string): string[] {
-  if (lang === 'typescript') return [`${root}/typescript/${endpoint}.${platform}.ts`]
-  if (lang === 'python') return [`${root}/python/${endpoint.replaceAll('.', '_')}_${platform.replaceAll('-', '_')}.py`]
-  return [`${root}/java/main/java/apitool/generated/${className(endpoint)}${PLATFORM_CLASS[platform]}.java`]
+  if (lang === 'typescript') return [`${root}/typescript/${endpoint}.${platform}.ts`, `${root}/typescript/${endpoint}.${platform}.handler.ts`]
+  if (lang === 'python') {
+    const module = `${endpoint.replaceAll('.', '_')}_${platform.replaceAll('-', '_')}`
+    return [`${root}/python/${module}.py`, `${root}/python/${module}_handler.py`]
+  }
+  const owner = `${className(endpoint)}${PLATFORM_CLASS[platform]}`
+  return [`${root}/java/main/java/apitool/generated/${owner}.java`, `${root}/java/main/java/apitool/handlers/${owner}Handler.java`]
 }
 
-/** The handler test and the request case file in one language; the case file is shared by both platforms. */
+/** The handler test and the request case file in one language; the case file is shared by every platform. */
 function handlerTestFiles(lang: Lang, platform: Platform, endpoint: string, root: string): string[] {
   if (lang === 'typescript') return [`${root}/typescript/${endpoint}.${platform}.test.ts`, `${root}/typescript/${endpoint}.requests.json`]
   if (lang === 'python') {

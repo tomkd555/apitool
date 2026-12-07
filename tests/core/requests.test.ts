@@ -128,6 +128,9 @@ describe("handlerProblems", () => {
     { name: "a header name with an at sign", platform: "aws-lambda", template: "/s", items: headerItems("X@Y"), expected: [problem("input.header.X@Y", "X@Y")] },
     { name: "the later of two header names that differ in case", platform: "aws-lambda", template: "/s", items: headerItems("X-Id", "x-id"), expected: [problem("input.header.x-id", "x-id")] },
     { name: "the method TRACE for Azure Functions", platform: "azure-functions", method: "TRACE", template: "/s", items: headerItems("X-Id"), expected: [problem("method", "TRACE")] },
+    { name: "a path with a space for Google Cloud Run functions", platform: "google-cloud-functions", template: "/a b/{a}", items: pathItem("a"), expected: [problem("path", "outside {name}")] },
+    { name: "a path with a letter outside ASCII for Google Cloud Run functions", platform: "google-cloud-functions", template: "/あ/{a}", items: pathItem("a"), expected: [problem("path", "outside {name}")] },
+    { name: "a path that repeats a name for Google Cloud Run functions", platform: "google-cloud-functions", template: "/s/{a}/t/{a}", items: pathItem("a"), expected: [problem("path", "{a}")] },
     { name: "a body of a GET endpoint for Azure Functions", platform: "azure-functions", method: "GET", template: "/s", items: bodyItem, expected: [{ code: "spec_format", location: "input.body", message: expect.any(String) }] },
     { name: "a body of a HEAD endpoint for Azure Functions", platform: "azure-functions", method: "HEAD", template: "/s", items: bodyItem, expected: [{ code: "spec_format", location: "input.body", message: expect.any(String) }] },
   ])("returns the problem of $name", ({ platform, method, template, items, expected }) => {
@@ -143,6 +146,12 @@ describe("handlerProblems", () => {
     { name: "a body of a GET endpoint for AWS Lambda", platform: "aws-lambda", method: "GET", template: "/s", items: bodyItem },
     { name: "a GET endpoint without a body for Azure Functions", platform: "azure-functions", method: "GET", template: "/s", items: headerItems("X-Id") },
     { name: "a body of a POST endpoint for Azure Functions", platform: "azure-functions", template: "/s", items: bodyItem },
+    { name: "a path with a space for AWS Lambda", platform: "aws-lambda", template: "/a b/{a}", items: pathItem("a") },
+    { name: "a path with a colon after a name for Google Cloud Run functions", platform: "google-cloud-functions", template: "/s/{a}:run", items: pathItem("a") },
+    { name: "a path that repeats a name for AWS Lambda", platform: "aws-lambda", template: "/s/{a}/t/{a}", items: pathItem("a") },
+    { name: "a path with two names for Google Cloud Run functions", platform: "google-cloud-functions", template: "/s/{a}/t/{b}", items: `${pathItem("a")}${pathItem("b").replace("  path:\n", "")}` },
+    { name: "the method TRACE for Google Cloud Run functions", platform: "google-cloud-functions", method: "TRACE", template: "/s", items: headerItems("X-Id") },
+    { name: "a body of a GET endpoint for Google Cloud Run functions", platform: "google-cloud-functions", method: "GET", template: "/s", items: bodyItem },
   ])("returns no problem for $name", ({ platform, method, template, items }) => {
     expect(requests.handlerProblems(specOf(template, items, method), platform)).toEqual([]);
   });

@@ -109,7 +109,7 @@ describe('standInFiles', () => {
   })
 
   describe('with a platform', () => {
-    const withPlatform = (platform: 'aws-lambda' | 'azure-functions', patch: Partial<GenerateRequest>): GenerateRequest =>
+    const withPlatform = (platform: 'aws-lambda' | 'azure-functions' | 'google-cloud-functions', patch: Partial<GenerateRequest>): GenerateRequest =>
       request({ yaml: toYaml({ ...emptyDraft(), endpoint: 'users.create', platform }), documents: false, ...patch })
 
     it.each([
@@ -120,6 +120,7 @@ describe('standInFiles', () => {
         expected: [
           `${root}/typescript/users.create.validator.ts`,
           `${root}/typescript/users.create.aws-lambda.ts`,
+          `${root}/typescript/users.create.aws-lambda.handler.ts`,
           `${root}/typescript/users.create.validator.test.ts`,
           `${root}/typescript/users.create.patterns.json`,
           `${root}/typescript/users.create.aws-lambda.test.ts`,
@@ -133,6 +134,7 @@ describe('standInFiles', () => {
         expected: [
           `${root}/python/users_create_validator.py`,
           `${root}/python/users_create_azure_functions.py`,
+          `${root}/python/users_create_azure_functions_handler.py`,
           `${root}/python/test_users_create_validator.py`,
           `${root}/python/users.create.patterns.json`,
           `${root}/python/test_users_create_azure_functions.py`,
@@ -146,6 +148,7 @@ describe('standInFiles', () => {
         expected: [
           `${root}/java/main/java/apitool/generated/UsersCreateValidator.java`,
           `${root}/java/main/java/apitool/generated/UsersCreateAwsLambda.java`,
+          `${root}/java/main/java/apitool/handlers/UsersCreateAwsLambdaHandler.java`,
           `${root}/java/test/java/apitool/generated/UsersCreateValidatorTest.java`,
           `${root}/java/test/resources/apitool/generated/users.create.patterns.json`,
           `${root}/java/test/java/apitool/generated/UsersCreateAwsLambdaTest.java`,
@@ -159,10 +162,25 @@ describe('standInFiles', () => {
         expected: [
           `${root}/java/main/java/apitool/generated/UsersCreateValidator.java`,
           `${root}/java/main/java/apitool/generated/UsersCreateAzureFunctions.java`,
+          `${root}/java/main/java/apitool/handlers/UsersCreateAzureFunctionsHandler.java`,
           `${root}/java/test/java/apitool/generated/UsersCreateValidatorTest.java`,
           `${root}/java/test/resources/apitool/generated/users.create.patterns.json`,
           `${root}/java/test/java/apitool/generated/UsersCreateAzureFunctionsTest.java`,
           `${root}/java/test/resources/apitool/generated/users.create.requests.json`
+        ]
+      },
+      {
+        name: 'typescript_google_cloud_functions',
+        platform: 'google-cloud-functions' as const,
+        lang: 'typescript' as const,
+        expected: [
+          `${root}/typescript/users.create.validator.ts`,
+          `${root}/typescript/users.create.google-cloud-functions.ts`,
+          `${root}/typescript/users.create.google-cloud-functions.handler.ts`,
+          `${root}/typescript/users.create.validator.test.ts`,
+          `${root}/typescript/users.create.patterns.json`,
+          `${root}/typescript/users.create.google-cloud-functions.test.ts`,
+          `${root}/typescript/users.create.requests.json`
         ]
       }
     ])('lists the handler files after the validator files for $name', ({ platform, lang, expected }) => {
@@ -173,7 +191,11 @@ describe('standInFiles', () => {
       {
         name: 'validators_only',
         patch: { tests: false },
-        expected: [`${root}/typescript/users.create.validator.ts`, `${root}/typescript/users.create.aws-lambda.ts`]
+        expected: [
+          `${root}/typescript/users.create.validator.ts`,
+          `${root}/typescript/users.create.aws-lambda.ts`,
+          `${root}/typescript/users.create.aws-lambda.handler.ts`
+        ]
       },
       {
         name: 'tests_only',

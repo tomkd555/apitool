@@ -9,7 +9,7 @@ export const METHODS = ["GET", "PUT", "POST", "DELETE", "OPTIONS", "HEAD", "PATC
 export const LANGS = ["typescript", "python", "java"] as const;
 export type Lang = (typeof LANGS)[number];
 
-export const PLATFORMS = ["aws-lambda", "azure-functions"] as const;
+export const PLATFORMS = ["aws-lambda", "azure-functions", "google-cloud-functions"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
 /** A number of a JSON text. An integer whose digits the JSON text of a double would change is a bigint; `numOf` in `json.ts` gives that form. */
