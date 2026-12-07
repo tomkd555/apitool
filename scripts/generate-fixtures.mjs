@@ -1,9 +1,9 @@
-// Registers every fixture spec and generates its code, and the handlers of both platforms, for each listed language into build/generated.
+// Registers every fixture spec and generates its code, and the handlers of every platform, for each listed language into build/generated.
 // Usage: node scripts/generate-fixtures.mjs <typescript|python|java>...
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { runOperation } from "../dist/core/operations.js";
 
-const PLATFORMS = ["aws-lambda", "azure-functions"];
+const PLATFORMS = ["aws-lambda", "azure-functions", "google-cloud-functions"];
 const langs = process.argv.slice(2);
 const specDir = "build/generated/specs";
 const out = (lang) => `build/generated/${lang}`;

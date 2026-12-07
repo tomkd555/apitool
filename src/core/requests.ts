@@ -81,6 +81,18 @@ export function handlerProblems(spec: Spec, platform: Platform): ErrorItem[] {
       problems.push({ code: "spec_format", message: 'Leave "body" out of a GET or HEAD endpoint for an Azure Functions handler.', location: "input.body" });
     }
   }
+  if (platform === "google-cloud-functions") {
+    // The handler matches the path of a request with one group for each {name}, which no second group can share.
+    const names = Array.from(spec.path.matchAll(/\{([^{}]*)\}/g), (match) => match[1]);
+    const repeated = names.find((name, index) => names.indexOf(name) !== index);
+    if (repeated !== undefined) {
+      problems.push({ code: "spec_format", message: `Write {${repeated}} once in "path" for a Google Cloud Run functions handler.`, location: "path" });
+    }
+    // The handler compares the path as the client sends it with the text outside the names, and a client sends these characters as they are.
+    if (!/^[A-Za-z0-9\-._~!$&'()*+,;=:@/]*$/.test(spec.path.replace(/\{[^{}]*\}/g, ""))) {
+      problems.push({ code: "spec_format", message: `Write the text of "path" outside {name} with letters, digits and "-._~!$&'()*+,;=:@/" for a Google Cloud Run functions handler.`, location: "path" });
+    }
+  }
   const add = (item: Item, message: string): void => {
     problems.push({ code: "spec_format", message, location: `input.${item.location}.${item.name}` });
   };

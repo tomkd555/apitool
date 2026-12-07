@@ -20,7 +20,11 @@ if (lang === "typescript") {
   npx("tsc", "-p", `${dir}/tsconfig.json`);
   npx("vitest", "run", "--root", dir);
 } else if (lang === "python") {
-  run("uv", ["run", "--no-project", "--with", "pydantic", "--with", "azure-functions", "--with", "hypothesis", "--with", "pytest", "pytest", dir, "-q", "-p", "no:cacheprovider"]);
+  const uv = ["run", "--no-project", "--with", "pydantic", "--with", "azure-functions", "--with", "functions-framework", "--with", "hypothesis", "--with", "pytest"];
+  run("uv", [...uv, "pytest", dir, "-q", "-p", "no:cacheprovider"]);
+  // No test imports a starter file, so each one is imported here.
+  const importAll = "import importlib, pathlib, sys; sys.path.insert(0, sys.argv[1]); [importlib.import_module(path.stem) for path in sorted(pathlib.Path(sys.argv[1]).glob('*_handler.py'))]";
+  run("uv", [...uv, "python", "-c", importAll, dir]);
 } else if (lang === "java") {
   run("node", ["scripts/java-build.mjs", "test"]);
 } else {

@@ -83,7 +83,8 @@ const OUTPUT_SCHEMAS: Record<OperationName, JsonSchema> = {
     rows: { type: "array", items: rowSchema },
     check: checkSchema,
   }),
-  generate_stubs: filesResult,
+  // `kept` is present when a starter file existed and stayed as it was.
+  generate_stubs: { type: "object", properties: { files: strings, kept: strings }, required: ["files"] },
   generate_tests: filesResult,
   verify: result({ match: { type: "boolean" }, differences: strings }),
 };

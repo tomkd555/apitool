@@ -1,5 +1,5 @@
 import { toText } from "./json.js";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, posix } from "node:path";
 import type { Emitter, GeneratedFile } from "../emit/code.js";
 import { documentFiles, type Endpoint } from "../emit/docs.js";
@@ -48,7 +48,7 @@ export const OPERATIONS = {
   generate_stubs: {
     args: ["endpoint", "lang", "platform", "out"],
     writes: true,
-    summary: "write the validation code and the Output type definitions, and the handler of a platform",
+    summary: "write the validation code and the Output type definitions, and for a platform its handler and, where the file is absent, the starter file",
   },
   generate_tests: {
     args: ["endpoint", "lang", "platform", "out"],
@@ -69,7 +69,7 @@ export const ARG_HELP: Record<ArgName, string> = {
   spec: "content of the spec file, as a YAML string",
   endpoint: "identifier of the endpoint",
   lang: "one of typescript, python and java (default: the language of the spec)",
-  platform: "one of aws-lambda and azure-functions (default: the platform of the spec)",
+  platform: "one of aws-lambda, azure-functions and google-cloud-functions (default: the platform of the spec)",
   out: "directory to write the generated files to",
   offset: "number of entries to skip from the start of the list (default: 0)",
   limit: "maximum number of entries to return (default: 100)",
@@ -195,6 +195,18 @@ function writeFiles(out: string, files: GeneratedFile[]): string[] {
   });
 }
 
+/** Writes each of `files` that does not exist yet. `kept` holds the paths of the files that exist, which stay as they are. */
+function writeAbsent(out: string, files: GeneratedFile[]): { written: string[]; kept: string[] } {
+  const written: string[] = [];
+  const kept: string[] = [];
+  for (const file of files) {
+    const path = under(out, file.path);
+    if (existsSync(path)) kept.push(path);
+    else written.push(...writeFiles(out, [file]));
+  }
+  return { written, kept };
+}
+
 function describeMissing(missing: Missing): string {
   if (missing.type === "row") return `The row "${missing.row}" has no test pattern.`;
   if (missing.type === "accept") {
@@ -295,7 +307,11 @@ export async function runOperation(name: OperationName, raw: Record<string, unkn
     case "generate_stubs": {
       const spec = loadSpec(args.spec_dir, args.endpoint);
       const { lang, platform } = resolveTarget(args, spec);
-      return { files: writeFiles(args.out, stubFiles(spec, lang, platform)) };
+      const files = writeFiles(args.out, stubFiles(spec, lang, platform));
+      if (platform === undefined) return { files };
+      // The developer edits the starter file, so a run leaves an existing one as it is.
+      const { written, kept } = writeAbsent(args.out, EMITTERS[lang].starter(spec, platform));
+      return { files: [...files, ...written], ...(kept.length > 0 ? { kept } : {}) };
     }
     case "generate_tests": {
       const spec = loadSpec(args.spec_dir, args.endpoint);

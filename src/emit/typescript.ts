@@ -5,7 +5,7 @@ import { bodyForm, definitionSchema, isInt64, type Num, type ObjectSchema, type 
 import { outputRows, whenValue } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
-import { handlerFiles, handlerTestFiles } from "./typescript-handler.js";
+import { handlerFiles, handlerTestFiles, starterFiles } from "./typescript-handler.js";
 
 /** The literal of a JSON value in TypeScript; a bigint takes the suffix `n`. */
 export function quote(value: unknown): string {
@@ -736,7 +736,7 @@ function testFile(spec: Spec): GeneratedFile {
   w.line(root === undefined ? "type Input = Record<string, Record<string, unknown>>;" : "type Input = Record<string, any>;");
   w.line();
   const wide = hasInt64(spec);
-  if (wide) w.block(PARSE_JSON).line();
+  if (wide) w.block(PARSE_JSON.slice(1)).line();
   w.line(`const patterns = ${wide ? "parseJson" : "JSON.parse"}(readFileSync(new URL(${quote(`./${spec.endpoint}.patterns.json`)}, import.meta.url), "utf8")) as Pattern[];`);
   w.line("const settings = { seed: 0, numRuns: 100 };");
   w.line();
@@ -748,14 +748,12 @@ function testFile(spec: Spec): GeneratedFile {
   if (uses("uuid")) w.block(ARBITRARY_HELPERS.uuid);
   if (uses("date") || uses("dateTime") || uses("uuid")) w.line();
 
-  w.line("/** Valid values of each item. */");
   w.line("const items = {");
   for (const { item, gen } of plan.items) {
     w.line(`  ${key(item.name)}: ${arbitrary(gen, "  ")},`);
   }
   w.line("};");
   w.line();
-  w.line("/** Inputs that meet the constraints of every item. */");
   w.line("const validInput: fc.Arbitrary<Input> = fc.record({");
   for (const location of spec.locations) {
     const own = spec.items.filter((item) => item.location === location);
@@ -814,7 +812,7 @@ function testFile(spec: Spec): GeneratedFile {
   w.line("}");
   w.line();
 
-  w.line("/** The patterns whose input no earlier pattern holds: the same input gets the same verdict. */");
+  w.line("// The same input gets the same verdict, so a pattern whose input an earlier pattern holds is left out.");
   w.line("const inputs = new Set<string>();");
   w.line("const decided = patterns.filter((pattern) => {");
   w.line("  // A string and an integer of 64 bits take a mark of their own, so that no two inputs share a key.");
@@ -909,7 +907,6 @@ function testFile(spec: Spec): GeneratedFile {
   w.line("});");
   if (outputs.length > 0) {
     w.line();
-    w.line("/** Values for the Output data types, each with the result the spec gives it. */");
     w.line('const outputs: Array<{ id: string; target: string; value: unknown; expected: "accept" | "reject" }> = [');
     for (const row of outputs) {
       // `"__proto__": value` in an object literal sets the prototype; the computed form defines a key.
@@ -935,5 +932,6 @@ export const typescriptEmitter: Emitter = {
   stubs: (spec) => [validatorFile(spec)],
   tests: (spec, patterns) => [testFile(spec), { path: `${spec.endpoint}.patterns.json`, content: patterns }],
   handler: handlerFiles,
+  starter: starterFiles,
   handlerTests: handlerTestFiles,
 };

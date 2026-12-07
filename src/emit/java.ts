@@ -6,7 +6,7 @@ import { compilePattern, translatePattern } from "../core/regex.js";
 import { bodyForm, camelName, className, type Definition, definitionSchema, INT64_MAX, INT64_MIN, isInt64, type Json, type Num, type ObjectSchema, ROOT, rootItem, type ResponseDef, type Schema, type Spec, type UnionSchema } from "../core/schema.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
-import { handlerFiles, handlerTestFiles } from "./java-handler.js";
+import { handlerFiles, handlerTestFiles, starterFiles } from "./java-handler.js";
 
 const PACKAGE = "apitool.generated";
 const PACKAGE_PATH = "apitool/generated";
@@ -1781,7 +1781,7 @@ const TEST_HELPERS = (wide: boolean): string[] => [
 
 const UNIQUE_HELPERS = [
   "",
-  "    /** Arrays without two equal elements. An array is shorter than its drawn size where the items have fewer values. */",
+  "    /** An array is shorter than its drawn size where the items have fewer values. */",
   "    private static Gen uniqueArrays(Gen item, int min, int max) {",
   "        return random -> {",
   "            ArrayNode array = NODES.arrayNode();",
@@ -2098,7 +2098,6 @@ function testFile(spec: Spec, patterns: string): GeneratedFile {
     w.line(`import ${name};`);
   }
   w.line();
-  w.line(`/** Tests of {@link ${owner}}. */`);
   w.line(`class ${testClass} {`);
   w.line("    private static final long SEED = 0L;");
   w.line("    private static final int RUNS = 100;");
@@ -2107,7 +2106,6 @@ function testFile(spec: Spec, patterns: string): GeneratedFile {
   w.line("    private static final JsonNodeFactory NODES = JsonNodeFactory.instance;");
   w.line(`    private static final String LETTERS = ${quote("abcXYZ019 _-éあ\u{1F600}")};`);
   w.line();
-  w.line("    /** Valid values of each item. */");
   if (plan.items.length === 0) {
     w.line("    private static final Map<String, Gen> ITEMS = Map.of();");
   } else {
@@ -2118,7 +2116,6 @@ function testFile(spec: Spec, patterns: string): GeneratedFile {
     });
   }
   w.line();
-  w.line("    /** Inputs that meet the constraints of every item. */");
   w.line(spec.locations.length === 0 ? "    private static final Gen VALID_INPUT = objects();" : "    private static final Gen VALID_INPUT =");
   if (spec.locations.length > 0) w.line("        objects(");
   spec.locations.forEach((location, index) => {
@@ -2164,10 +2161,6 @@ function testFile(spec: Spec, patterns: string): GeneratedFile {
   }
   w.line("    }");
   w.line();
-  w.line("    /**");
-  w.line("     * Generates valid inputs from the seed, changes each one, and fails when the validator");
-  w.line("     * returns another verdict than {@code expected} for a changed input.");
-  w.line("     */");
   w.line("    private static void check(boolean expected, BiFunction<JsonNode, Random, JsonNode> change) {");
   w.line("        Random random = new Random(SEED);");
   w.line("        int discarded = 0;");
@@ -2189,7 +2182,7 @@ function testFile(spec: Spec, patterns: string): GeneratedFile {
   w.line("        }");
   w.line("    }");
   w.line();
-  w.line("    /** The patterns whose input no earlier pattern holds: the same input gets the same verdict. */");
+  w.line("    /** The same input gets the same verdict, so a pattern whose input an earlier pattern holds is left out. */");
   w.line("    static Stream<Arguments> patterns() throws IOException {");
   w.line(`        try (InputStream stream = ${testClass}.class.getResourceAsStream(${quote(`/${PACKAGE_PATH}/${spec.endpoint}.patterns.json`)})) {`);
   w.line("            java.util.Set<JsonNode> inputs = new java.util.HashSet<>();");
@@ -2208,7 +2201,6 @@ function testFile(spec: Spec, patterns: string): GeneratedFile {
   w.line("    }");
   w.line();
   if (inputs.length > 0) {
-    w.line("    /** Accepted inputs with the typed input that the reading must give, built from the input. */");
     w.line("    static Stream<Arguments> inputs() {");
     w.line("        return Stream.of(");
     inputs.forEach(({ id, text, expression }, index) => {
@@ -2240,7 +2232,7 @@ function testFile(spec: Spec, patterns: string): GeneratedFile {
       w.line("    }");
       w.line();
     };
-    w.line("    /** Values of the Output data types, each built in a lambda so that no method grows past the JVM limit. */");
+    w.line("    /** Each value is built in a lambda so that no method grows past the JVM limit. */");
     if (outputs.length <= CASES_PER_METHOD) {
       listed("outputs", "", outputs);
     } else {
@@ -2405,7 +2397,7 @@ function testFile(spec: Spec, patterns: string): GeneratedFile {
   if (comparesExactly) {
     w.block([
       "",
-      "    /** Whether {@code node} is a number equal to {@code value}; a double would round an integer above 2^53. */",
+      "    /** Compares as decimals: a double would round an integer above 2^53. */",
       "    private static boolean isExactly(JsonNode node, long value) {",
       "        return node != null && node.isNumber() && node.decimalValue().compareTo(BigDecimal.valueOf(value)) == 0;",
       "    }",
@@ -2420,6 +2412,7 @@ export const javaEmitter: Emitter = {
   stubs: (spec) => [validatorFile(spec)],
   tests: (spec, patterns) => [testFile(spec, patterns), { path: `test/resources/${PACKAGE_PATH}/${spec.endpoint}.patterns.json`, content: patterns }],
   handler: handlerFiles,
+  starter: starterFiles,
   handlerTests: handlerTestFiles,
 };
 

@@ -187,6 +187,7 @@ describe("parseSpec language and platform", () => {
     { name: "language java", text: `${BASIC}language: java\n`, read: (s: Spec) => s.language, expected: "java" },
     { name: "platform aws-lambda", text: `${BASIC}platform: aws-lambda\n`, read: (s: Spec) => s.platform, expected: "aws-lambda" },
     { name: "platform azure-functions", text: `${BASIC}platform: azure-functions\n`, read: (s: Spec) => s.platform, expected: "azure-functions" },
+    { name: "platform google-cloud-functions", text: `${BASIC}platform: google-cloud-functions\n`, read: (s: Spec) => s.platform, expected: "google-cloud-functions" },
   ])("returns $name", ({ text, read, expected }) => {
     expect(read(load.parseSpec(text))).toBe(expected);
   });

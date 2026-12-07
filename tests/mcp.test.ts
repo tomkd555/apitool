@@ -77,9 +77,9 @@ describe("listTools", () => {
   });
 
   it.each([
-    { name: "the two platforms as the values of platform on generate_stubs", tool: "generate_stubs", expected: ["aws-lambda", "azure-functions"] },
-    { name: "the two platforms as the values of platform on generate_tests", tool: "generate_tests", expected: ["aws-lambda", "azure-functions"] },
-    { name: "the two platforms as the values of platform on verify", tool: "verify", expected: ["aws-lambda", "azure-functions"] },
+    { name: "the three platforms as the values of platform on generate_stubs", tool: "generate_stubs", expected: ["aws-lambda", "azure-functions", "google-cloud-functions"] },
+    { name: "the three platforms as the values of platform on generate_tests", tool: "generate_tests", expected: ["aws-lambda", "azure-functions", "google-cloud-functions"] },
+    { name: "the three platforms as the values of platform on verify", tool: "verify", expected: ["aws-lambda", "azure-functions", "google-cloud-functions"] },
   ])("returns $name", async ({ tool, expected }) => {
     const { tools } = await client.listTools();
 

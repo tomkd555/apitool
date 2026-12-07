@@ -14,7 +14,8 @@ apitool is a command-line tool and an MCP server. From a YAML spec of an API's i
 
 * From one YAML spec, apitool generates the API documents, the type definitions and the test code.
 * Generated code targets TypeScript, Python and Java.
-* For AWS Lambda and Azure Functions, apitool also generates a handler. The handler passes each HTTP request to the validation code and returns the status that the spec defines for the result, with the body that your callback returns.
+* For AWS Lambda, Azure Functions and Google Cloud Run functions, apitool also generates a handler. The handler passes each HTTP request to the validation code and returns the status that the spec defines for the result, with the body that your callback returns.
+* apitool also writes a starter file beside the handler. The file is the entry point of the platform, with the input validation in place. It has one empty callback for each response, and you start writing the endpoint there.
 * apitool uses PICT, a combinatorial testing tool, to choose test inputs that cover every pair of values of any two inputs, or every triple with `combination: 3`.
 * Edge-case tests try boundary values for each data type, `format` and regex `pattern` in both the input and the output schema, such as 29 February and a lone surrogate.
 * Claude Code and Codex can use apitool through MCP.
@@ -81,14 +82,14 @@ apitool generate-tests --endpoint users.create --lang typescript --out ./generat
 
 ### 3. Generate a serverless handler
 
-Add `--platform aws-lambda` or `--platform azure-functions` to `generate-stubs` and `generate-tests`:
+Add `--platform` to `generate-stubs` and `generate-tests`. Its value is `aws-lambda`, `azure-functions` or `google-cloud-functions`:
 
 ```bash
 apitool generate-stubs --endpoint users.create --lang typescript --platform aws-lambda --out ./generated
 apitool generate-tests --endpoint users.create --lang typescript --platform aws-lambda --out ./generated
 ```
 
-`generate-stubs` then also writes `generated/users.create.aws-lambda.ts`, and `generate-tests` also writes `generated/users.create.aws-lambda.test.ts` and `generated/users.create.requests.json`. You write the callbacks that return the response bodies, and the handler calls them.
+`generate-stubs` then also writes the handler `generated/users.create.aws-lambda.ts` and the starter file `generated/users.create.aws-lambda.handler.ts`. `generate-tests` also writes `generated/users.create.aws-lambda.test.ts` and `generated/users.create.requests.json`. You write the callbacks that return the response bodies in the starter file, and the handler calls them. A later run of `generate-stubs` leaves your starter file as it is.
 
 The keys `language` and `platform` in the spec file set the same choices as `--lang` and `--platform`. When the spec sets them, you can run the commands without those options:
 
@@ -121,11 +122,11 @@ The `desktop` folder holds an Electron application. It writes a spec file from t
 
 The generated code depends on these libraries in each target language.
 
-| Language | Validation and type library | Test library | AWS Lambda handler dependencies | Azure Functions handler dependencies |
-| ----- | ----- | ----- | ----- | ----- |
-| **TypeScript** | Zod 4.6+ | Vitest / fast-check | @types/aws-lambda 8.10.164 | @azure/functions 4.17.1 |
-| **Python** | Pydantic 2 | pytest / Hypothesis | Pydantic 2 | azure-functions 2.4.0 |
-| **Java** | Jakarta Validation / Jackson 3 | JUnit 6 | aws-lambda-java-core 1.4.1 | azure-functions-java-library 3.3.0 |
+| Language | Validation and type library | Test library | AWS Lambda handler dependencies | Azure Functions handler dependencies | Google Cloud Run functions handler dependencies |
+| ----- | ----- | ----- | ----- | ----- | ----- |
+| **TypeScript** | Zod 4.6+ | Vitest / fast-check | @types/aws-lambda 8.10.164 | @azure/functions 4.17.1 | @google-cloud/functions-framework 5.0.5 |
+| **Python** | Pydantic 2 | pytest / Hypothesis | Pydantic 2 | azure-functions 2.4.0 | functions-framework 3.10.3 |
+| **Java** | Jakarta Validation / Jackson 3 | JUnit 6 | aws-lambda-java-core 1.4.1 | azure-functions-java-library 3.3.0 | functions-framework-api 2.0.2 |
 
 ## Development
 
