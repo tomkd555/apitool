@@ -90,6 +90,13 @@ function toPosix(path: string): string {
   return path.replaceAll("\\", "/");
 }
 
+/** `path` inside the folder `dir`, joined with "/"; a UNC folder such as `\\server\share` keeps its leading "//". */
+function under(dir: string, path: string): string {
+  const folder = toPosix(dir);
+  // posix.join reduces the leading "//" to "/", which names a folder on the current drive.
+  return folder.startsWith("//") ? `/${posix.join(folder, path)}` : posix.join(folder, path);
+}
+
 function readArgs(name: OperationName, raw: Record<string, unknown>): Args {
   const allowed: readonly ArgName[] = ["spec_dir", ...OPERATIONS[name].args];
   const errors: ErrorItem[] = [];
@@ -143,7 +150,7 @@ function readArgs(name: OperationName, raw: Record<string, unknown>): Args {
 }
 
 function specPath(specDir: string, endpoint: string): string {
-  return posix.join(toPosix(specDir), `${endpoint}.yaml`);
+  return under(specDir, `${endpoint}.yaml`);
 }
 
 function loadSpec(specDir: string, endpoint: string): Spec {
@@ -177,7 +184,7 @@ function endpointIds(specDir: string): string[] {
 
 function writeFiles(out: string, files: GeneratedFile[]): string[] {
   return files.map((file) => {
-    const path = posix.join(toPosix(out), file.path);
+    const path = under(out, file.path);
     try {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, file.content);
@@ -301,7 +308,7 @@ export async function runOperation(name: OperationName, raw: Record<string, unkn
       const files = [...stubFiles(spec, lang, platform), ...(await testFiles(spec, lang, platform))];
       const differences: string[] = [];
       for (const file of files) {
-        const path = posix.join(toPosix(args.out), file.path);
+        const path = under(args.out, file.path);
         let current: string | undefined;
         try {
           current = readFileSync(path, "utf8").replaceAll("\r\n", "\n");
