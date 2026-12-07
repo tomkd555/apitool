@@ -7,7 +7,11 @@ import { CheckField, optionsOf, Section, SelectField, TextAreaField, TextField, 
 import { SecurityFields, TextListField } from './SecurityFields'
 
 const METHOD_OPTIONS = optionsOf(METHODS)
-const PLATFORM_LABELS: Record<(typeof PLATFORMS)[number], string> = { 'aws-lambda': 'AWS Lambda', 'azure-functions': 'Azure Functions' }
+const PLATFORM_LABELS: Record<(typeof PLATFORMS)[number], string> = {
+  'aws-lambda': 'AWS Lambda',
+  'azure-functions': 'Azure Functions',
+  'google-cloud-functions': 'Google Cloud Run functions'
+}
 const COMBINATION_OPTIONS = [
   { value: '2', label: '2' },
   { value: '3', label: '3' }
