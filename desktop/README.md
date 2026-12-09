@@ -17,7 +17,12 @@ The application writes the documents to the `docs` folder in the output folder, 
 **General** also has the fields **Language** and **Platform**, which write the keys `language` and `platform` of the spec file. When you choose the first option of a field, the application leaves that key out of the spec file.
 
 - **Language** (TypeScript, Python or Java): when no language is ticked yet, the Generate dialog opens with this language ticked.
-- **Platform** (AWS Lambda, Azure Functions or Google Cloud Run functions): the application can also generate a handler for that platform in each chosen language. With **Validation code** ticked in the Generate dialog, the output includes the handler, such as `typescript/<endpoint>.aws-lambda.ts`. It also includes the starter file, such as `typescript/<endpoint>.aws-lambda.handler.ts`. The application leaves an existing starter file as it is. With **Test code** ticked, it includes the handler tests and the request case file `<endpoint>.requests.json`.
+- **Platform** (AWS Lambda, Azure Functions or Google Cloud Run functions): the application can also generate the code that the platform runs in each chosen language. With **Validation code** ticked in the Generate dialog, the output includes these files:
+  - TypeScript: the handler `typescript/<endpoint>.aws-lambda.ts` and the starter file `typescript/<endpoint>.aws-lambda.handler.ts`.
+  - Python: the entry file, `validator.py` and `service.py` in the folder `python/<endpoint>/`. The entry file is `lambda_function.py`, `function_app.py` or `main.py`.
+  - Java: the entry class `<Class>Handler.java` or `<Class>Function.java` and the service class `<Class>Service.java`.
+
+  The application leaves an existing starter file or service file as it is. With **Test code** ticked, the output includes the tests of the code that the platform runs and the request case file `<endpoint>.requests.json`.
 
 [Handlers](../docs/spec-format.md#handlers) describes the handler and its files.
 

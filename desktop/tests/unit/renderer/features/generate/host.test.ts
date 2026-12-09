@@ -132,13 +132,13 @@ describe('standInFiles', () => {
         platform: 'azure-functions' as const,
         lang: 'python' as const,
         expected: [
-          `${root}/python/users_create_validator.py`,
-          `${root}/python/users_create_azure_functions.py`,
-          `${root}/python/users_create_azure_functions_handler.py`,
-          `${root}/python/test_users_create_validator.py`,
-          `${root}/python/users.create.patterns.json`,
-          `${root}/python/test_users_create_azure_functions.py`,
-          `${root}/python/users.create.requests.json`
+          `${root}/python/users.create/validator.py`,
+          `${root}/python/users.create/function_app.py`,
+          `${root}/python/users.create/service.py`,
+          `${root}/python/users.create/test_validator.py`,
+          `${root}/python/users.create/users.create.patterns.json`,
+          `${root}/python/users.create/test_function_app.py`,
+          `${root}/python/users.create/users.create.requests.json`
         ]
       },
       {
@@ -147,11 +147,11 @@ describe('standInFiles', () => {
         lang: 'java' as const,
         expected: [
           `${root}/java/main/java/apitool/generated/UsersCreateValidator.java`,
-          `${root}/java/main/java/apitool/generated/UsersCreateAwsLambda.java`,
-          `${root}/java/main/java/apitool/handlers/UsersCreateAwsLambdaHandler.java`,
+          `${root}/java/main/java/apitool/generated/UsersCreateHandler.java`,
+          `${root}/java/main/java/apitool/handlers/UsersCreateService.java`,
           `${root}/java/test/java/apitool/generated/UsersCreateValidatorTest.java`,
           `${root}/java/test/resources/apitool/generated/users.create.patterns.json`,
-          `${root}/java/test/java/apitool/generated/UsersCreateAwsLambdaTest.java`,
+          `${root}/java/test/java/apitool/generated/UsersCreateHandlerTest.java`,
           `${root}/java/test/resources/apitool/generated/users.create.requests.json`
         ]
       },
@@ -161,11 +161,11 @@ describe('standInFiles', () => {
         lang: 'java' as const,
         expected: [
           `${root}/java/main/java/apitool/generated/UsersCreateValidator.java`,
-          `${root}/java/main/java/apitool/generated/UsersCreateAzureFunctions.java`,
-          `${root}/java/main/java/apitool/handlers/UsersCreateAzureFunctionsHandler.java`,
+          `${root}/java/main/java/apitool/generated/UsersCreateFunction.java`,
+          `${root}/java/main/java/apitool/handlers/UsersCreateService.java`,
           `${root}/java/test/java/apitool/generated/UsersCreateValidatorTest.java`,
           `${root}/java/test/resources/apitool/generated/users.create.patterns.json`,
-          `${root}/java/test/java/apitool/generated/UsersCreateAzureFunctionsTest.java`,
+          `${root}/java/test/java/apitool/generated/UsersCreateFunctionTest.java`,
           `${root}/java/test/resources/apitool/generated/users.create.requests.json`
         ]
       },
@@ -183,7 +183,7 @@ describe('standInFiles', () => {
           `${root}/typescript/users.create.requests.json`
         ]
       }
-    ])('lists the handler files after the validator files for $name', ({ platform, lang, expected }) => {
+    ])('lists the entry, validation and service files for $name', ({ platform, lang, expected }) => {
       expect(standInFiles(withPlatform(platform, { langs: [lang] }))).toEqual(expected)
     })
 
