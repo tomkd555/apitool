@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { parseSpec } from "../../src/core/load.js";
 import type { Json } from "../../src/core/schema.js";
-import { handlerFiles, modelEntries } from "../../src/emit/python-handler.js";
+import { modelEntries } from "../../src/emit/python-handler.js";
+import { pythonEmitter } from "../../src/emit/python.js";
 
 const SPEC = parseSpec(`endpoint: sample.models
 method: POST
@@ -47,11 +48,11 @@ output:
   rejected: { status: 400, schema: { type: object } }
 `);
 
-describe("handlerFiles", () => {
+describe("pythonEmitter.stubs", () => {
   it.each<{ name: string; platform: "aws-lambda" | "azure-functions" }>([
     { name: "aws-lambda", platform: "aws-lambda" },
   ])("keeps an item named is_string in the item table of a module with a union item for $name", ({ platform }) => {
-    const [module] = handlerFiles(UNION_SPEC, platform);
+    const module = pythonEmitter.stubs(UNION_SPEC, platform).find((file) => file.path.endsWith("/validator.py"));
     expect(module?.content).toContain('("is_string", "text")');
   });
 });

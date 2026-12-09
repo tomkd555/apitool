@@ -929,9 +929,11 @@ function testFile(spec: Spec): GeneratedFile {
 }
 
 export const typescriptEmitter: Emitter = {
-  stubs: (spec) => [validatorFile(spec)],
-  tests: (spec, patterns) => [testFile(spec), { path: `${spec.endpoint}.patterns.json`, content: patterns }],
-  handler: handlerFiles,
+  stubs: (spec, platform) => [validatorFile(spec), ...(platform === undefined ? [] : handlerFiles(spec, platform))],
   starter: starterFiles,
-  handlerTests: handlerTestFiles,
+  tests: (spec, patterns, platform, requests) => [
+    testFile(spec),
+    { path: `${spec.endpoint}.patterns.json`, content: patterns },
+    ...(platform === undefined ? [] : handlerTestFiles(spec, platform, requests as string)),
+  ],
 };

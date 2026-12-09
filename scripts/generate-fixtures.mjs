@@ -1,4 +1,5 @@
-// Registers every fixture spec and generates its code, and the handlers of every platform, for each listed language into build/generated.
+// Registers every fixture spec and generates its code for each listed language: a run without a platform into
+// build/generated/<lang>, and a run for each platform into build/generated/<lang>/<platform>.
 // Usage: node scripts/generate-fixtures.mjs <typescript|python|java>...
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { runOperation } from "../dist/core/operations.js";
@@ -17,8 +18,8 @@ for (const name of readdirSync(fixtures).sort()) {
     await runOperation("generate_stubs", { endpoint, lang, out: out(lang), spec_dir: specDir });
     await runOperation("generate_tests", { endpoint, lang, out: out(lang), spec_dir: specDir });
     for (const platform of PLATFORMS) {
-      await runOperation("generate_stubs", { endpoint, lang, platform, out: out(lang), spec_dir: specDir });
-      await runOperation("generate_tests", { endpoint, lang, platform, out: out(lang), spec_dir: specDir });
+      await runOperation("generate_stubs", { endpoint, lang, platform, out: `${out(lang)}/${platform}`, spec_dir: specDir });
+      await runOperation("generate_tests", { endpoint, lang, platform, out: `${out(lang)}/${platform}`, spec_dir: specDir });
     }
     console.log(`${endpoint}: generated ${lang} code in ${out(lang)}`);
   }

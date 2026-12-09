@@ -14,8 +14,8 @@ apitool is a command-line tool and an MCP server. From a YAML spec of an API's i
 
 * From one YAML spec, apitool generates the API documents, the type definitions and the test code.
 * Generated code targets TypeScript, Python and Java.
-* For AWS Lambda, Azure Functions and Google Cloud Run functions, apitool also generates a handler. The handler passes each HTTP request to the validation code and returns the status that the spec defines for the result, with the body that your callback returns.
-* apitool also writes a starter file beside the handler. The file is the entry point of the platform, with the input validation in place. It has one empty callback for each response, and you start writing the endpoint there.
+* For AWS Lambda, Azure Functions and Google Cloud Run functions, apitool also generates the code that the platform runs. In Python and Java it follows the official samples of each platform: an entry file with the name and the signature of the sample, a validation file that reads the request and rejects an invalid input with its reason codes, and a service file in which you write the processing of the endpoint.
+* The entry file answers an invalid input with the status that the spec defines and the reason codes, such as `minimum:age`, and passes a valid input to the service file. In TypeScript, a handler calls the callbacks of a starter file.
 * apitool uses PICT, a combinatorial testing tool, to choose test inputs that cover every pair of values of any two inputs, or every triple with `combination: 3`.
 * Edge-case tests try boundary values for each data type, `format` and regex `pattern` in both the input and the output schema, such as 29 February and a lone surrogate.
 * Claude Code and Codex can use apitool through MCP.
@@ -80,16 +80,27 @@ apitool generate-stubs --endpoint users.create --lang typescript --out ./generat
 apitool generate-tests --endpoint users.create --lang typescript --out ./generated
 ```
 
-### 3. Generate a serverless handler
+### 3. Generate the code of a serverless platform
 
 Add `--platform` to `generate-stubs` and `generate-tests`. Its value is `aws-lambda`, `azure-functions` or `google-cloud-functions`:
 
 ```bash
-apitool generate-stubs --endpoint users.create --lang typescript --platform aws-lambda --out ./generated
-apitool generate-tests --endpoint users.create --lang typescript --platform aws-lambda --out ./generated
+apitool generate-stubs --endpoint users.create --lang python --platform aws-lambda --out ./generated
+apitool generate-tests --endpoint users.create --lang python --platform aws-lambda --out ./generated
 ```
 
-`generate-stubs` then also writes the handler `generated/users.create.aws-lambda.ts` and the starter file `generated/users.create.aws-lambda.handler.ts`. `generate-tests` also writes `generated/users.create.aws-lambda.test.ts` and `generated/users.create.requests.json`. You write the callbacks that return the response bodies in the starter file, and the handler calls them. A later run of `generate-stubs` leaves your starter file as it is.
+For Python, the files go into the folder `generated/users.create/`:
+
+| File | Written | Role |
+| --- | --- | --- |
+| `lambda_function.py` | on every run | The entry file. The platform calls `lambda_handler(event, context)`. It calls `validate`, answers an invalid input, and passes a valid input to `service.handle`. |
+| `validator.py` | on every run | The validation file. `validate(event)` reads the event into the input and returns it as `Input`, or raises `ValidationError`. `reasons(error)` lists the reason codes. |
+| `service.py` | once | The service file, which you edit. `handle(input)` returns the body of the accepted response. |
+| `test_validator.py`, `test_lambda_function.py`, `users.create.patterns.json`, `users.create.requests.json` | on every run | The tests and their data. |
+
+The entry file of Azure Functions is `function_app.py`, and that of Google Cloud Run functions is `main.py`. In Java, the entry class `UsersCreateHandler` (AWS Lambda) or `UsersCreateFunction` (Azure Functions, Google Cloud Run functions) sits beside `UsersCreateValidator`, and you write the processing in `apitool.handlers.UsersCreateService`. In TypeScript, `generate-stubs` writes the handler `generated/users.create.aws-lambda.ts` and the starter file `generated/users.create.aws-lambda.handler.ts`, in which you write the callbacks.
+
+A later run of `generate-stubs` overwrites the entry and validation files and leaves your service file or starter file as it is. One output folder holds the files of one platform: a run into a folder that holds the validation file of another platform fails and changes no file.
 
 The keys `language` and `platform` in the spec file set the same choices as `--lang` and `--platform`. When the spec sets them, you can run the commands without those options:
 
@@ -103,7 +114,7 @@ platform: aws-lambda
 # input and output as in step 1
 ```
 
-[Handlers](docs/spec-format.md#handlers) describes what the handler does with a request and the code you write for each language and platform.
+[Handlers](docs/spec-format.md#handlers) describes how the generated code reads a request, answers it, and what you write for each language and platform.
 
 ## Use as an MCP server
 

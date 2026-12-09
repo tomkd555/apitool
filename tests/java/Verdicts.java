@@ -1,14 +1,17 @@
 package apitool.generated;
 
 import java.io.File;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.List;
 import java.util.StringJoiner;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Prints the verdicts of the generated validators as JSON. Reads from stdin a list of jobs, each an
- * endpoint and its case files, and prints per job one array of booleans per case file.
+ * Prints the reasons that the generated validators give as JSON. Reads from stdin a list of jobs, each an endpoint and
+ * its case files, and prints per job one array per case file, which holds per case the list of reasons that
+ * {@code check} gives: empty for an accepted input.
  *
  * <p>Usage: {@code java apitool.generated.Verdicts < jobs.json}
  */
@@ -23,17 +26,31 @@ public final class Verdicts {
             for (String part : job.get("endpoint").asString().split("[.]")) {
                 name.append(Character.toUpperCase(part.charAt(0))).append(part.substring(1));
             }
-            Method validate = Class.forName("apitool.generated." + name + "Validator").getMethod("validate", JsonNode.class);
+            Class<?> validator = Class.forName("apitool.generated." + name + "Validator");
+            Method check = validator.getMethod("check", JsonNode.class);
+            Method reasons = Class.forName(validator.getName() + "$InvalidInputException").getMethod("reasons");
             StringJoiner files = new StringJoiner(",", "[", "]");
             for (JsonNode file : job.get("files").values()) {
-                StringJoiner verdicts = new StringJoiner(",", "[", "]");
+                StringJoiner lists = new StringJoiner(",", "[", "]");
                 for (JsonNode entry : mapper.readTree(new File(file.asString())).values()) {
-                    verdicts.add(String.valueOf(validate.invoke(null, entry.get("input"))));
+                    lists.add(mapper.writeValueAsString(reasonsOf(check, reasons, entry.get("input"))));
                 }
-                files.add(verdicts.toString());
+                files.add(lists.toString());
             }
             jobs.add(files.toString());
         }
         System.out.println(jobs);
+    }
+
+    /** The reasons that {@code check} gives for {@code input}; one that names the fault where the records reject an input that it accepts. */
+    private static Object reasonsOf(Method check, Method reasons, JsonNode input) throws Exception {
+        try {
+            return check.invoke(null, input) == null ? List.of("check returned null for an input without reasons") : List.of();
+        } catch (InvocationTargetException exception) {
+            if (reasons.getDeclaringClass().isInstance(exception.getCause())) {
+                return reasons.invoke(exception.getCause());
+            }
+            throw exception;
+        }
     }
 }

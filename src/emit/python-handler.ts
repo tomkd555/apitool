@@ -3,9 +3,8 @@ import { fromText } from "../core/json.js";
 import { findViolation } from "../core/judge.js";
 import { BINARY_TYPE, bodyForm, defaultResponse, hasFormBody, hasReplies, hasStyles, headerTypeOf, isBinary, type Item, type Json, type Location, MULTIPART_TYPE, type OutputDef, partSchema, type Platform, type ResponseDef, responsesOf, rootItem, type Schema, type Spec, snakeName, styleElement, targetParts, TEXT_TYPE } from "../core/schema.js";
 import { CodeWriter, featuresOf, type GeneratedFile, replyHolds, stylesOf } from "./code.js";
-import { header, modelExpression, Names, quote, responseModelNames } from "./python.js";
+import { header, Imports, modelExpression, Names, quote, responseModelNames } from "./python.js";
 
-const SUFFIX: { [platform in Platform]: string } = { "aws-lambda": "aws_lambda", "azure-functions": "azure_functions", "google-cloud-functions": "google_cloud_functions" };
 const TITLE: { [platform in Platform]: string } = { "aws-lambda": "AWS Lambda", "azure-functions": "Azure Functions", "google-cloud-functions": "Google Cloud Run functions" };
 const ITEMS_NAME = { path: "PATH_ITEMS", query: "QUERY_ITEMS", header: "HEADER_ITEMS", cookie: "COOKIE_ITEMS" } as const;
 
@@ -121,15 +120,6 @@ const pickLines = (spec: Spec): string[] => {
     `    return {name: _item(received[name], ${parameter}) for name, ${parameter} in items if name in received}`,
   ];
 };
-
-const BROKEN_RULE = [
-  "def _broken_rule(error: ValidationError) -> str | None:",
-  '    """Return the id of the rule that ``error`` reports, or None for an error of an item."""',
-  "    first = error.errors()[0]",
-  '    if first["loc"] != ():',
-  "        return None",
-  '    return str(first["ctx"]["error"]).removeprefix("rule:")',
-];
 
 const QUERY_PAIRS = [
   "def _pairs(event: dict[str, Any]) -> list[tuple[str, str]]:",
@@ -418,53 +408,45 @@ interface Reply {
   status: number | "default";
 }
 
-/** The reply class of each response of the spec: `accepted`, `rejected`, the others, then the rules with a response. */
+/** The reply class of each response of the spec, as the validator module names it: `accepted`, `rejected`, the others, then the rules with a response. */
 function replyClasses(spec: Spec): Reply[] {
-  const models = responseModelNames(spec);
-  const taken = new Names();
-  const reply = (target: string, def: ResponseDef, status: number | "default", stem: string): Reply => ({ target, cls: taken.take(`${stem}Reply`), def, status });
-  const stem = (target: string): string => (models.get(target) as string).replace(/Response(_\d+)?$/, "");
+  const names = responseModelNames(spec);
+  const reply = (target: string, def: ResponseDef, status: number | "default"): Reply => ({ target, cls: names.get(`reply:${target}`) as string, def, status });
   const { accepted, rejected, others } = spec.output;
   return [
-    reply("accepted", accepted, accepted.status, "Accepted"),
-    reply("rejected", rejected, rejected.status, "Rejected"),
-    ...others.map((other) => reply(other.name, other, other.status, stem(other.name))),
-    ...responseRules(spec).map((rule) => reply(`rule:${rule.id}`, rule.response as ResponseDef, (rule.response as OutputDef).status, stem(`rule:${rule.id}`))),
+    reply("accepted", accepted, accepted.status),
+    reply("rejected", rejected, rejected.status),
+    ...others.map((other) => reply(other.name, other, other.status)),
+    ...responseRules(spec).map((rule) => reply(`rule:${rule.id}`, rule.response as ResponseDef, (rule.response as OutputDef).status)),
   ];
 }
 
-/** The function that answers a validator input; with `context`, the callbacks take the context of the platform after the request. */
-function answerLines(spec: Spec, context = true): string[] {
-  const rules = responseRules(spec).length > 0;
-  const replies = hasReplies(spec);
-  const typed = !replies && writes(spec);
-  const answer = (status: string, type: string, call: string): string => (replies ? `_send(${call})` : typed ? `${status}, ${type}, ${call}` : `${status}, ${call}`);
-  const passed = context ? "request, context" : "request";
-  return [
-    `def _answer(value: dict[str, Any], request: Any, ${context ? "context: Any, " : ""}accepted: _Callback, rejected: _Callback${rules ? ", rules: dict[str, _Callback]" : ""}) -> ${replies ? "tuple[int, dict[str, str], bytes]" : typed ? "tuple[int, str, Any]" : "tuple[int, Any]"}:`,
-    replies
-      ? '    """Return the status, the headers and the body that answer the validator input ``value``."""'
-      : typed
-        ? '    """Return the status, the content type and the body value that answer the validator input ``value``."""'
-        : '    """Return the status and the body value that answer the validator input ``value``."""',
-    "    try:",
-    "        model = Input.model_validate(value)",
-    "    except ValidationError as error:",
-    ...(rules
-      ? [
-          "        rule = _broken_rule(error)",
-          `        if rule in ${replies ? "rules" : "RULE_STATUSES"}:`,
-          `            return ${answer("RULE_STATUSES[rule]", "RULE_TYPES[rule]", `rules[rule](${passed})`)}`,
-        ]
-      : []),
-    `        return ${answer("REJECTED_STATUS", "REJECTED_TYPE", `rejected(${passed})`)}`,
-    `    return ${answer("ACCEPTED_STATUS", "ACCEPTED_TYPE", `accepted(model, ${passed})`)}`,
-  ];
+/** The name of the property of the `rejected` body that the entry file fills with the reasons: the one property of an object, an array of strings. */
+function filledProperty(spec: Spec): string | undefined {
+  const { schema } = spec.output.rejected;
+  if (schema?.type !== "object" || schema.properties.length !== 1) return undefined;
+  const [property] = schema.properties as [{ name: string; schema: Schema }];
+  return property.schema.type === "array" && property.schema.items.type === "string" ? property.name : undefined;
 }
 
-function constantLines(spec: Spec): string[] {
+/** The functions of the service file: `rejected` where the entry file cannot build the rejected response, and a function for each rule whose response has a body or headers. */
+function serviceNames(spec: Spec): { rejected: boolean; rules: Map<string, string> } {
+  const { rejected } = spec.output;
+  const names = new Names();
+  names.take("handle");
+  names.take("rejected");
+  const rules = new Map<string, string>();
+  for (const rule of responseRules(spec)) {
+    const def = rule.response as OutputDef;
+    if (def.schema !== undefined || def.headers !== undefined) rules.set(rule.id, names.take(`rule_${rule.id.replace(/[^A-Za-z0-9]+/g, "_")}`));
+  }
+  return { rejected: rejected.headers !== undefined || (rejected.schema !== undefined && filledProperty(spec) === undefined), rules };
+}
+
+/** The tables of the declared items of each location that the request parsing reads. */
+function itemTables(spec: Spec): string[] {
   const union = hasUnionItem(spec);
-  const lines = ["_Callback = Callable[..., Any]", "", `# The declared items of each location: the name the spec writes${readsJson(spec) ? "" : ` and ${union ? "how its text is read: text, json or either" : "whether the schema type is string"}`}.`];
+  const lines = [`# The declared items of each location: the name the spec writes${readsJson(spec) ? "" : ` and ${union ? "how its text is read: text, json or either" : "whether the schema type is string"}`}.`];
   const isText = (item: Item): string => (union ? quote(modeOf(item)) : bool(item.schema.type === "string"));
   for (const location of ["path", "query", "header", "cookie"] as const) {
     if (!hasTable(spec, location)) continue;
@@ -472,26 +454,11 @@ function constantLines(spec: Spec): string[] {
     if (readsJson(spec)) lines.push(`${ITEMS_NAME[location]}: list[str] = [${items.map((item) => quote(item.name)).join(", ")}]`);
     else lines.push(`${ITEMS_NAME[location]}: list[${readerOf(spec).entry}] = [${items.map((item) => `(${quote(item.name)}, ${isText(item)})`).join(", ")}]`);
   }
-  if (hasReplies(spec)) return lines;
-  const typed = featuresOf(spec).typed;
-  lines.push("", `ACCEPTED_STATUS = ${spec.output.accepted.status}`, `REJECTED_STATUS = ${spec.output.rejected.status}`);
-  if (typed) lines.push(`ACCEPTED_TYPE = ${quote(headerTypeOf(spec.output.accepted))}`, `REJECTED_TYPE = ${quote(headerTypeOf(spec.output.rejected))}`);
-  const rules = responseRules(spec);
-  if (rules.length > 0) {
-    lines.push("", "# The status of each rule that answers with its own response, keyed by rule id.");
-    lines.push(`RULE_STATUSES = {${rules.map((rule) => `${quote(rule.id)}: ${rule.response?.status}`).join(", ")}}`);
-    if (typed) {
-      lines.push("", "# The content type of each rule that answers with its own response, keyed by rule id.");
-      lines.push(`RULE_TYPES = {${rules.map((rule) => `${quote(rule.id)}: ${quote(headerTypeOf(rule.response as ResponseDef))}`).join(", ")}}`);
-    }
-  }
-  return lines;
+  return lines.length > 1 ? lines : [];
 }
 
-/** The reply classes, and the table of what the handler writes for each. */
-function replyLines(spec: Spec): string[] {
-  const features = featuresOf(spec);
-  const replies = replyClasses(spec);
+/** The reply classes of the validator module. */
+function replyClassLines(spec: Spec): string[] {
   const reply = (entry: Reply): string[] => {
     const { def } = entry;
     const { kind, name } = targetParts(entry.target);
@@ -503,18 +470,23 @@ function replyLines(spec: Spec): string[] {
     ];
     return ["@dataclass(frozen=True)", `class ${entry.cls}:`, `    """The reply of ${named}${replyHolds(entry.status, def.schema !== undefined, def.headers !== undefined)}."""`, ...(fields.length > 0 ? ["", ...fields] : [])];
   };
+  return join(replyClasses(spec).map(reply));
+}
+
+/** The table of what the entry file writes for each reply class. */
+function planLines(spec: Spec): string[] {
+  const features = featuresOf(spec);
   const plan = (entry: Reply): string => {
     const parts = [entry.status === "default" ? "None" : String(entry.status), entry.def.schema ? quote(headerTypeOf(entry.def)) : "None"];
     if (features.headers) parts.push(`[${(entry.def.headers ?? []).map((header) => (features.mixed ? `(${quote(header.name)}, ${bool(header.required)})` : quote(header.name))).join(", ")}]`);
     return `    ${entry.cls}: (${parts.join(", ")}),`;
   };
-  const plans = [
-    `# What the handler writes for each reply class: the status${features.given ? " (None where the reply gives it)" : ""}, the content type of the body${features.bodiless ? " (None for no body)" : ""}${features.headers ? (features.mixed ? " and the header names with whether each is required" : " and the header names") : ""}.`,
+  return [
+    `# What the function writes for each reply class: the status${features.given ? " (None where the reply gives it)" : ""}, the content type of the body${features.bodiless ? " (None for no body)" : ""}${features.headers ? (features.mixed ? " and the header names with whether each is required" : " and the header names") : ""}.`,
     "PLANS = {",
-    ...replies.map(plan),
+    ...replyClasses(spec).map(plan),
     "}",
   ];
-  return join([...replies.map(reply), plans]);
 }
 
 /** The function that writes the response of a reply. */
@@ -549,22 +521,6 @@ function sendLines(spec: Spec): string[] {
     features.bodiless ? `    body = b"" if content_type is None else ${encoded(spec, "content_type", "reply.body")}` : `    body = ${encoded(spec, "content_type", "reply.body")}`,
     "    return status, headers, body",
   ];
-}
-
-/** The parameters of the public functions: the callbacks, with `rules` when the spec has a rule with a response. */
-function callbackParameters(spec: Spec): string {
-  return `accepted: _Callback, rejected: _Callback${responseRules(spec).length > 0 ? ", rules: dict[str, _Callback]" : ""}`;
-}
-
-/** The arguments that pass the callbacks on. */
-function callbackArguments(spec: Spec): string {
-  return `accepted, rejected${responseRules(spec).length > 0 ? ", rules" : ""}`;
-}
-
-/** The import lines that the reply classes, the decoding of the fields and the pairs of the query need. */
-function decodingImports(spec: Spec): string[] {
-  const { paired, fields, form } = stylesOf(spec);
-  return [...(fields ? ["import re"] : []), ...(paired || form ? ["import urllib.parse"] : []), ...(hasReplies(spec) || fields ? ["from dataclasses import dataclass"] : [])];
 }
 
 /** The blocks that decode the fields of a query item with a style or of a form body: the decoder, the shapes, the roots and the form reader. */
@@ -664,26 +620,16 @@ function multipartLines(spec: Spec): string[] {
   ];
 }
 
-function lambdaModule(spec: Spec): string[] {
+/** The blocks of the validator module that read the event of AWS Lambda into the input object: the tables, the readers and `_input`. */
+function lambdaRequest(spec: Spec): string[][] {
   const hasBody = spec.locations.includes("body");
   const root = rootItem(spec) !== undefined;
   const required = spec.items.some((item) => item.location === "body" && item.required);
   const bytes = hasByteBody(spec);
   const { items: styled, paired, form } = stylesOf(spec);
-  const imports = [
-    ...(hasBody || hasBinaryResponse(spec) ? ["import base64"] : []),
-    "import json",
-    ...decodingImports(spec),
-    "from typing import Any, Callable",
-    "",
-    "from pydantic import ValidationError",
-    ...(writesJson(spec) ? ["from pydantic_core import to_json"] : []),
-    "",
-    `from ${snakeName(spec.endpoint)}_validator import Input`,
-  ];
   const { parameter } = readerOf(spec);
   const read = readLines(spec);
-  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), read];
+  const blocks: string[][] = [itemTables(spec), read].filter((block) => block.length > 0);
   if (hasTable(spec, "path") || hasTable(spec, "query") || hasTable(spec, "cookie")) blocks.push(pickLines(spec));
   if (spec.locations.includes("header") || spec.locations.includes("cookie")) blocks.push(['_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")']);
   if (spec.locations.includes("header")) {
@@ -795,59 +741,7 @@ function lambdaModule(spec: Spec): string[] {
   }
   input.push("    return value");
   blocks.push(input);
-  if (encodeLines(spec).length > 0) blocks.push(encodeLines(spec));
-  if (hasReplies(spec)) blocks.push(sendLines(spec));
-  if (responseRules(spec).length > 0) blocks.push(BROKEN_RULE);
-  blocks.push(answerLines(spec));
-  blocks.push([
-    `def handler(*, ${callbackParameters(spec)}) -> Callable[[dict[str, Any], Any], dict[str, Any]]:`,
-    `    """Return the Lambda handler that answers with the ${hasReplies(spec) ? "reply" : "return value"} of one callback."""`,
-    "",
-    "    def handle(event: dict[str, Any], context: Any) -> dict[str, Any]:",
-    ...(hasReplies(spec)
-      ? [
-          `        status, headers, body = _answer(_input(event), event, context, ${callbackArguments(spec)})`,
-          ...(hasBinaryResponse(spec)
-            ? [
-                `        if headers.get("content-type") == ${quote(BINARY_TYPE)}:`,
-                '            return {"statusCode": status, "headers": headers, "body": base64.b64encode(body).decode(), "isBase64Encoded": True}',
-              ]
-            : []),
-          '        return {"statusCode": status, "headers": headers, "body": body.decode()}',
-        ]
-      : hasMedia(spec)
-        ? [
-            `        status, content_type, value = _answer(_input(event), event, context, ${callbackArguments(spec)})`,
-            `        body = ${encoded(spec, "content_type", "value")}`,
-            ...(hasBinaryResponse(spec)
-              ? [
-                  `        if content_type == ${quote(BINARY_TYPE)}:`,
-                  '            return {"statusCode": status, "headers": {"content-type": content_type}, "body": base64.b64encode(body).decode(), "isBase64Encoded": True}',
-                ]
-              : []),
-            '        return {"statusCode": status, "headers": {"content-type": content_type}, "body": body.decode()}',
-          ]
-      : writes(spec)
-        ? [
-            `        status, content_type, value = _answer(_input(event), event, context, ${callbackArguments(spec)})`,
-            "        return {",
-            '            "statusCode": status,',
-            '            "headers": {"content-type": content_type},',
-            '            "body": to_json(value, exclude_none=True).decode(),',
-            "        }",
-          ]
-        : [
-          `        status, value = _answer(_input(event), event, context, ${callbackArguments(spec)})`,
-          "        return {",
-          '            "statusCode": status,',
-          '            "headers": {"content-type": "application/json"},',
-            '            "body": to_json(value, exclude_none=True).decode(),',
-            "        }",
-          ]),
-    "",
-    "    return handle",
-  ]);
-  return [header(spec), `"""The ${TITLE["aws-lambda"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...join(trimmedRead(blocks, read))];
+  return trimmedRead(blocks, read);
 }
 
 /** The route of the endpoint: its path without the leading slash. */
@@ -924,24 +818,12 @@ function headerToBodyLines(spec: Spec, req: string, raw: string, whole: string):
   return lines;
 }
 
-function azureModule(spec: Spec): string[] {
+/** The blocks of the validator module that read the request of Azure Functions into the input object. */
+function azureRequest(spec: Spec): string[][] {
   const hasBody = spec.locations.includes("body");
-  const bytes = hasByteBody(spec);
   const { items: styled } = stylesOf(spec);
-  const imports = [
-    ...(bytes ? ["import base64"] : []),
-    "import json",
-    ...decodingImports(spec),
-    "from typing import Any, Callable",
-    "",
-    "import azure.functions as func",
-    "from pydantic import ValidationError",
-    ...(writesJson(spec) ? ["from pydantic_core import to_json"] : []),
-    "",
-    `from ${snakeName(spec.endpoint)}_validator import Input`,
-  ];
   const read = readLines(spec);
-  const blocks: string[][] = [constantLines(spec), ...(hasReplies(spec) ? [replyLines(spec)] : []), read];
+  const blocks: string[][] = [itemTables(spec), read].filter((block) => block.length > 0);
   if (hasTable(spec, "path") || hasTable(spec, "query") || hasTable(spec, "cookie")) blocks.push(pickLines(spec));
   if (hasBody && spec.requestContentType !== BINARY_TYPE) blocks.push(UTF8);
   if (spec.requestContentType === MULTIPART_TYPE) blocks.push(multipartLines(spec));
@@ -955,43 +837,7 @@ function azureModule(spec: Spec): string[] {
   input.push(...headerToBodyLines(spec, "req", "req.get_body()", "req.get_body() or bytes()"));
   input.push("    return value");
   blocks.push(input);
-  if (encodeLines(spec).length > 0) blocks.push(encodeLines(spec));
-  if (hasReplies(spec)) blocks.push(sendLines(spec));
-  if (responseRules(spec).length > 0) blocks.push(BROKEN_RULE);
-  blocks.push(answerLines(spec));
-  blocks.push([
-    `def handle(req: func.HttpRequest, context: Any, *, ${callbackParameters(spec)}) -> func.HttpResponse:`,
-    `    """Answer \`\`req\`\` with the ${hasReplies(spec) ? "reply" : "return value"} of one callback."""`,
-    ...(hasReplies(spec)
-      ? [`    status, headers, body = _answer(_input(req), req, context, ${callbackArguments(spec)})`, "    return func.HttpResponse(body, status_code=status, headers=headers)"]
-      : writes(spec)
-        ? [
-            `    status, content_type, value = _answer(_input(req), req, context, ${callbackArguments(spec)})`,
-            `    return func.HttpResponse(${encoded(spec, "content_type", "value")}, status_code=status, headers={"content-type": content_type})`,
-          ]
-        : [
-          `    status, value = _answer(_input(req), req, context, ${callbackArguments(spec)})`,
-          "    return func.HttpResponse(",
-          "        to_json(value, exclude_none=True),",
-          "        status_code=status,",
-          '        mimetype="application/json",',
-            '        headers={"content-type": "application/json"},',
-            "    )",
-          ]),
-  ]);
-  blocks.push([
-    `def blueprint(*, ${callbackParameters(spec)}) -> func.Blueprint:`,
-    `    """Return the blueprint that registers \`\`${spec.method} ${routeOf(spec)}\`\`."""`,
-    "    bp = func.Blueprint()",
-    "",
-    `    @bp.function_name(name=${quote(snakeName(spec.endpoint))})`,
-    `    @bp.route(route=${quote(routeOf(spec))}, methods=[${quote(spec.method)}])`,
-    "    def function(req: func.HttpRequest, context: func.Context) -> func.HttpResponse:",
-    `        return handle(req, context, ${callbackArguments(spec).split(", ").map((name) => `${name}=${name}`).join(", ")})`,
-    "",
-    "    return bp",
-  ]);
-  return [header(spec), `"""The ${TITLE["azure-functions"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...join(trimmedRead(blocks, read))];
+  return trimmedRead(blocks, read);
 }
 
 /** The pattern `{name}` of a path item in the path of a spec. */
@@ -1034,28 +880,14 @@ const PATH_LINES = [
   "    return {} if None in texts.values() else _pick(texts, PATH_ITEMS)",
 ];
 
-function googleModule(spec: Spec): string[] {
+/** The blocks of the validator module that read the request of Google Cloud Run functions into the input object. */
+function googleRequest(spec: Spec): string[][] {
   const hasBody = spec.locations.includes("body");
   const path = spec.locations.includes("path");
   const query = spec.locations.includes("query");
-  const replies = hasReplies(spec);
-  const { items: styled, fields, form } = stylesOf(spec);
-  const imports = [
-    ...(hasByteBody(spec) ? ["import base64"] : []),
-    "import json",
-    ...(fields || path ? ["import re"] : []),
-    ...(form || path || query ? ["import urllib.parse"] : []),
-    ...(replies || fields ? ["from dataclasses import dataclass"] : []),
-    "from typing import Any, Callable",
-    "",
-    "import flask",
-    "from pydantic import ValidationError",
-    ...(writesJson(spec) ? ["from pydantic_core import to_json"] : []),
-    "",
-    `from ${snakeName(spec.endpoint)}_validator import Input`,
-  ];
+  const { items: styled, form } = stylesOf(spec);
   const read = readLines(spec);
-  const blocks: string[][] = [constantLines(spec), ...(replies ? [replyLines(spec)] : []), read];
+  const blocks: string[][] = [itemTables(spec), read].filter((block) => block.length > 0);
   if (hasTable(spec, "path") || hasTable(spec, "query") || hasTable(spec, "cookie")) blocks.push(pickLines(spec));
   if ((hasBody && spec.requestContentType !== BINARY_TYPE) || path) blocks.push(UTF8);
   if (spec.requestContentType === MULTIPART_TYPE) blocks.push(multipartLines(spec));
@@ -1085,35 +917,230 @@ function googleModule(spec: Spec): string[] {
   input.push(...headerToBodyLines(spec, "request", "request.get_data()", "request.get_data()"));
   input.push("    return value");
   blocks.push(input);
+  return trimmedRead(blocks, read);
+}
+
+/** Adds to `imports` the modules that `lines` call: a name followed by "." or the decorator `@dataclass`. */
+function importsOf(lines: string[], imports: Imports): void {
+  const text = lines.join("\n");
+  const calls = (name: string): boolean => new RegExp(`(^|[^\\w.])${name.replaceAll(".", "\\.")}\\.`, "m").test(text);
+  for (const name of ["base64", "json", "re", "urllib.parse"]) if (calls(name)) imports.module("std", name);
+  if (text.includes("@dataclass")) imports.from("std", "dataclasses", "dataclass");
+  if (calls("func")) imports.module("third", "azure.functions as func");
+  if (calls("flask")) imports.module("third", "flask");
+}
+
+/** The parameter of `validate` and `_input` on each platform. */
+const REQUEST_PARAMETER: { [platform in Platform]: string } = { "aws-lambda": "event: dict[str, Any]", "azure-functions": "req: func.HttpRequest", "google-cloud-functions": "request: flask.Request" };
+
+/**
+ * The blocks of the validator module of `platform` after `check` and `reasons`: the reply classes, the reading of the
+ * request into the input object, and `validate`. The modules they call go into `imports`.
+ */
+export function requestBlocks(spec: Spec, platform: Platform, imports: Imports): string[][] {
+  const reading = platform === "aws-lambda" ? lambdaRequest(spec) : platform === "azure-functions" ? azureRequest(spec) : googleRequest(spec);
+  const argument = REQUEST_PARAMETER[platform].split(":")[0] as string;
+  const blocks = [
+    ...(hasReplies(spec) ? [replyClassLines(spec)] : []),
+    ...reading,
+    [
+      `def validate(${REQUEST_PARAMETER[platform]}) -> Input:`,
+      `    """Return the input that \`\`${argument}\`\` carries as \`\`Input\`\`; raise \`\`ValidationError\`\` when the spec rejects it."""`,
+      `    return check(_input(${argument}))`,
+    ],
+  ];
+  importsOf(blocks.flat(), imports);
+  return blocks;
+}
+
+/** The Python keywords, which no function can take as its name. */
+const KEYWORDS = "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield".split(" ");
+
+/** The entry file of each platform, as the official samples name it. */
+export const ENTRY_FILES: { [platform in Platform]: string } = { "aws-lambda": "lambda_function.py", "azure-functions": "function_app.py", "google-cloud-functions": "main.py" };
+
+/** The entry file of `platform`: the function that the platform loads. It validates the request and answers with what the service file returns. */
+function entryModule(spec: Spec, platform: Platform): { lines: string[]; name: string } {
+  const replies = hasReplies(spec);
+  const features = featuresOf(spec);
+  const typed = !replies && features.typed;
+  const service = serviceNames(spec);
+  const filled = filledProperty(spec);
+  const classes = replyClasses(spec);
+  const replyOf = (target: string): string => (classes.find((reply) => reply.target === target) as Reply).cls;
+  const statusOf = (def: OutputDef): string => (typed ? `${def.status}, ${quote(headerTypeOf(def))}` : String(def.status));
+
+  const blocks: string[][] = [];
+  if (replies) blocks.push(planLines(spec));
   if (encodeLines(spec).length > 0) blocks.push(encodeLines(spec));
   if (replies) blocks.push(sendLines(spec));
-  if (responseRules(spec).length > 0) blocks.push(BROKEN_RULE);
-  blocks.push(answerLines(spec, false));
-  // A response without a body has no content type, which flask.Response would set to text/html.
-  const response = featuresOf(spec).bodiless ? "_Response" : "flask.Response";
-  if (featuresOf(spec).bodiless) {
+  const answer = (value: string, def: OutputDef): string => (replies ? value : `${statusOf(def)}, ${value}`);
+  const rules = responseRules(spec).flatMap((rule) => {
+    const name = service.rules.get(rule.id);
+    const value = name === undefined ? `${replyOf(`rule:${rule.id}`)}()` : `service.${name}(found)`;
+    return [`        if found[0] == ${quote(`rule:${rule.id}`)}:`, `            return ${answer(value, rule.response as OutputDef)}`];
+  });
+  const rejectedValue = service.rejected ? "service.rejected(found)" : filled === undefined ? `${replyOf("rejected")}()` : replies ? `${replyOf("rejected")}(body={${quote(filled)}: found})` : `{${quote(filled)}: found}`;
+  blocks.push([
+    `def _refused(found: list[str]) -> ${replies ? "Any" : typed ? "tuple[int, str, Any]" : "tuple[int, Any]"}:`,
+    `    """Return the ${replies ? "reply that answers" : typed ? "status, the content type and the body value that answer" : "status and the body value that answer"} an input with the reasons \`\`found\`\`."""`,
+    ...(rules.length > 0 ? ["    # Every item meets its schema when each reason is a broken rule; the first one in the order of the rules answers.", '    if all(reason.startswith("rule:") for reason in found):', ...rules] : []),
+    `    return ${answer(rejectedValue, spec.output.rejected)}`,
+  ]);
+  if (platform === "google-cloud-functions" && replies && features.bodiless) {
     blocks.push(["class _Response(flask.Response):", '    """A response that has no content type unless its headers give one."""', "", "    default_mimetype: str | None = None"]);
   }
-  blocks.push([
-    `def handler(*, ${callbackParameters(spec)}) -> Callable[[flask.Request], flask.Response]:`,
-    `    """Return the Functions Framework function that answers with the ${replies ? "reply" : "return value"} of one callback."""`,
+  blocks.push(responseLines(spec, platform));
+
+  const imports = new Imports();
+  if (platform === "azure-functions") imports.module("third", "azure.functions as func");
+  if (platform === "google-cloud-functions") imports.module("third", "flask").module("third", "functions_framework");
+  imports.from("third", "pydantic", "ValidationError");
+  if (writesJson(spec)) imports.from("third", "pydantic_core", "to_json");
+  imports.module("local", "service");
+  imports.from("local", "validator", "reasons", "validate");
+  const built = blocks.flat().join("\n");
+  for (const { cls } of classes) if (new RegExp(`\\b${cls}\\b`).test(built)) imports.from("local", "validator", cls);
+  importsOf(blocks.flat(), imports);
+  if (/\bAny\b/.test(built)) imports.from("std", "typing", "Any");
+
+  const names = new Names();
+  for (const name of [...KEYWORDS, ...imports.names(), "app", "_response", "_refused", "_send", "_encode", "_Response", "PLANS"]) names.take(name);
+  const name = platform === "aws-lambda" ? "lambda_handler" : names.take(snakeName(spec.endpoint));
+  const accepted = replies ? "service.handle(input)" : `${statusOf(spec.output.accepted)}, service.handle(input)`;
+  const call = (value: string): string => (replies ? `_response(${value})` : `_response(*${value})`);
+  const flow = (request: string): string[] => [
+    "    try:",
+    `        input = validate(${request})`,
+    "    except ValidationError as error:",
+    `        return ${call("_refused(reasons(error))")}`,
+    `    return _response(${accepted})`,
+  ];
+  const handler =
+    platform === "aws-lambda"
+      ? ["def lambda_handler(event, context):", ...flow("event")]
+      : platform === "azure-functions"
+        ? [`@app.route(route=${quote(routeOf(spec))}, methods=[${quote(spec.method)}])`, `def ${name}(req: func.HttpRequest) -> func.HttpResponse:`, ...flow("req")]
+        : ["@functions_framework.http", `def ${name}(request: flask.Request) -> flask.Response:`, ...flow("request")];
+  const lines = [
+    header(spec, platform),
+    `"""The ${TITLE[platform]} function of ${spec.endpoint}. Generated by apitool; edit service.py."""`,
     "",
-    "    def handle(request: flask.Request) -> flask.Response:",
-    ...(replies
-      ? [`        status, headers, body = _answer(_input(request), request, ${callbackArguments(spec)})`, `        return ${response}(body, status=status, headers=headers)`]
-      : writes(spec)
+    ...imports.lines(),
+    ...(platform === "azure-functions" ? ["", "app = func.FunctionApp()"] : []),
+    "",
+    "",
+    ...join([...blocks, handler]),
+  ];
+  return { lines, name };
+}
+
+/** The function `_response`, which writes the response of the platform. */
+function responseLines(spec: Spec, platform: Platform): string[] {
+  const replies = hasReplies(spec);
+  const typed = !replies && featuresOf(spec).typed;
+  const binary = hasBinaryResponse(spec);
+  const octet = quote(BINARY_TYPE);
+  if (replies) {
+    const head = ["def _response(reply: Any) -> " + { "aws-lambda": "dict[str, Any]", "azure-functions": "func.HttpResponse", "google-cloud-functions": "flask.Response" }[platform] + ":", '    """Return the response that writes ``reply``."""', "    status, headers, body = _send(reply)"];
+    if (platform === "aws-lambda") {
+      return [
+        ...head,
+        ...(binary ? [`    if headers.get("content-type") == ${octet}:`, '        return {"statusCode": status, "headers": headers, "body": base64.b64encode(body).decode(), "isBase64Encoded": True}'] : []),
+        '    return {"statusCode": status, "headers": headers, "body": body.decode()}',
+      ];
+    }
+    if (platform === "azure-functions") return [...head, "    return func.HttpResponse(body, status_code=status, headers=headers)"];
+    // A response without a body has no content type, which flask.Response would set to text/html.
+    return [...head, `    return ${featuresOf(spec).bodiless ? "_Response" : "flask.Response"}(body, status=status, headers=headers)`];
+  }
+  const parameters = typed ? "status: int, content_type: str, value: Any" : "status: int, value: Any";
+  const type = typed ? "content_type" : '"application/json"';
+  const doc = `    """Return the response of the status \`\`status\`\` with the body \`\`value\`\`${typed ? " of ``content_type``" : " as JSON"}."""`;
+  const bytes = typed ? encoded(spec, "content_type", "value") : "to_json(value, exclude_none=True)";
+  if (platform === "aws-lambda") {
+    return [
+      `def _response(${parameters}) -> dict[str, Any]:`,
+      doc,
+      ...(typed && hasMedia(spec)
         ? [
-            `        status, content_type, value = _answer(_input(request), request, ${callbackArguments(spec)})`,
-            `        return flask.Response(${encoded(spec, "content_type", "value")}, status=status, headers={"content-type": content_type})`,
+            `    body = ${bytes}`,
+            ...(binary ? [`    if content_type == ${octet}:`, '        return {"statusCode": status, "headers": {"content-type": content_type}, "body": base64.b64encode(body).decode(), "isBase64Encoded": True}'] : []),
+            '    return {"statusCode": status, "headers": {"content-type": content_type}, "body": body.decode()}',
           ]
-        : [
-            `        status, value = _answer(_input(request), request, ${callbackArguments(spec)})`,
-            '        return flask.Response(to_json(value, exclude_none=True), status=status, headers={"content-type": "application/json"})',
-          ]),
+        : [`    return {"statusCode": status, "headers": {"content-type": ${type}}, "body": ${bytes}.decode()}`]),
+    ];
+  }
+  if (platform === "azure-functions") {
+    return [
+      `def _response(${parameters}) -> func.HttpResponse:`,
+      doc,
+      typed ? `    return func.HttpResponse(${bytes}, status_code=status, headers={"content-type": content_type})` : `    return func.HttpResponse(${bytes}, status_code=status, mimetype="application/json", headers={"content-type": "application/json"})`,
+    ];
+  }
+  return [`def _response(${parameters}) -> flask.Response:`, doc, `    return flask.Response(${bytes}, status=status, headers={"content-type": ${type}})`];
+}
+
+/** The entry file of `platform`. */
+export function entryFiles(spec: Spec, platform: Platform): GeneratedFile[] {
+  return [new CodeWriter().block(entryModule(spec, platform).lines).file(`${spec.endpoint}/${ENTRY_FILES[platform]}`)];
+}
+
+/** The words of a docstring that name the status `status` of a response. */
+const statusWords = (status: number | "default"): string => (status === "default" ? "the status that it gives" : `status ${status}`);
+
+/** The service file: a function for each response that the entry file leaves to the developer, each raising NotImplementedError. */
+export function serviceFiles(spec: Spec): GeneratedFile[] {
+  const replies = hasReplies(spec);
+  const models = responseModelNames(spec);
+  const service = serviceNames(spec);
+  const classes = replyClasses(spec);
+  const replyOf = (target: string): string => (classes.find((reply) => reply.target === target) as Reply).cls;
+  const outputs = classes.filter((reply) => !reply.target.startsWith("rule:"));
+  const what = replies ? "reply" : "body";
+  const imported = new Set<string>(["Input"]);
+  const typeOf = (target: string, model: string): string => {
+    const name = replies ? replyOf(target) : model;
+    imported.add(name);
+    return name;
+  };
+  const fn = (name: string, signature: string, returned: string, doc: string, todo: boolean): string[] => [
     "",
-    "    return handle",
-  ]);
-  return [header(spec), `"""The ${TITLE["google-cloud-functions"]} handler of ${spec.endpoint}."""`, "", ...imports, "", "", ...join(trimmedRead(blocks, read))];
+    "",
+    `def ${name}(${signature}) -> ${returned}:`,
+    `    """${doc}"""`,
+    ...(todo ? ["    # TODO: write the processing of the endpoint here."] : []),
+    `    raise NotImplementedError(${quote(name)})`,
+  ];
+  const handled = replies ? outputs.map(({ target }) => typeOf(target, "")).join(" | ") : typeOf("accepted", "Accepted");
+  const functions = [
+    ...fn(
+      "handle",
+      "input: Input",
+      handled,
+      replies && outputs.length > 1
+        ? `Return the reply for an input that the validator accepted: an ${replyOf("accepted")} for ${statusWords(spec.output.accepted.status)}, or the reply of another response.`
+        : `Return the ${what} of ${statusWords(spec.output.accepted.status)} for an input that the validator accepted.`,
+      true,
+    ),
+    ...(service.rejected
+      ? fn("rejected", "reasons: list[str]", typeOf("rejected", "Rejected"), `Return the ${what} of ${statusWords(spec.output.rejected.status)} for an input that the validator rejected for \`\`reasons\`\`.`, false)
+      : []),
+    ...responseRules(spec).flatMap((rule) => {
+      const name = service.rules.get(rule.id);
+      if (name === undefined) return [];
+      const target = `rule:${rule.id}`;
+      return fn(name, "reasons: list[str]", typeOf(target, models.get(target) as string), `Return the ${what} of ${statusWords((rule.response as OutputDef).status)} for an input that breaks the rule ${quote(rule.id)}; \`\`reasons\`\` lists the broken rules.`, false);
+    }),
+  ];
+  const lines = [
+    `# Written once by apitool for ${spec.endpoint}. This file is yours to edit: apitool leaves an existing file as it is.`,
+    `"""The processing of ${spec.endpoint}, which the entry file calls once the validator has decided the input."""`,
+    "",
+    `from validator import ${[...imported].sort().join(", ")}`,
+    ...functions,
+  ];
+  return [new CodeWriter().block(lines).file(`${spec.endpoint}/service.py`)];
 }
 
 /** The model class of each response whose schema is an object and accepts its sample in the request case file text `requests`, as the validator module names it. */
@@ -1133,14 +1160,14 @@ function modelEntriesOf(spec: Spec, file: CaseFile): Array<[string, string]> {
 /** The Python expression of the response that a case answers with: the one it selects, else its callback. */
 const sentOf = (spec: Spec): string => (hasReplies(spec) ? 'case.get("select", case["response"])' : 'case["response"]');
 
-/** A parameter of `_callbacks` after `as_model`: its `name`, the Python expression of its default `fallback` and the expression `argument` with which `_invoke` fills it. */
+/** A parameter of `_install` after `as_model`: its `name`, the Python expression of its default `fallback` and the expression `argument` with which `_invoke` fills it. */
 interface CallbackField {
   name: string;
   fallback: string;
   argument: string;
 }
 
-/** The parameters of `_callbacks` after `as_model`: where the callbacks return a reply, `accepted` returns the response that the case selects. */
+/** The parameters of `_install` after `as_model`: where the service returns a reply, `handle` returns the response that the case selects. */
 function callbackFields(spec: Spec): CallbackField[] {
   const features = featuresOf(spec);
   if (!hasReplies(spec)) return [];
@@ -1151,10 +1178,7 @@ function callbackFields(spec: Spec): CallbackField[] {
   ];
 }
 
-/** The parameters of `_registered` after `calls` and the arguments that fill them: those of `_callbacks`, apart from `leave`. */
-const registered = (spec: Spec): CallbackField[] => callbackFields(spec).filter(({ name }) => name !== "leave");
-
-/** The arguments that `_invoke` passes to `_callbacks`. */
+/** The arguments that `_invoke` passes to `_install`. */
 const invokeArguments = (spec: Spec): string => ["as_model", ...callbackFields(spec).map(({ argument }) => argument)].join(", ");
 
 /** The parameters that `_invoke` takes after `as_model`. */
@@ -1169,8 +1193,6 @@ interface Flavor {
   builders: string[];
   /** Whether `_invoke` takes the payload `version` before `as_model`. */
   versions: boolean;
-  /** Whether the callbacks take the context of the platform after the request. */
-  context: boolean;
   /** The lines that build `request` from `case`, with the text held by the Python expression `body`. */
   withText: (body: string) => string[];
   /** The values a body can hold that cannot be decoded, as Python literals with their ids. */
@@ -1179,10 +1201,8 @@ interface Flavor {
   withUndecodable: (body: string) => string[];
   /** The Python expression that builds `request` from `case`. */
   build: string;
-  /** The Python expression that calls the handler on `request` with the callbacks held by the Python expression `callbacks`. */
-  sendWith: (callbacks: string) => string;
-  /** The Python expression that calls the handler on `request` with the callbacks recorded in `calls`. */
-  send: string;
+  /** The Python expression that calls the function of the entry file on `request`. */
+  call: string;
   /** Python expressions on `response`. */
   status: string;
   contentType: string;
@@ -1215,15 +1235,14 @@ function caseTests(spec: Spec, flavor: Flavor, hasModels: boolean): string[] {
    */
   const test = (kind: string, cases: string, withModel: boolean, body: string[]): string[] => {
     const params = `case${versions ? ", version" : ""}`;
-    const passed = flavor.context ? "request, context" : "request";
     const one = (name: string, parameters: string[], asModel: boolean): string[] => [
       ...parameters,
-      `def test_handler_${name}_case_returns_case_response(${params}):`,
-      `    response, calls, ${passed} = _invoke(${params}, ${asModel ? "True" : "False"})`,
+      `def test_handler_${name}_case_returns_case_response(${params}, monkeypatch):`,
+      `    response, calls, request = _invoke(monkeypatch, ${params}, ${asModel ? "True" : "False"})`,
       `    assert ${flavor.status} == case["status"]`,
       `    assert ${writes(spec) ? `${flavor.headers} == _expected_headers(${sent})` : flavor.contentType}`,
       ...body,
-      `    _check_call(calls, case, ${passed})`,
+      "    _check_call(calls, case, request)",
     ];
     const plain = versions
       ? [`@pytest.mark.parametrize(("case", "version"), [pytest.param(case, version, id=f'{case["id"]}-{version}') for case, version in _versioned(${cases})])`]
@@ -1233,7 +1252,7 @@ function caseTests(spec: Spec, flavor: Flavor, hasModels: boolean): string[] {
   };
   const json = media ? "JSON_CASES" : bodiless ? "BODY_CASES" : "CASES";
   const tests = [
-    ...(!media || forms.includes("json") ? [test(json === "CASES" ? "request" : "json", json, true, [`    assert json.loads(${flavor.body}) == RESPONSES[${sent}]`])] : []),
+    ...(!media || forms.includes("json") ? [test(json === "CASES" ? "request" : "json", json, true, [`    assert json.loads(${flavor.body}) == ${filledProperty(spec) === undefined ? `RESPONSES[${sent}]` : "_expected_json(case, request)"}`])] : []),
     ...(forms.includes("text") ? [test("text", "TEXT_CASES", false, [`    assert ${flavor.textBody} == RESPONSES[${sent}]`])] : []),
     ...(forms.includes("binary") ? [test("binary", "BINARY_CASES", false, [...flavor.bytesChecks, `    assert ${flavor.bytesBody} == _body(${sent})`])] : []),
     ...(bodiless ? [test("bodiless", "BODILESS_CASES", false, [`    assert not ${flavor.body}`])] : []),
@@ -1262,7 +1281,7 @@ function replyTests(spec: Spec, flavor: Flavor, file: CaseFile): string[] {
     '    return next(case for case in CASES if case.get("select", case["response"]) == target)',
   );
   const first = flavor.versions ? '"2.0", ' : "";
-  const outcome = flavor.context ? "response, _, _, _" : "response, _, _";
+  const outcome = "response, _, _";
   const table = (name: string, list: typeof rows): string[] => [`${name} = [`, ...list.map(({ target, header }) => `    (${quote(target)}, ${quote(header.name)}),`), "]"];
   const parameters = (name: string): string[] => ['@pytest.mark.parametrize("how", ["missing", "null"])', `@pytest.mark.parametrize(("target", "name"), ${name}, ids=[f"{target}-{name}" for target, name in ${name}])`];
   const required = rows.filter(({ header }) => header.required);
@@ -1274,9 +1293,9 @@ function replyTests(spec: Spec, flavor: Flavor, file: CaseFile): string[] {
       "",
       "",
       ...parameters("REQUIRED_HEADERS"),
-      "def test_handler_reply_without_required_header_raises(target, name, how):",
+      "def test_handler_reply_without_required_header_raises(target, name, how, monkeypatch):",
       "    with pytest.raises(ValueError) as caught:",
-      `        _invoke(_answering(target), ${first}False, (name, how))`,
+      `        _invoke(monkeypatch, _answering(target), ${first}False, (name, how))`,
       "    assert name in str(caught.value)",
     );
   }
@@ -1289,8 +1308,8 @@ function replyTests(spec: Spec, flavor: Flavor, file: CaseFile): string[] {
       "",
       "",
       ...parameters("OPTIONAL_HEADERS"),
-      "def test_handler_reply_without_optional_header_omits_header(target, name, how):",
-      `    ${outcome} = _invoke(_answering(target), ${first}False, (name, how))`,
+      "def test_handler_reply_without_optional_header_omits_header(target, name, how, monkeypatch):",
+      `    ${outcome} = _invoke(monkeypatch, _answering(target), ${first}False, (name, how))`,
       "    expected = _expected_headers(target)",
       "    del expected[name]",
       `    assert ${flavor.headers} == expected`,
@@ -1301,15 +1320,15 @@ function replyTests(spec: Spec, flavor: Flavor, file: CaseFile): string[] {
       "",
       "",
       '@pytest.mark.parametrize("status", [100, 599])',
-      "def test_handler_default_reply_with_status_in_range_returns_status(status):",
-      `    ${outcome} = _invoke({**_answering(${quote(given.name)}), "status": status}, ${first}False)`,
+      "def test_handler_default_reply_with_status_in_range_returns_status(status, monkeypatch):",
+      `    ${outcome} = _invoke(monkeypatch, {**_answering(${quote(given.name)}), "status": status}, ${first}False)`,
       `    assert ${flavor.status} == status`,
       "",
       "",
       '@pytest.mark.parametrize("status", [99, 600, 200.5, True])',
-      "def test_handler_default_reply_with_status_out_of_range_raises(status):",
+      "def test_handler_default_reply_with_status_out_of_range_raises(status, monkeypatch):",
       "    with pytest.raises(ValueError) as caught:",
-      `        _invoke({**_answering(${quote(given.name)}), "status": status}, ${first}False)`,
+      `        _invoke(monkeypatch, {**_answering(${quote(given.name)}), "status": status}, ${first}False)`,
       "    assert str(status) in str(caught.value)",
     );
   }
@@ -1318,12 +1337,12 @@ function replyTests(spec: Spec, flavor: Flavor, file: CaseFile): string[] {
 
 /** Requests that the case file cannot carry: bodies that cannot be decoded or read, and a body that a spec without `body` ignores. */
 function handBuiltTests(spec: Spec, flavor: Flavor): string[] {
-  const calls = ["    calls = []", `    response = ${flavor.send}`];
-  const rejected = [...calls, `    assert ${flavor.status} == REJECTED_STATUS`, '    assert [call[0] for call in calls] == ["rejected"]'];
+  const calls = ["    calls = []", `    response = _call(monkeypatch, calls, request)`];
+  const rejected = [...calls, `    assert ${flavor.status} == REJECTED_STATUS`, "    assert [call[0] for call in calls] == REJECTED_CALLS"];
   if (!spec.locations.includes("body")) {
     return [
       ACCEPTED_PARAMETER,
-      "def test_handler_spec_without_body_ignores_request_body(case):",
+      "def test_handler_spec_without_body_ignores_request_body(case, monkeypatch):",
       ...flavor.withText('"{"'),
       ...calls,
       `    assert ${flavor.status} == case["status"]`,
@@ -1336,7 +1355,7 @@ function handBuiltTests(spec: Spec, flavor: Flavor): string[] {
       : [
           `@pytest.mark.parametrize("body", [${flavor.undecodable.map(([text]) => text).join(", ")}], ids=[${flavor.undecodable.map(([, id]) => quote(id)).join(", ")}])`,
           ACCEPTED_PARAMETER,
-          "def test_handler_undecodable_body_returns_rejected(case, body):",
+          "def test_handler_undecodable_body_returns_rejected(case, body, monkeypatch):",
           ...flavor.withUndecodable("body"),
           ...rejected,
         ];
@@ -1349,14 +1368,14 @@ function handBuiltTests(spec: Spec, flavor: Flavor): string[] {
       ? [
           '@pytest.mark.parametrize("piece", ["%ff", "%c3%28", "%c3&apitool_other=%a9"], ids=["byte_ff", "bad_continuation", "sequence_split_by_ampersand"])',
           ACCEPTED_PARAMETER,
-          "def test_handler_body_with_percent_encoded_invalid_utf8_returns_rejected(case, piece):",
+          "def test_handler_body_with_percent_encoded_invalid_utf8_returns_rejected(case, piece, monkeypatch):",
           '    body = (case["request"]["body"] or "") + "&apitool_extra=" + piece',
           ...flavor.withText("body"),
           ...rejected,
           "",
           "",
           ACCEPTED_PARAMETER,
-          "def test_handler_deeply_nested_form_field_returns_rejected(case):",
+          "def test_handler_deeply_nested_form_field_returns_rejected(case, monkeypatch):",
           '    body = "apitool_extra" + "[0]" * 100000 + "=1"',
           ...flavor.withText("body"),
           ...rejected,
@@ -1364,7 +1383,7 @@ function handBuiltTests(spec: Spec, flavor: Flavor): string[] {
       : [
           '@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])',
           ACCEPTED_PARAMETER,
-          "def test_handler_body_with_non_json_constant_returns_rejected(case, constant):",
+          "def test_handler_body_with_non_json_constant_returns_rejected(case, constant, monkeypatch):",
           ...(rootItem(spec) === undefined
             ? ['    base = json.loads(case["request"]["body"] or "{}")', '    body = json.dumps({**base, "apitool_extra": "marker"}).replace(\'"marker"\', constant)']
             : ["    body = constant"]),
@@ -1377,7 +1396,7 @@ function handBuiltTests(spec: Spec, flavor: Flavor): string[] {
             ? []
             : ['@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])', "def test_read_non_json_constant_returns_not_json(constant):", "    assert _read(constant) is _NOT_JSON", "", ""]),
           ACCEPTED_PARAMETER,
-          "def test_handler_deeply_nested_body_returns_rejected(case):",
+          "def test_handler_deeply_nested_body_returns_rejected(case, monkeypatch):",
           '    body = "[" * 100000 + "]" * 100000',
           ...flavor.withText("body"),
           ...rejected,
@@ -1401,10 +1420,10 @@ function noneTest(spec: Spec, flavor: Flavor): string[] {
     "",
     "",
     ACCEPTED_PARAMETER,
-    "def test_handler_model_with_none_property_omits_property(case):",
+    "def test_handler_model_with_none_property_omits_property(case, monkeypatch):",
     `    request = ${flavor.build}`,
-    `    callbacks = {**_callbacks([], False), "accepted": lambda value, request${flavor.context ? ", context" : ""}: ${replies ? `replace(_reply(${quote(target.name)}), body=_Sample(kept=1))` : "_Sample(kept=1)"}}`,
-    `    response = ${flavor.sendWith("callbacks")}`,
+    `    monkeypatch.setattr(service, "handle", lambda input: ${replies ? `replace(_reply(${quote(target.name)}), body=_Sample(kept=1))` : "_Sample(kept=1)"})`,
+    `    response = ${flavor.call}`,
     `    assert json.loads(${flavor.body}) == {"kept": 1}`,
   ];
 }
@@ -1420,7 +1439,6 @@ function lambdaFlavor(spec: Spec): Flavor {
     platform: "aws-lambda",
     imports: ["import base64", "import json", ...(styles ? ["import urllib.parse"] : []), "from pathlib import Path", "", "import pytest", "from pydantic import BaseModel"],
     versions: true,
-    context: true,
     builders: [
       'VERSIONS = ["1.0", "2.0"]',
       "",
@@ -1480,11 +1498,16 @@ function lambdaFlavor(spec: Spec): Flavor {
       "    return event",
       "",
       "",
-      `def _invoke(case, version, as_model${invokeParameters(spec)}):`,
+      `def _call(monkeypatch, calls, event${callParameters(spec)}):`,
+      `    _install(monkeypatch, calls${callArguments(spec)})`,
+      "    return lambda_handler(event, object())",
+      "",
+      "",
+      `def _invoke(monkeypatch, case, version, as_model${invokeParameters(spec)}):`,
       "    calls = []",
-      "    event, context = _event(case, version), object()",
-      `    response = handler(**_callbacks(calls, ${invokeArguments(spec)}))(event, context)`,
-      "    return response, calls, event, context",
+      "    event = _event(case, version)",
+      `    response = _call(monkeypatch, calls, event, ${invokeArguments(spec)})`,
+      "    return response, calls, event",
     ],
     withText: (body) => ['    request = _event(case, "2.0")', `    request.update(body=${body})`],
     undecodable: [
@@ -1497,8 +1520,7 @@ function lambdaFlavor(spec: Spec): Flavor {
     ],
     withUndecodable: (body) => ['    request = _event(case, "2.0")', `    request.update(body=${body}, isBase64Encoded=True)`],
     build: '_event(case, "2.0")',
-    sendWith: (callbacks) => `handler(**${callbacks})(request, object())`,
-    send: "handler(**_callbacks(calls, False))(request, object())",
+    call: "lambda_handler(request, object())",
     status: 'response["statusCode"]',
     contentType: 'response["headers"] == {"content-type": "application/json"}',
     headers: 'response["headers"]',
@@ -1513,7 +1535,7 @@ function lambdaFlavor(spec: Spec): Flavor {
             "",
             '@pytest.mark.parametrize("prefix, suffix", [("*", ""), ("", "\\n"), ("", " ")], ids=["asterisk_before", "newline_after", "space_after"])',
             ACCEPTED_PARAMETER,
-            "def test_handler_base64_body_with_foreign_character_returns_rejected(case, prefix, suffix):",
+            "def test_handler_base64_body_with_foreign_character_returns_rejected(case, prefix, suffix, monkeypatch):",
             ...(hasByteBody(spec)
               ? [
                   '    request = _event(case, "2.0")',
@@ -1522,22 +1544,22 @@ function lambdaFlavor(spec: Spec): Flavor {
               : ['    text = base64.b64encode((case["request"]["body"] or "{}").encode("utf-8")).decode("ascii")', '    request = _event(case, "2.0")']),
             "    request.update(body=prefix + text + suffix, isBase64Encoded=True)",
             "    calls = []",
-            "    response = handler(**_callbacks(calls, False))(request, object())",
+            "    response = _call(monkeypatch, calls, request)",
             '    assert response["statusCode"] == REJECTED_STATUS',
-            '    assert [call[0] for call in calls] == ["rejected"]',
+            "    assert [call[0] for call in calls] == REJECTED_CALLS",
             // An event that marks Base64 and holds no body: the handler reads the missing body as the empty text.
             ...(spec.requestContentType === undefined && (rootItem(spec) !== undefined || spec.items.some((item) => item.location === "body" && item.required))
               ? [
                   "",
                   "",
                   ACCEPTED_PARAMETER,
-                  "def test_handler_base64_event_without_body_returns_rejected(case):",
+                  "def test_handler_base64_event_without_body_returns_rejected(case, monkeypatch):",
                   '    request = _event(case, "2.0")',
                   "    request.update(body=None, isBase64Encoded=True)",
                   "    calls = []",
-                  "    response = handler(**_callbacks(calls, False))(request, object())",
+                  "    response = _call(monkeypatch, calls, request)",
                   '    assert response["statusCode"] == REJECTED_STATUS',
-                  '    assert [call[0] for call in calls] == ["rejected"]',
+                  "    assert [call[0] for call in calls] == REJECTED_CALLS",
                 ]
               : []),
             ...(hasFormBody(spec)
@@ -1545,14 +1567,14 @@ function lambdaFlavor(spec: Spec): Flavor {
                   "",
                   "",
                   ACCEPTED_PARAMETER,
-                  "def test_handler_base64_body_with_invalid_utf8_in_field_returns_rejected(case):",
+                  "def test_handler_base64_body_with_invalid_utf8_in_field_returns_rejected(case, monkeypatch):",
                   '    body = (case["request"]["body"] or "").encode("utf-8") + b"&apitool_extra=\\xff"',
                   '    request = _event(case, "2.0")',
                   '    request.update(body=base64.b64encode(body).decode("ascii"), isBase64Encoded=True)',
                   "    calls = []",
-                  "    response = handler(**_callbacks(calls, False))(request, object())",
+                  "    response = _call(monkeypatch, calls, request)",
                   '    assert response["statusCode"] == REJECTED_STATUS',
-                  '    assert [call[0] for call in calls] == ["rejected"]',
+                  "    assert [call[0] for call in calls] == REJECTED_CALLS",
                 ]
               : []),
           ]
@@ -1565,12 +1587,12 @@ function lambdaFlavor(spec: Spec): Flavor {
             "",
             "",
             '@pytest.mark.parametrize("case", HEADER_CASES[:1], ids=[case["id"] for case in HEADER_CASES[:1]])',
-            "def test_handler_duplicate_header_reads_first_header(case):",
+            "def test_handler_duplicate_header_reads_first_header(case, monkeypatch):",
             '    request = _event(case, "1.0")',
             '    name = next(name for name in request["headers"] if name.upper() != name.lower())',
             '    request["headers"][name.swapcase()] = "apitool-duplicate"',
             "    calls = []",
-            "    handler(**_callbacks(calls, False))(request, object())",
+            "    _call(monkeypatch, calls, request)",
             '    assert [call[0] for call in calls] == ["accepted"]',
             '    assert calls[0][1] == Input.model_validate(case["input"])',
           ]
@@ -1588,24 +1610,24 @@ const BODY_OF = (spec: Spec): string[] => [
 ];
 
 /** The test of a JSON or form body that holds bytes that are no UTF-8 inside a string or a field; `send` is the Python expression that sends `request`. */
-function invalidUtf8Test(spec: Spec, send: string): string[] {
+function invalidUtf8Test(spec: Spec): string[] {
   if (!spec.locations.includes("body") || rootItem(spec) !== undefined || hasByteBody(spec)) return [];
   return [
     "",
     "",
     ACCEPTED_PARAMETER,
     ...(hasFormBody(spec)
-      ? ["def test_handler_body_with_invalid_utf8_in_field_returns_rejected(case):", '    body = (case["request"]["body"] or "").encode("utf-8") + b"&apitool_extra=\\xff"']
+      ? ["def test_handler_body_with_invalid_utf8_in_field_returns_rejected(case, monkeypatch):", '    body = (case["request"]["body"] or "").encode("utf-8") + b"&apitool_extra=\\xff"']
       : [
-          "def test_handler_body_with_invalid_utf8_in_string_returns_rejected(case):",
+          "def test_handler_body_with_invalid_utf8_in_string_returns_rejected(case, monkeypatch):",
           '    base = json.loads(case["request"]["body"] or "{}")',
           '    body = json.dumps({**base, "apitool_extra": "marker"}).encode("utf-8").replace(b"marker", b"\\xff")',
         ]),
     "    request = _request(case, body)",
     "    calls = []",
-    `    response = ${send}`,
+    "    response = _call(monkeypatch, calls, request)",
     "    assert response.status_code == REJECTED_STATUS",
-    '    assert [call[0] for call in calls] == ["rejected"]',
+    "    assert [call[0] for call in calls] == REJECTED_CALLS",
   ];
 }
 
@@ -1618,23 +1640,23 @@ function changedTemplate(spec: Spec): string | undefined {
 }
 
 /** The tests of the path of a request: paths that the template does not match and path texts that fail to decode. */
-function pathTests(spec: Spec, send: string): string[] {
+function pathTests(spec: Spec): string[] {
   if (!spec.locations.includes("path")) return [];
   const changed = changedTemplate(spec) !== undefined;
-  const rejected = ["    calls = []", `    response = ${send}`, '    assert _input(request)["path"] == {}', "    assert response.status_code == REJECTED_STATUS", '    assert [call[0] for call in calls] == ["rejected"]'];
+  const rejected = ["    calls = []", "    response = _call(monkeypatch, calls, request)", '    assert _input(request)["path"] == {}', "    assert response.status_code == REJECTED_STATUS", "    assert [call[0] for call in calls] == REJECTED_CALLS"];
   return [
     "",
     "",
     `@pytest.mark.parametrize("template", [TEMPLATE + "/apitool"${changed ? ", CHANGED_TEMPLATE" : ""}], ids=["extra_segment"${changed ? ', "changed_literal"' : ""}])`,
     ACCEPTED_PARAMETER,
-    "def test_handler_path_outside_template_returns_rejected(case, template):",
+    "def test_handler_path_outside_template_returns_rejected(case, template, monkeypatch):",
     '    request = _request(case, _body_of(case), _path(_encoded(case["request"]["path"]), template))',
     ...rejected,
     "",
     "",
     '@pytest.mark.parametrize("text", ["%ZZ", "%FF"], ids=["malformed_escape", "byte_ff"])',
     ACCEPTED_PARAMETER,
-    "def test_handler_path_item_undecodable_returns_rejected(case, text):",
+    "def test_handler_path_item_undecodable_returns_rejected(case, text, monkeypatch):",
     '    request = _request(case, _body_of(case), _path({name: text for name in case["request"]["path"]}))',
     ...rejected,
   ];
@@ -1644,7 +1666,7 @@ function googleFlavor(spec: Spec): Flavor {
   const path = spec.locations.includes("path");
   const query = spec.locations.includes("query");
   const changed = changedTemplate(spec);
-  const send = "handler(**_callbacks(calls, False))(request)";
+  const entry = entryModule(spec, "google-cloud-functions").name;
   return {
     platform: "google-cloud-functions",
     imports: [
@@ -1660,7 +1682,6 @@ function googleFlavor(spec: Spec): Flavor {
       "from werkzeug.test import EnvironBuilder",
     ],
     versions: false,
-    context: false,
     builders: [
       `METHOD = ${quote(spec.method)}`,
       ...(path ? [`TEMPLATE = ${quote(spec.path)}`, ...(changed === undefined ? [] : [`CHANGED_TEMPLATE = ${quote(changed)}`])] : [`PATH = ${quote(spec.path)}`]),
@@ -1706,10 +1727,15 @@ function googleFlavor(spec: Spec): Flavor {
       '    return {name: value for name, value in response.headers.items() if name != "Content-Length"}',
       "",
       "",
-      `def _invoke(case, as_model${invokeParameters(spec)}):`,
+      `def _call(monkeypatch, calls, request${callParameters(spec)}):`,
+      `    _install(monkeypatch, calls${callArguments(spec)})`,
+      `    return ${entry}(request)`,
+      "",
+      "",
+      `def _invoke(monkeypatch, case, as_model${invokeParameters(spec)}):`,
       "    calls = []",
       "    request = _request(case, _body_of(case))",
-      `    response = handler(**_callbacks(calls, ${invokeArguments(spec)}))(request)`,
+      `    response = _call(monkeypatch, calls, request, ${invokeArguments(spec)})`,
       "    return response, calls, request",
     ],
     withText: (body) => [`    request = _request(case, ${body}.encode("utf-8"))`],
@@ -1721,8 +1747,7 @@ function googleFlavor(spec: Spec): Flavor {
         ],
     withUndecodable: (body) => [`    request = _request(case, ${body})`],
     build: "_request(case, _body_of(case))",
-    sendWith: (callbacks) => `handler(**${callbacks})(request)`,
-    send,
+    call: `${entry}(request)`,
     status: "response.status_code",
     contentType: '_headers(response) == {"content-type": "application/json"}',
     headers: "_headers(response)",
@@ -1730,7 +1755,7 @@ function googleFlavor(spec: Spec): Flavor {
     textBody: 'response.get_data().decode("utf-8")',
     bytesBody: "response.get_data()",
     bytesChecks: [],
-    extra: (spec) => [...invalidUtf8Test(spec, send), ...pathTests(spec, send)],
+    extra: (spec) => [...invalidUtf8Test(spec), ...pathTests(spec)],
   };
 }
 
@@ -1739,11 +1764,13 @@ function azureFlavor(spec: Spec): Flavor {
     platform: "azure-functions",
     imports: [...(hasBinaryResponse(spec) || hasByteBody(spec) ? ["import base64"] : []), "import json", ...(hasStyles(spec) ? ["import urllib.parse"] : []), "from pathlib import Path", "", "import azure.functions as func", "import pytest", "from pydantic import BaseModel"],
     versions: false,
-    context: true,
     builders: [
       `METHOD = ${quote(spec.method)}`,
       `ROUTE = ${quote(routeOf(spec))}`,
-      `FUNCTION_NAME = ${quote(snakeName(spec.endpoint))}`,
+      `FUNCTION_NAME = ${quote(entryModule(spec, "azure-functions").name)}`,
+      "# The app registers its functions once.",
+      "FUNCTIONS = app.get_functions()",
+      "ENTRY = FUNCTIONS[0].get_user_function()",
       "",
       "",
       "def _request(case, body):",
@@ -1773,11 +1800,16 @@ function azureFlavor(spec: Spec): Flavor {
       ...BODY_OF(spec),
       "",
       "",
-      `def _invoke(case, as_model${invokeParameters(spec)}):`,
+      `def _call(monkeypatch, calls, request${callParameters(spec)}):`,
+      `    _install(monkeypatch, calls${callArguments(spec)})`,
+      "    return ENTRY(request)",
+      "",
+      "",
+      `def _invoke(monkeypatch, case, as_model${invokeParameters(spec)}):`,
       "    calls = []",
-      "    request, context = _request(case, _body_of(case)), object()",
-      `    response = handle(request, context, **_callbacks(calls, ${invokeArguments(spec)}))`,
-      "    return response, calls, request, context",
+      "    request = _request(case, _body_of(case))",
+      `    response = _call(monkeypatch, calls, request, ${invokeArguments(spec)})`,
+      "    return response, calls, request",
     ],
     withText: (body) => [`    request = _request(case, ${body}.encode("utf-8"))`],
     undecodable: hasByteBody(spec)
@@ -1788,8 +1820,7 @@ function azureFlavor(spec: Spec): Flavor {
         ],
     withUndecodable: (body) => [`    request = _request(case, ${body})`],
     build: "_request(case, _body_of(case))",
-    sendWith: (callbacks) => `handle(request, object(), **${callbacks})`,
-    send: "handle(request, object(), **_callbacks(calls, False))",
+    call: "ENTRY(request)",
     status: "response.status_code",
     contentType: 'response.mimetype == "application/json" and dict(response.headers) == {"content-type": "application/json"}',
     headers: "dict(response.headers)",
@@ -1798,64 +1829,61 @@ function azureFlavor(spec: Spec): Flavor {
     bytesBody: "response.get_body()",
     bytesChecks: [],
     extra: (spec) => [
-      ...invalidUtf8Test(spec, "handle(request, object(), **_callbacks(calls, False))"),
+      ...invalidUtf8Test(spec),
       "",
       "",
-      `def _registered(calls${registered(spec).map(({ name, fallback }) => `, ${name}=${fallback}`).join("")}):`,
-      "    # The app has a distinctive default authorization level.",
-      "    app = func.FunctionApp(http_auth_level=func.AuthLevel.ADMIN)",
-      `    app.register_functions(blueprint(**_callbacks(calls, False${registered(spec).map(({ name }) => `, ${name}`).join("")})))`,
-      "    return app.get_functions()",
+      "def test_app_registers_one_function_named_after_the_endpoint():",
+      "    assert [function.get_function_name() for function in FUNCTIONS] == [FUNCTION_NAME]",
       "",
       "",
-      "def test_blueprint_registers_one_function_named_after_the_endpoint():",
-      "    assert [function.get_function_name() for function in _registered([])] == [FUNCTION_NAME]",
+      "def test_app_function_route_returns_path_without_leading_slash():",
+      "    assert FUNCTIONS[0].get_trigger().route == ROUTE",
       "",
       "",
-      "def test_blueprint_function_route_returns_path_without_leading_slash():",
-      "    assert _registered([])[0].get_trigger().route == ROUTE",
+      "def test_app_function_methods_returns_spec_method():",
+      "    assert [method.value for method in FUNCTIONS[0].get_trigger().methods] == [METHOD]",
       "",
       "",
-      "def test_blueprint_function_methods_returns_spec_method():",
-      "    assert [method.value for method in _registered([])[0].get_trigger().methods] == [METHOD]",
-      "",
-      "",
-      "def test_blueprint_function_auth_level_returns_app_default():",
-      "    assert _registered([])[0].get_trigger().auth_level == func.AuthLevel.ADMIN",
-      "",
-      "",
-      firstOfEachParameter("CASES"),
-      "def test_blueprint_function_request_case_returns_case_status(case):",
-      "    calls = []",
-      `    function = _registered(calls${registered(spec).map(({ argument }) => `, ${argument}`).join("")})[0].get_user_function()`,
-      '    assert function(_request(case, _body_of(case)), object()).status_code == case["status"]',
-      '    assert [call[0] for call in calls] == [case["response"]]',
+      "def test_app_function_auth_level_returns_app_default():",
+      "    assert FUNCTIONS[0].get_trigger().auth_level == func.AuthLevel.FUNCTION",
     ],
   };
 }
 
 function testModule(spec: Spec, flavor: Flavor, requests: string): string[] {
-  const module = `${snakeName(spec.endpoint)}_${SUFFIX[flavor.platform]}`;
+  const { platform } = flavor;
   const file = fromText(requests) as unknown as CaseFile;
   const models = modelEntriesOf(spec, file);
   const kinds = new Set(models.map(([target]) => targetParts(target).kind));
-  const imported = [...(kinds.has("accepted") ? ["Accepted"] : []), "Input", ...(kinds.has("rejected") ? ["Rejected"] : []), ...(kinds.has("rule") ? ["RULE_RESPONSES"] : []), ...(kinds.has("other") ? ["OTHER_RESPONSES"] : [])];
-  const entry = [flavor.platform === "azure-functions" ? "blueprint, handle" : "handler", ...(hasReplies(spec) ? [...new Set(replyClasses(spec).map(({ cls }) => cls))].sort() : [])].join(", ");
   const reads = hasJsonBody(spec) && rootItem(spec) !== undefined;
-  const internals = [...(reads ? ["_NOT_JSON"] : []), ...(flavor.platform === "google-cloud-functions" && spec.locations.includes("path") ? ["_input"] : []), ...(reads ? ["_read"] : [])];
+  const internals = [...(reads ? ["_NOT_JSON"] : []), ...(platform === "google-cloud-functions" && spec.locations.includes("path") ? ["_input"] : []), ...(reads ? ["_read"] : [])];
+  const refusal = refuses(spec);
+  const validator = [
+    ...(kinds.has("accepted") ? ["Accepted"] : []),
+    "Input",
+    ...(kinds.has("other") ? ["OTHER_RESPONSES"] : []),
+    ...(kinds.has("rule") ? ["RULE_RESPONSES"] : []),
+    ...(kinds.has("rejected") ? ["Rejected"] : []),
+    ...(hasReplies(spec) ? [...new Set(replyClasses(spec).map(({ cls }) => cls))].sort() : []),
+    ...internals,
+    ...(refusal ? ["reasons", "validate"] : []),
+  ];
+  const entry = platform === "aws-lambda" ? "lambda_handler" : platform === "azure-functions" ? "app" : entryModule(spec, platform).name;
   const none = noneTest(spec, flavor);
   const handBuilt = handBuiltTests(spec, flavor);
-  const imports = flavor.imports.filter((line) => none.length > 0 || line !== "from pydantic import BaseModel");
+  const pydantic = [...(none.length > 0 ? ["BaseModel"] : []), ...(refusal ? ["ValidationError"] : [])];
+  const imports = flavor.imports.flatMap((line) => (line !== "from pydantic import BaseModel" ? [line] : pydantic.length > 0 ? [`from pydantic import ${pydantic.join(", ")}`] : []));
   if (none.length > 0 && hasReplies(spec)) imports.splice(imports.indexOf("from pathlib import Path"), 0, "from dataclasses import replace");
   return [
-    header(spec),
+    header(spec, platform),
     "",
     ...imports,
     "",
-    `from ${module} import ${[...internals, entry].join(", ")}`,
-    `from ${snakeName(spec.endpoint)}_validator import ${imported.join(", ")}`,
+    "import service",
+    `from ${ENTRY_FILES[platform].replace(/\.py$/, "")} import ${entry}`,
+    `from validator import ${validator.join(", ")}`,
     "",
-    ...sharedTestLines(spec, models, flavor.context),
+    ...sharedTestLines(spec, models),
     "",
     "",
     ...flavor.builders,
@@ -1868,6 +1896,21 @@ function testModule(spec: Spec, flavor: Flavor, requests: string): string[] {
     ...flavor.extra(spec),
   ];
 }
+
+/** The parameters of `_call` after `request`: whether the service returns models and those of `_install` after it. */
+const callParameters = (spec: Spec): string => [", as_model=False", ...callbackFields(spec).map(({ name, fallback }) => `, ${name}=${fallback}`)].join("");
+
+/** The arguments with which `_call` passes its parameters on to `_install`. */
+const callArguments = (spec: Spec): string => [", as_model", ...callbackFields(spec).map(({ name }) => `, ${name}=${name}`)].join("");
+
+/** The targets whose response a function of the service file gives: `accepted`, and `rejected` and the rules where the service has their function. */
+function servedTargets(spec: Spec): string[] {
+  const service = serviceNames(spec);
+  return ["accepted", ...(service.rejected ? ["rejected"] : []), ...[...service.rules.keys()].map((id) => `rule:${id}`)];
+}
+
+/** Whether the tests read the reasons of a request: for the body that the entry file fills or for the reasons that a service function receives. */
+const refuses = (spec: Spec): boolean => filledProperty(spec) !== undefined || servedTargets(spec).length > 1;
 
 /** The Python expression of the body that the callback of the response `name` returns, where it is no model. */
 const sampleOf = (spec: Spec): string => (hasBinaryResponse(spec) ? "_body(name)" : "RESPONSES[name]");
@@ -1900,9 +1943,10 @@ function replyFunction(spec: Spec): string[] {
 }
 
 /** The lines the test files share: the request case file, the models and the callbacks that record their calls; with `context`, the callbacks take the context after the request. */
-function sharedTestLines(spec: Spec, models: Array<[string, string]>, context: boolean): string[] {
-  const passed = context ? "request, context" : "request";
-  const rules = responseRules(spec).length > 0;
+function sharedTestLines(spec: Spec, models: Array<[string, string]>): string[] {
+  const service = serviceNames(spec);
+  const served = servedTargets(spec);
+  const filled = filledProperty(spec);
   const replies = hasReplies(spec);
   const features = featuresOf(spec);
   const sent = sentOf(spec);
@@ -1932,6 +1976,10 @@ function sharedTestLines(spec: Spec, models: Array<[string, string]>, context: b
       ? [...(hasMedia(spec) ? [] : [`BODY_CASES = [case for case in CASES if ${sent} in RESPONSES]`]), `BODILESS_CASES = [case for case in CASES if ${sent} not in RESPONSES]`]
       : []),
     `REJECTED_STATUS = ${spec.output.rejected.status}`,
+    "# The responses that a function of the service file gives, and the calls of the service for a rejected input.",
+    `SERVED = {${served.map(quote).join(", ")}}`,
+    `REJECTED_CALLS = ${service.rejected ? '["rejected"]' : "[]"}`,
+    ...(service.rules.size > 0 ? [`RULE_FUNCTIONS = {${[...service.rules].map(([id, name]) => `${quote(`rule:${id}`)}: ${quote(name)}`).join(", ")}}`] : []),
     "",
     `MODELS = {${models.map(([target, model]) => `${quote(target)}: ${model}`).join(", ")}}`,
     ...(replies ? [`REPLIES = {${replyClasses(spec).map(({ target, cls }) => `${quote(target)}: ${cls}`).join(", ")}}`] : []),
@@ -1956,128 +2004,63 @@ function sharedTestLines(spec: Spec, models: Array<[string, string]>, context: b
     ...(replies ? ["", "", ...replyFunction(spec)] : []),
     "",
     "",
-    replies ? `def _callbacks(calls, as_model, ${callbackFields(spec).map(({ name, fallback }) => `${name}=${fallback}`).join(", ")}):` : "def _callbacks(calls, as_model):",
+    replies ? `def _install(monkeypatch, calls, as_model, ${callbackFields(spec).map(({ name, fallback }) => `${name}=${fallback}`).join(", ")}):` : "def _install(monkeypatch, calls, as_model):",
     ...(replies ? [] : ["    def sample(name):", "        if as_model and name in MODELS:", "            return MODELS[name].model_validate(RESPONSES[name])", `        return ${body}`, ""]),
-    `    def accepted(value, ${passed}):`,
-    `        calls.append(("accepted", value, ${passed}))`,
+    "    def handle(input):",
+    '        calls.append(("accepted", input))',
     replies ? `        return _reply(select, ${callbackArgs.join(", ")})` : '        return sample("accepted")',
     "",
-    `    def rejected(${passed}):`,
-    `        calls.append(("rejected", ${passed}))`,
-    replies ? `        return _reply("rejected", ${callbackArgs.join(", ")})` : '        return sample("rejected")',
-    "",
-    ...(rules
+    '    monkeypatch.setattr(service, "handle", handle)',
+    ...(service.rejected
       ? [
+          "",
+          "    def rejected(found):",
+          '        calls.append(("rejected", found))',
+          replies ? `        return _reply("rejected", ${callbackArgs.join(", ")})` : '        return sample("rejected")',
+          "",
+          '    monkeypatch.setattr(service, "rejected", rejected)',
+        ]
+      : []),
+    ...(service.rules.size > 0
+      ? [
+          "",
           "    def rule(name):",
-          `        def respond(${passed}):`,
-          `            calls.append((name, ${passed}))`,
+          "        def respond(found):",
+          "            calls.append((name, found))",
           replies ? `            return _reply(name, ${callbackArgs.join(", ")})` : "            return sample(name)",
           "",
           "        return respond",
           "",
-          `    rules = {name.removeprefix("rule:"): rule(name) for name in ${replies ? "REPLIES" : "RESPONSES"} if name.startswith("rule:")}`,
-          '    return {"accepted": accepted, "rejected": rejected, "rules": rules}',
+          "    for name, function in RULE_FUNCTIONS.items():",
+          "        monkeypatch.setattr(service, function, rule(name))",
         ]
-      : ['    return {"accepted": accepted, "rejected": rejected}']),
+      : []),
+    ...(refuses(spec)
+      ? [
+          "",
+          "",
+          "def _refusal(request):",
+          "    with pytest.raises(ValidationError) as caught:",
+          "        validate(request)",
+          "    return reasons(caught.value)",
+        ]
+      : []),
+    ...(filled !== undefined
+      ? ["", "", "def _expected_json(case, request):", '    if case["response"] == "rejected":', `        return {${quote(filled)}: _refusal(request)}`, `    return RESPONSES[${sent}]`]
+      : []),
     "",
     "",
-    `def _check_call(calls, case, ${passed}):`,
-    '    assert [call[0] for call in calls] == [case["response"]]',
+    "def _check_call(calls, case, request):",
+    '    assert [call[0] for call in calls] == ([case["response"]] if case["response"] in SERVED else [])',
     '    if case["response"] == "accepted":',
     '        assert calls[0][1] == Input.model_validate(case["input"])',
-    ...(context ? ["    assert calls[0][-2] is request", "    assert calls[0][-1] is context"] : ["    assert calls[0][-1] is request"]),
+    ...(served.length > 1 ? ["    elif calls:", "        assert calls[0][1] == _refusal(request)"] : []),
   ];
 }
 
-/** The handler of `platform` for the validator of `spec`. */
-export function handlerFiles(spec: Spec, platform: Platform): GeneratedFile[] {
-  const lines = platform === "aws-lambda" ? lambdaModule(spec) : platform === "azure-functions" ? azureModule(spec) : googleModule(spec);
-  return [new CodeWriter().block(lines).file(`${snakeName(spec.endpoint)}_${SUFFIX[platform]}.py`)];
-}
-
-/** The words of a docstring that name the status `status` of a response. */
-const statusWords = (status: number | "default"): string => (status === "default" ? "the status that it gives" : `status ${status}`);
-
-/** The starter file of `platform`: the entry point of the platform, with a callback for each response that raises NotImplementedError. */
-/** The Python keywords that an endpoint identifier can spell. */
-const KEYWORDS = "and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield".split(" ");
-
-export function starterFiles(spec: Spec, platform: Platform): GeneratedFile[] {
-  const snake = snakeName(spec.endpoint);
-  const module = `${snake}_${SUFFIX[platform]}`;
-  const replies = hasReplies(spec);
-  const models = responseModelNames(spec);
-  const names = new Names();
-  // An endpoint identifier may be a keyword or a name that the file imports, which no function can take.
-  for (const name of [...KEYWORDS, module, `${snake}_validator`, "flask", "func", "functions_framework", "Any", "Input"]) names.take(name);
-  // The platform loads `handler` from an AWS Lambda module and the function named after the endpoint from a Functions Framework module.
-  const entry = names.take(platform === "aws-lambda" ? "handler" : platform === "azure-functions" ? "blueprint" : snake);
-  const handle = names.take("handle");
-  const parameters = platform === "aws-lambda" ? "request: dict[str, Any], context: Any" : platform === "azure-functions" ? "request: func.HttpRequest, context: func.Context" : "request: flask.Request";
-  const accepted = names.take("accepted");
-  const rejected = names.take("rejected");
-  const rules = responseRules(spec).map((rule) => ({ rule, name: names.take(`rule_${rule.id.replace(/[^A-Za-z0-9]+/g, "_")}`) }));
-  const classes = replyClasses(spec);
-  const replyOf = (target: string): string => (classes.find((reply) => reply.target === target) as Reply).cls;
-  const outputs = classes.filter((reply) => !reply.target.startsWith("rule:"));
-  const callback = (name: string, signature: string, returned: string, doc: string, todo: boolean): string[] => [
-    "",
-    "",
-    `def ${name}(${signature}) -> ${returned}:`,
-    `    """${doc}"""`,
-    ...(todo ? ["    # TODO: write the processing of the endpoint here."] : []),
-    `    raise NotImplementedError(${quote(name)})`,
-  ];
-  const what = replies ? "reply" : "body";
-  const callbacks = [
-    ...callback(
-      accepted,
-      `input: Input, ${parameters}`,
-      replies ? outputs.map(({ target }) => replyOf(target)).join(" | ") : "Accepted",
-      replies && outputs.length > 1
-        ? `Return the reply for an input that the validator accepted: an AcceptedReply for ${statusWords(spec.output.accepted.status)}, or the reply of another response.`
-        : `Return the ${what} of ${statusWords(spec.output.accepted.status)} for an input that the validator accepted.`,
-      true,
-    ),
-    ...callback(rejected, parameters, replies ? replyOf("rejected") : "Rejected", `Return the ${what} of ${statusWords(spec.output.rejected.status)} for an input that the validator rejected.`, false),
-    ...rules.flatMap(({ rule, name }) =>
-      callback(
-        name,
-        parameters,
-        replies ? replyOf(`rule:${rule.id}`) : (models.get(`rule:${rule.id}`) as string),
-        `Return the ${what} of ${statusWords((rule.response as OutputDef).status)} for an input that breaks the rule ${quote(rule.id)}.`,
-        false,
-      ),
-    ),
-  ];
-  const arguments_ = [
-    `    accepted=${accepted},`,
-    `    rejected=${rejected},`,
-    ...(rules.length > 0 ? ["    rules={", ...rules.map(({ rule, name }) => `        ${quote(rule.id)}: ${name},`), "    },"] : []),
-  ];
-  const wire = (target: string, call: string): string[] => ["", "", `${target} = ${module}.${call}(`, ...arguments_, ")"];
-  const validator = replies ? ["Input"] : ["Accepted", "Input", "Rejected", ...rules.map(({ rule }) => models.get(`rule:${rule.id}`) as string)].sort();
-  const lines = [
-    `# Written once by apitool for ${spec.endpoint}. This file is yours to edit: apitool leaves an existing file as it is.`,
-    ...(platform === "aws-lambda" ? ["from typing import Any", ""] : []),
-    ...(platform === "azure-functions" ? ["import azure.functions as func", ""] : []),
-    ...(platform === "google-cloud-functions" ? ["import flask", "import functions_framework", ""] : []),
-    `import ${module}`,
-    ...(replies ? [`from ${module} import ${[...new Set(classes.map(({ cls }) => cls))].sort().join(", ")}`] : []),
-    `from ${snake}_validator import ${validator.join(", ")}`,
-    ...callbacks,
-    ...(platform === "aws-lambda"
-      ? wire(entry, "handler")
-      : platform === "azure-functions"
-        ? wire(entry, "blueprint")
-        : [...wire(handle, "handler"), "", "", "@functions_framework.http", `def ${entry}(request: flask.Request) -> flask.Response:`, `    return ${handle}(request)`]),
-  ];
-  return [new CodeWriter().block(lines).file(`${module}_handler.py`)];
-}
-
-/** The tests of the handler of `platform`, and the request case file that `requests` holds. */
-export function handlerTestFiles(spec: Spec, platform: Platform, requests: string): GeneratedFile[] {
+/** The tests of the entry file of `platform`, and the request case file that `requests` holds. */
+export function entryTestFiles(spec: Spec, platform: Platform, requests: string): GeneratedFile[] {
   const flavor = platform === "aws-lambda" ? lambdaFlavor(spec) : platform === "azure-functions" ? azureFlavor(spec) : googleFlavor(spec);
-  const test = new CodeWriter().block(testModule(spec, flavor, requests)).file(`test_${snakeName(spec.endpoint)}_${SUFFIX[platform]}.py`);
-  return [test, { path: `${spec.endpoint}.requests.json`, content: requests }];
+  const test = new CodeWriter().block(testModule(spec, flavor, requests)).file(`${spec.endpoint}/test_${ENTRY_FILES[platform]}`);
+  return [test, { path: `${spec.endpoint}/${spec.endpoint}.requests.json`, content: requests }];
 }

@@ -318,7 +318,7 @@ The serverless platform of the generated [handler](#handlers). `aws-lambda` stan
 platform: aws-lambda
 ```
 
-With a platform, `generate-stubs` also writes the handler and the [starter file](#the-starter-file). `generate-tests` also writes the handler tests and the request case file. `verify` also compares the handler, its tests and the request case file. The `platform` argument (`--platform` in the CLI) wins over this key. When neither the argument nor the key specifies a platform, the operations write the validation code and the tests alone.
+With a platform, `generate-stubs` also writes the [handler](#handlers) and the file that you edit: the [starter file](#the-starter-file-and-the-service-file) in TypeScript, the service file in Python and Java. `generate-tests` also writes the handler tests and the request case file. `verify` also compares the handler, its tests and the request case file. The `platform` argument (`--platform` in the CLI) wins over this key. When neither the argument nor the key specifies a platform, the operations write the validation code and the tests alone.
 
 A spec with `platform` must also meet the conditions under [Specs that cannot have a handler](#specs-that-cannot-have-a-handler), and the key changes the [OpenAPI output](#openapi-output) of array and object parameters.
 
@@ -1058,11 +1058,14 @@ A name inside an item is written with `.` for a property and `[]` for an array e
 
 ## Handlers
 
-A handler is generated code that sits between the HTTP request of a platform and the generated validator. It builds the validator input from the request, passes it to the validator and returns one of the responses of the spec. The body of each response comes from a callback that you write. apitool also writes a [starter file](#the-starter-file) with these callbacks. You start writing the endpoint in that file.
+A handler is generated code that sits between the HTTP request of a platform and the generated validator. It builds the validator input from the request, passes it to the validator and returns one of the responses of the spec.
+
+- In TypeScript, the handler is one module. The body of each response comes from a callback that you write. apitool also writes a [starter file](#the-starter-file-and-the-service-file) with these callbacks, and you start writing the endpoint in that file.
+- In Python and Java, the handler takes the shape of the official samples of each platform. The entry file is the function that the platform loads, with the name and the signature of the sample. The validation file reads the request of the platform and validates it. For an invalid input it raises an exception that holds the reasons of [Input validation](#input-validation). The entry file answers an invalid input itself and passes a valid input to the [service file](#the-starter-file-and-the-service-file), in which you write the processing of the endpoint.
 
 ### Choosing a platform
 
-`generate-stubs` writes the handler and the starter file beside the validation code. `generate-tests` writes the handler tests and the request case file beside the test code. `verify` compares the handler, its tests and the request case file as well. These operations take the platform from the `platform` argument (`--platform` in the CLI), or else from the [`platform`](#platform) key of the spec. The language comes from `--lang`, or else from the [`language`](#language) key.
+`generate-stubs` writes the handler and the starter file or the service file beside the validation code. `generate-tests` writes the handler tests and the request case file beside the test code. `verify` compares the handler, its tests and the request case file as well. These operations take the platform from the `platform` argument (`--platform` in the CLI), or else from the [`platform`](#platform) key of the spec. The language comes from `--lang`, or else from the [`language`](#language) key.
 
 ```bash
 # The spec has language: typescript and platform: aws-lambda
@@ -1105,17 +1108,19 @@ The AWS Lambda handler reads the fields that the events of an API Gateway REST A
 
 ### The response
 
-The status and the callback that answers follow from the validator result:
+The status and the code that gives the body follow from the validator result:
 
-| Result | Status | Callback |
-| --- | --- | --- |
-| The input is accepted | `output.accepted.status` | `accepted`, which receives the typed input |
-| Every item meets its schema, and the first rule that the input breaks, in the order of `rules`, has a `response` | That `response`'s `status` | The callback of that rule |
-| Any other rejected input, such as one whose first broken rule has no `response` | `output.rejected.status` | `rejected` |
+| Result | Status | TypeScript callback | Python and Java service |
+| --- | --- | --- | --- |
+| The input is accepted | `output.accepted.status` | `accepted`, which receives the typed input | `handle`, which receives the typed input |
+| Every item meets its schema, and the first rule that the input breaks, in the order of `rules`, has a `response` | That `response`'s `status` | The callback of that rule | The function of that rule, which receives the reasons. A rule response with neither `schema` nor `headers` has no function, and the response has no body. |
+| Any other rejected input, such as one whose first broken rule has no `response` | `output.rejected.status` | `rejected` | The entry file writes the body itself when the `rejected` schema is an object with exactly one property, an array of strings: that property holds the reasons. A `rejected` response without `schema` has no body. Otherwise `rejected`, which receives the reasons. |
 
-Every callback also receives the request object and the context of the platform, after its own arguments. A Google Cloud Run function has no context. Its callbacks receive the request object alone. What a callback returns depends on the responses of the spec: a body or a reply.
+Every TypeScript callback also receives the request object and the context of the platform, after its own arguments. A Google Cloud Run function has no context. Its callbacks receive the request object alone. A Python or Java service function receives the typed input or the list of reasons, and no type of the platform. What a callback or a service function returns depends on the responses of the spec: a body or a reply.
 
-**A body.** The callbacks return the body of their response when all of these conditions hold:
+The reasons are the list of [Input validation](#input-validation) in its order, such as `["minimum:age", "rule:coupon-not-for-free"]`. Python and Java give the same list for the same input.
+
+**A body.** The callbacks and the service functions return the body of their response when all of these conditions hold:
 
 - `output` has `accepted` and `rejected` alone.
 - Every response of the spec has a `schema`, the `response` of a rule included.
@@ -1123,24 +1128,24 @@ Every callback also receives the request object and the context of the platform,
 
 The response then has the status of the table, the header `content-type` with the `contentType` of the response, and a body with the return value. The handler writes that value as JSON, or as the text or the bytes of the two content types below.
 
-**A reply.** In every other spec, the callbacks return a reply. A reply holds these parts of its response:
+**A reply.** In every other spec, the callbacks and the service functions return a reply. A reply holds these parts of its response:
 
 - the body, for a response with a `schema`
 - the header values under the header names of the spec, for a response with `headers`
 - the status code, for the response with the status `default`
 
-The reply of `accepted` also names its response: `accepted`, `rejected` or a response under a name of your own. `rejected` and the callback of a rule answer with their own response. The handler writes a reply by these rules:
+The reply of `accepted` (`handle` in Python and Java) also names its response: `accepted`, `rejected` or a response under a name of your own. `rejected` and the callback or the function of a rule answer with their own response. The handler writes a reply by these rules:
 
 - A response with a `schema` has the body as JSON and the header `content-type` with its `contentType`. A response without a `schema` has no body, and the handler leaves `content-type` out. For such a response, the AWS Lambda handler returns `""` as `body`. The Azure Functions and Google Cloud Run functions handlers return a response without a body. In Python, the `azure-functions` library then adds the header `content-type: text/plain; charset=utf-8` to it.
-- For a response of `text/plain`, the callback returns the text. In Java, it returns the record of the response, whose component `value` holds the text. The handler writes the text as the body in UTF-8, with the header `content-type: text/plain; charset=utf-8`.
-- For a response of `application/octet-stream`, the callback returns the bytes: a `Uint8Array` in TypeScript, `bytes` in Python and `byte[]` in Java. The AWS Lambda handler returns them as Base64 text in `body` with `isBase64Encoded: true`. The Azure Functions and Google Cloud Run functions handlers return them as the body.
+- For a response of `text/plain`, the callback or the service function returns the text. In Java, it returns the record of the response, whose component `value` holds the text. The handler writes the text as the body in UTF-8, with the header `content-type: text/plain; charset=utf-8`.
+- For a response of `application/octet-stream`, the callback or the service function returns the bytes: a `Uint8Array` in TypeScript, `bytes` in Python and `byte[]` in Java. The AWS Lambda handler returns them as Base64 text in `body` with `isBase64Encoded: true`. The Azure Functions and Google Cloud Run functions handlers return them as the body.
 - A header value of the type string is written as it is. A value of another type is written as JSON text, such as `5` or `true`.
 - A header may be missing from the reply, or the reply may hold `null` for it. When its `required` is `false`, the handler leaves the header out of the response. When its `required` is `true`, the handler raises an error.
 - For the response with the status `default`, the handler raises an error for a status code outside the integers from 100 to 599.
 
 In Python and Java, a property of a body whose value is `None` or `null` is left out of the JSON. A required property with `nullable: true` or the type `any` is the exception, and the handler writes it as `null`.
 
-The handler doesn't check authentication. The AWS Lambda and Google Cloud Run functions handlers answer a request of any method. Restrict the method in front of the function or in your callbacks. An exception thrown in a callback propagates to the platform. You write the deployment files, such as an AWS SAM template or `host.json`.
+The handler doesn't check authentication. The AWS Lambda and Google Cloud Run functions handlers answer a request of any method. Restrict the method in front of the function or in your code. An exception thrown in a callback or a service function propagates to the platform. You write the deployment files, such as an AWS SAM template or `host.json`.
 
 ### Specs that cannot have a handler
 
@@ -1172,31 +1177,64 @@ The handler compares the path as the client sends it with the text of `path` out
 
 `<snake>` is the endpoint identifier with `_` for each `.`, such as `users_create`. `<Class>` is the identifier in upper camel case, such as `UsersCreate`. Paths are relative to the `out` directory.
 
-`<platform>` is the platform as the argument writes it, such as `aws-lambda`. `<platform_snake>` is the same with `_` for each `-`. `<Platform>` is `AwsLambda`, `AzureFunctions` or `GoogleCloudFunctions`.
+`<platform>` is the platform as the argument writes it, such as `aws-lambda`. "Regenerated" files are written on every run. "Written once" files are written when no file of that path exists: see [The starter file and the service file](#the-starter-file-and-the-service-file).
 
-| Language | Handler | Starter file | Handler test | Request case file |
+**TypeScript.** The handler and its files sit beside the validation code:
+
+| File | Written | Role |
+| --- | --- | --- |
+| `<endpoint>.<platform>.ts` | regenerated | The handler |
+| `<endpoint>.<platform>.handler.ts` | written once | The starter file |
+| `<endpoint>.<platform>.test.ts` | regenerated | The handler tests |
+| `<endpoint>.requests.json` | regenerated | The request case file |
+
+**Python.** A run with a platform writes every file of the endpoint into the folder `<endpoint>/`, such as `users.create/`. A run without a platform writes `<snake>_validator.py` and its tests at the top of the `out` directory, as before. That file holds the models, `check` and `reasons`, and no `validate`.
+
+| File | AWS Lambda | Azure Functions | Google Cloud Run functions | Written |
 | --- | --- | --- | --- | --- |
-| TypeScript | `<endpoint>.<platform>.ts` | `<endpoint>.<platform>.handler.ts` | `<endpoint>.<platform>.test.ts` | `<endpoint>.requests.json` |
-| Python | `<snake>_<platform_snake>.py` | `<snake>_<platform_snake>_handler.py` | `test_<snake>_<platform_snake>.py` | `<endpoint>.requests.json` |
-| Java | `main/java/apitool/generated/<Class><Platform>.java` | `main/java/apitool/handlers/<Class><Platform>Handler.java` | `test/java/apitool/generated/<Class><Platform>Test.java` | `test/resources/apitool/generated/<endpoint>.requests.json` |
+| Entry file | `lambda_function.py` | `function_app.py` | `main.py` | regenerated |
+| Validation file | `validator.py` | `validator.py` | `validator.py` | regenerated |
+| Service file | `service.py` | `service.py` | `service.py` | written once |
+| Validator tests | `test_validator.py` | `test_validator.py` | `test_validator.py` | regenerated |
+| Entry tests | `test_lambda_function.py` | `test_function_app.py` | `test_main.py` | regenerated |
+| Pattern and request case files | `<endpoint>.patterns.json`, `<endpoint>.requests.json` | same | same | regenerated |
 
-A run writes the files of one platform. The handler imports the validation code of the same endpoint, so keep the generated files of one language together.
+**Java.** The Maven layout stays. Regenerated classes are in the package `apitool.generated`, and the service class, which you edit, is in `apitool.handlers`.
 
-### The starter file
+| File | AWS Lambda | Azure Functions | Google Cloud Run functions | Written |
+| --- | --- | --- | --- | --- |
+| Entry class | `main/java/apitool/generated/<Class>Handler.java` | `main/java/apitool/generated/<Class>Function.java` | `main/java/apitool/generated/<Class>Function.java` | regenerated |
+| Validation class | `main/java/apitool/generated/<Class>Validator.java` | same | same | regenerated |
+| Service class | `main/java/apitool/handlers/<Class>Service.java` | same | same | written once |
+| Validator tests | `test/java/apitool/generated/<Class>ValidatorTest.java` | same | same | regenerated |
+| Entry tests | `test/java/apitool/generated/<Class>HandlerTest.java` | `test/java/apitool/generated/<Class>FunctionTest.java` | `test/java/apitool/generated/<Class>FunctionTest.java` | regenerated |
+| Pattern and request case files | `test/resources/apitool/generated/<endpoint>.patterns.json`, `<endpoint>.requests.json` | same | same | regenerated |
 
-The starter file is the entry point that the platform loads. The file is yours to edit. It imports the handler and declares one callback for each response of the spec. It passes these callbacks to the handler. The handler validates the input before it calls a callback.
+**One platform per output directory.** In Python and Java, the validation file reads the request of one platform, so one output directory holds the files of one platform. The first line of every generated Python and Java file names the spec, and a file of a platform run also names the platform: `# Generated by apitool from the spec of users.create for aws-lambda. Do not edit.` A run fails with an `argument` error when the validation file at its path exists and records another platform. A file without a platform counts as another platform for a run with a platform, and a file with a platform counts as another platform for a run without one. The message holds the path of that file, and the failed run changes no file. In Python a run without a platform writes `<snake>_validator.py` and a platform run writes `<endpoint>/validator.py`, so the check compares two platform runs alone. In Java both runs write `<Class>Validator.java`.
 
-Each callback has the parameter types and the return type that the handler declares for it. Its body throws an error whose message holds the name of the callback. The error is `Error` in TypeScript, `NotImplementedError` in Python and `UnsupportedOperationException` in Java. Replace each body with the code of your endpoint. Start at the line `TODO: write the processing of the endpoint here.` in `accepted`.
+### The starter file and the service file
 
-`generate-stubs` writes the starter file when the output directory has no file of its name. A file that exists stays as it is. The result of the operation then lists its path under the key `kept`. `verify` leaves the starter file out of its comparison.
+The file that you edit is written once. `generate-stubs` writes it when the output directory has no file of its name. A file that exists stays as it is. The result of the operation then lists its path under the key `kept`. `verify` leaves the file out of its comparison. Every other file of the handler is overwritten on every run.
 
-| Platform | TypeScript | Python | Java |
-| --- | --- | --- | --- |
-| AWS Lambda | exports `handler` | defines `handler` | a class that extends `<Class>AwsLambda` |
-| Azure Functions | calls `app.http` with the function name `<endpoint>` in lower camel case, such as `usersCreate` | defines `blueprint` for `app.register_functions` | a class that implements `<Class>AzureFunctions.Responses` and declares the function method |
-| Google Cloud Run functions | calls `functions.http` with the function name `<endpoint>` in lower camel case | defines the function `<snake>` with `@functions_framework.http` | a class that extends `<Class>GoogleCloudFunctions` |
+**The starter file (TypeScript)** is the entry point that the platform loads. It imports the handler and declares one callback for each response of the spec. It passes these callbacks to the handler. The handler validates the input before it calls a callback. Each callback has the parameter types and the return type that the handler declares for it. Its body throws an `Error` whose message holds the name of the callback. Replace each body with the code of your endpoint. Start at the line `TODO: write the processing of the endpoint here.` in `accepted`.
 
-The Java starter file is in the package `apitool.handlers`. The Python starter file of Google Cloud Run functions may add `_2` to the function name. It does so when `<snake>` is a Python keyword or a name that the file already uses.
+| Platform | TypeScript starter file |
+| --- | --- |
+| AWS Lambda | exports `handler` |
+| Azure Functions | calls `app.http` with the function name `<endpoint>` in lower camel case, such as `usersCreate` |
+| Google Cloud Run functions | calls `functions.http` with the function name `<endpoint>` in lower camel case |
+
+**The service file (Python and Java)** holds plain functions or methods with no platform type in their signatures. Request data reaches the service only through `Input`: the headers, cookies, path and query items that the spec declares are part of it.
+
+| Function | Present when | Python | Java | Returns |
+| --- | --- | --- | --- | --- |
+| `handle` | always | `def handle(input: Input) -> Accepted` | `public <Class>Validator.Accepted handle(<Class>Validator.Input input)` | the body of `accepted`, or a reply where the spec needs replies |
+| `rejected` | the `rejected` response has headers, or a schema that the entry file cannot fill | `def rejected(reasons: list[str]) -> Rejected` | `public <Class>Validator.Rejected rejected(List<String> reasons)` | the rejected body or reply |
+| a rule function | for each rule whose `response` has a schema or headers | `def rule_<id>(reasons: list[str])` | `public <Class>Validator.<RuleRecord> rule<Id>(List<String> reasons)` | that rule's body or reply |
+
+Each body raises `NotImplementedError` (Python) or throws `UnsupportedOperationException` (Java) with the name of the function. `handle` has the line `TODO: write the processing of the endpoint here.`. In Java, `<Class>Service` is a public class with a public constructor without parameters, and its methods are public instance methods, which a test overrides in a subclass.
+
+The name of a rule function starts with `rule`. In Python, `rule_` is followed by the rule id with `_` for each run of characters other than ASCII letters and digits: `age-limit` gives `rule_age_limit`. In Java, `rule` is followed by the rule id in upper camel case, split into words at every character other than an ASCII letter or digit: `age-limit` gives `ruleAgeLimit`. A name already taken gets `_2` or `2`, then `_3` or `3`.
 
 This is the TypeScript starter file of `users.create` for AWS Lambda:
 
@@ -1295,173 +1333,174 @@ export const handler = jobsStart.handler({
 
 ### Python
 
-The callbacks are keyword arguments: `accepted(input, request, context)`, `rejected(request, context)` and, when a rule has a `response`, `rules={"<id>": callback(request, context)}`. The callbacks of the Google Cloud Run functions module take no `context`. `input` is the `Input` model of `<snake>_validator`. A callback returns a model of the validator module or any JSON value. The handler writes it with `pydantic_core.to_json(value, exclude_none=True)`. By default, `to_json` writes a model with its aliases, which are the property names of the spec.
+The files of an endpoint import each other by their top-level names: `import service` and `from validator import reasons, validate`. The folder name holds a `.`, so Python cannot import the folder as a package. Deploy the folder as the root of the package, and run `pytest` with the folder as the working directory. Every endpoint folder holds modules named `validator`, `service` and `test_validator`, so a script that tests several endpoints runs one `pytest` process per folder.
 
-The handler modules import `<snake>_validator` by its module name, so keep both modules in one folder on the import path.
+The validation file `validator.py` holds these functions beside the models of the spec:
 
-**AWS Lambda** (`<snake>_aws_lambda.py`): `handler(*, accepted, rejected[, rules])` returns the Lambda function, which takes `(event, context)` and returns `{"statusCode", "headers", "body"}`.
+| Function | Does |
+| --- | --- |
+| `check(data: dict[str, Any]) -> Input` | Validates the input object of [Input validation](#input-validation) and returns the `Input` model. For an invalid input it raises `pydantic.ValidationError` with one line error for each reason, in order. |
+| `validate(request) -> Input` | Reads the request of the platform into the input object and returns `check` of it. The request is the `event` dict on AWS Lambda, `func.HttpRequest` on Azure Functions and `flask.Request` on Google Cloud Run functions. |
+| `reasons(error: ValidationError) -> list[str]` | The reasons that `error` holds, in order. |
+
+The entry file follows the official sample of each platform, and its function calls `validate`, answers an invalid input as [The response](#the-response) describes, and answers a valid input with what `service.handle` returns. The entry file looks up `service.handle` at each call, so a test can replace it with `monkeypatch.setattr(service, "handle", fake)`. The entry file writes a value with `pydantic_core.to_json(value, exclude_none=True)`. By default, `to_json` writes a model with its aliases, which are the property names of the spec.
+
+| Platform | Entry file | Function |
+| --- | --- | --- |
+| AWS Lambda | `lambda_function.py` | `def lambda_handler(event, context):`, which returns `{"statusCode", "headers", "body"}`, with `isBase64Encoded` for a body of bytes. The handler setting is `lambda_function.lambda_handler`. |
+| Azure Functions (programming model v2) | `function_app.py` | `app = func.FunctionApp()` and the function `<snake>` with `@app.route(route=<path without the leading "/">, methods=[<method>])`, which takes `req: func.HttpRequest` and returns `func.HttpResponse`. `auth_level` stays at the default of `FunctionApp`. |
+| Google Cloud Run functions | `main.py` | The function `<snake>` with `@functions_framework.http`, which takes `request: flask.Request`. The function target is `<snake>`. |
+
+On Azure Functions and Google Cloud Run functions, the function takes the name `<snake>_2`, then `<snake>_3`, when `<snake>` is a Python keyword or a name that the entry file imports or defines, such as `service`, `validate` or `app`.
+
+This is the entry file of `users.create` for AWS Lambda:
+
+```python
+# Generated by apitool from the spec of users.create for aws-lambda. Do not edit.
+"""The AWS Lambda function of users.create. Generated by apitool; edit service.py."""
+
+from typing import Any
+
+from pydantic import ValidationError
+from pydantic_core import to_json
+
+import service
+from validator import reasons, validate
+
+
+def _refused(found: list[str]) -> tuple[int, Any]:
+    """Return the status and the body value that answer an input with the reasons ``found``."""
+    return 422, {"errors": found}
+
+
+def _response(status: int, value: Any) -> dict[str, Any]:
+    """Return the response of the status ``status`` with the body ``value`` as JSON."""
+    return {"statusCode": status, "headers": {"content-type": "application/json"}, "body": to_json(value, exclude_none=True).decode()}
+
+
+def lambda_handler(event, context):
+    try:
+        input = validate(event)
+    except ValidationError as error:
+        return _response(*_refused(reasons(error)))
+    return _response(201, service.handle(input))
+```
+
+You write `service.py`:
 
 ```python
 import uuid
 
-import users_create_aws_lambda
+from validator import Accepted, Input
 
 
-def on_accepted(input, request, context):
-    return {"id": str(uuid.uuid4())}
-
-
-def on_rejected(request, context):
-    return {"errors": []}
-
-
-handler = users_create_aws_lambda.handler(accepted=on_accepted, rejected=on_rejected)
+def handle(input: Input) -> Accepted:
+    return Accepted.model_validate({"id": str(uuid.uuid4())})
 ```
 
-**Azure Functions** (`<snake>_azure_functions.py`, programming model v2): `handle(req, context, *, accepted, rejected[, rules])` answers one `func.HttpRequest` with a `func.HttpResponse`. `blueprint(*, accepted, rejected[, rules])` returns a `func.Blueprint` that registers one function named `<snake>`, with the path of the spec without the leading `/` as its route and the method of the spec. The blueprint doesn't set `auth_level`, so the `http_auth_level` of your `FunctionApp` applies. In `function_app.py`:
+The Google Cloud Run functions validator takes the path of the request from `RAW_URI` in the WSGI environ. Gunicorn and the Werkzeug development server set that key. Under a server that leaves `RAW_URI` out, `validate` raises a `KeyError`. Werkzeug adds the header `Content-Length` to each response.
 
-```python
-import azure.functions as func
-
-import users_create_azure_functions
-
-app = func.FunctionApp()
-app.register_functions(users_create_azure_functions.blueprint(accepted=on_accepted, rejected=on_rejected))
-```
-
-**Google Cloud Run functions** (`<snake>_google_cloud_functions.py`): `handler(*, accepted, rejected[, rules])` returns a function that answers one `flask.Request` with a `flask.Response`. Call it from the function that `@functions_framework.http` registers. The handler takes the path of the request from `RAW_URI` in the WSGI environ. Gunicorn and the Werkzeug development server set that key. Under a server that leaves `RAW_URI` out, the handler raises a `KeyError`. Werkzeug adds the header `Content-Length` to each response.
-
-```python
-import functions_framework
-
-import users_create_google_cloud_functions
-
-handle = users_create_google_cloud_functions.handler(accepted=on_accepted, rejected=on_rejected)
-
-
-@functions_framework.http
-def users_create(request):
-    return handle(request)
-```
-
-When the callbacks return a reply, each module also declares the reply classes, which are dataclasses with `frozen=True`:
+When the service returns a reply, `validator.py` also declares the reply classes, which are dataclasses with `frozen=True`:
 
 - Each response of `output` has one class: `AcceptedReply`, `RejectedReply`, and `<Name>Reply` for a response under a name of your own, such as `NotFoundReply` for `not_found`.
 - Each rule with a `response` has a class named after the rule, such as `AddressForRealRunReply`.
 
-A reply class has these fields where its response has them, in this order: `status`, `body` and `headers`, a `dict` of the header values by header name. `headers` has the default `None` when every header of the response is optional. `accepted` returns an instance of the class of its response, `rejected` returns a `RejectedReply`, and the callback of a rule returns the class of its rule. The handler raises a `ValueError` for a required header that the reply lacks and for a status code outside the integers from 100 to 599. This example is for a spec with the response `not_found` and the header `Location` on `accepted`:
+A reply class has these fields where its response has them, in this order: `status`, `body` and `headers`, a `dict` of the header values by header name. `headers` has the default `None` when every header of the response is optional. `handle` returns an instance of the class of its response, `rejected` returns a `RejectedReply`, and the function of a rule returns the class of its rule. The entry file raises a `ValueError` for a required header that the reply lacks and for a status code outside the integers from 100 to 599. This example is for a spec with the response `not_found` and the header `Location` on `accepted`:
 
 ```python
-import jobs_start_aws_lambda
+from validator import AcceptedReply, Input, NotFoundReply
 
 
-def on_accepted(input, request, context):
+def handle(input: Input) -> AcceptedReply | NotFoundReply:
     job_id = find(input)
     if job_id is None:
-        return jobs_start_aws_lambda.NotFoundReply(body={"code": "missing"})
-    return jobs_start_aws_lambda.AcceptedReply(body={"id": job_id}, headers={"Location": f"/jobs/{job_id}"})
-
-
-def on_rejected(request, context):
-    return jobs_start_aws_lambda.RejectedReply(body={"errors": []})
-
-
-handler = jobs_start_aws_lambda.handler(accepted=on_accepted, rejected=on_rejected)
+        return NotFoundReply(body={"code": "missing"})
+    return AcceptedReply(body={"id": job_id}, headers={"Location": f"/jobs/{job_id}"})
 ```
 
 ### Java
 
-The classes are in the package `apitool.generated`. A callback returns the output records of the validator class: `<Class>Validator.Accepted`, `<Class>Validator.Rejected`, and one record for each rule with a `response`. The method of such a rule is named after its record in lower camel case, such as `addressForRealRunResponse` for the record `AddressForRealRunResponse` of the rule `address-for-real-run`.
+The regenerated classes are in the package `apitool.generated`, and the service class `<Class>Service` is in `apitool.handlers`.
 
-**AWS Lambda** (`<Class>AwsLambda`): an abstract class that implements `RequestStreamHandler`. Extend it, implement the protected methods `accepted(input, event, context)`, `rejected(event, context)` and the rule methods, and set the Lambda handler to your subclass. `event` is the event as a `JsonNode`.
+The validation class `<Class>Validator` holds the records of the spec and these members:
+
+| Member | Does |
+| --- | --- |
+| `public static Input check(JsonNode input)` | Validates the input object of [Input validation](#input-validation) and returns the `Input` record. For an invalid input it throws `InvalidInputException`. |
+| `public static Input validate(...)` | Reads the request of the platform into the input object and returns `check` of it. It takes `byte[] event` on AWS Lambda, as `handleRequest` reads it from the `InputStream`; `HttpRequestMessage<Optional<String>> request` and `Map<String, String> path` on Azure Functions, where `path` maps each path item to its `@BindingName` value and a body of bytes takes `Optional<byte[]>`; and `HttpRequest request` on Google Cloud Run functions. |
+| `InvalidInputException` | A nested class that extends `jakarta.validation.ValidationException`. `List<String> reasons()` returns the reasons in order. |
+
+The entry class follows the official sample of each platform. Each entry class has a public constructor without parameters, which the platform calls and which creates a new `<Class>Service`, and a package-private constructor that takes the service, which the tests call.
+
+| Platform | Entry class |
+| --- | --- |
+| AWS Lambda | `public class <Class>Handler implements RequestStreamHandler` with `handleRequest(InputStream, OutputStream, Context)`. The Lambda handler setting is `apitool.generated.<Class>Handler::handleRequest`. `RequestStreamHandler` keeps the body and its numbers exactly as sent, which the checks of 64-bit integers and lone surrogates need. |
+| Azure Functions | `public class <Class>Function` with `@FunctionName("<endpoint in lower camel case>") public HttpResponseMessage run(@HttpTrigger(name = "req", methods = {HttpMethod.<METHOD>}, route = "<path>") HttpRequestMessage<Optional<String>> request, final ExecutionContext context)`, with a `@BindingName` parameter for each path item. A multipart body and a body of bytes take `HttpRequestMessage<Optional<byte[]>>` and `dataType = "binary"`. |
+| Google Cloud Run functions | `public class <Class>Function implements HttpFunction` with `service(HttpRequest request, HttpResponse response)`. The function target is `apitool.generated.<Class>Function`. The validation class takes the path from `HttpRequest.getPath()`. |
+
+This is the entry class of `users.create` for AWS Lambda, without its imports and its writer of the response:
 
 ```java
-import apitool.generated.UsersCreateAwsLambda;
-import apitool.generated.UsersCreateValidator;
-import com.amazonaws.services.lambda.runtime.Context;
-import java.util.List;
-import java.util.UUID;
-import tools.jackson.databind.JsonNode;
+public class UsersCreateHandler implements RequestStreamHandler {
+    private final UsersCreateService service;
 
-public class UsersCreate extends UsersCreateAwsLambda {
-    @Override
-    protected UsersCreateValidator.Accepted accepted(UsersCreateValidator.Input input, JsonNode event, Context context) {
-        return new UsersCreateValidator.Accepted(UUID.randomUUID().toString());
+    public UsersCreateHandler() {
+        this(new UsersCreateService());
+    }
+
+    UsersCreateHandler(UsersCreateService service) {
+        this.service = service;
     }
 
     @Override
-    protected UsersCreateValidator.Rejected rejected(JsonNode event, Context context) {
-        return new UsersCreateValidator.Rejected(List.of());
+    public void handleRequest(InputStream inputStream, OutputStream outputStream, Context context) throws IOException {
+        UsersCreateValidator.Input input;
+        try {
+            input = UsersCreateValidator.validate(inputStream.readAllBytes());
+        } catch (UsersCreateValidator.InvalidInputException exception) {
+            write(refused(exception.reasons()), outputStream);
+            return;
+        }
+        write(new Plan(201, service.handle(input)), outputStream);
     }
 }
 ```
 
-**Azure Functions** (`<Class>AzureFunctions`) has these public members:
-
-- `ROUTE`: the path of the spec without the leading `/`
-- `Responses`: the interface with the methods `accepted(input, request, context)`, `rejected(request, context)` and the rule methods
-- `handle(request, path, context, responses)`: the method that builds the response to one request
-
-Declare the function method in a class of your own, because the Azure Functions build binds a function to the class that declares the method. Pass each path item as a `@BindingName` parameter in the `path` map. The class Javadoc holds this method for the endpoint, as here for `orders.update`:
+You write the service class:
 
 ```java
-public class Function {
-    @FunctionName("ordersUpdate")
-    public HttpResponseMessage run(
-            @HttpTrigger(name = "request", methods = {HttpMethod.PUT}, route = OrdersUpdateAzureFunctions.ROUTE)
-                HttpRequestMessage<Optional<String>> request,
-            @BindingName("order_id") String orderId,
-            ExecutionContext context) {
-        return OrdersUpdateAzureFunctions.handle(request, Map.of("order_id", orderId), context, responses);
-    }
-}
-```
+package apitool.handlers;
 
-`responses` is your implementation of `OrdersUpdateAzureFunctions.Responses`.
-
-**Google Cloud Run functions** (`<Class>GoogleCloudFunctions`): an abstract class that implements `HttpFunction` of `functions-framework-api`. Extend it and implement the protected methods `accepted(input, request)`, `rejected(request)` and the rule methods. Set the function target to your subclass. `request` is the `HttpRequest` of the function. The handler takes the path from `HttpRequest.getPath()`.
-
-```java
-import apitool.generated.UsersCreateGoogleCloudFunctions;
 import apitool.generated.UsersCreateValidator;
-import com.google.cloud.functions.HttpRequest;
-import java.util.List;
 import java.util.UUID;
 
-public class UsersCreate extends UsersCreateGoogleCloudFunctions {
-    @Override
-    protected UsersCreateValidator.Accepted accepted(UsersCreateValidator.Input input, HttpRequest request) {
+public class UsersCreateService {
+    public UsersCreateValidator.Accepted handle(UsersCreateValidator.Input input) {
         return new UsersCreateValidator.Accepted(UUID.randomUUID().toString());
-    }
-
-    @Override
-    protected UsersCreateValidator.Rejected rejected(HttpRequest request) {
-        return new UsersCreateValidator.Rejected(List.of());
     }
 }
 ```
 
-When the callbacks return a reply, the handler class of each platform also declares the reply records:
+When the service returns a reply, the validation class also declares the reply records:
 
 - `Reply` is a sealed interface with one record for each response of `output`: `AcceptedReply`, `RejectedReply`, and `<Name>Reply` for a response under a name of your own, such as `NotFoundReply` for `not_found`.
 - Each rule with a `response` has a record named after the rule, such as `AddressForRealRunReply`.
 
-A reply record has these components where its response has them, in this order: `int status`, `body` with the output record of the validator class, and `Map<String, Object> headers`. `accepted` returns a `Reply`, `rejected` returns a `RejectedReply`, and the method of a rule returns the record of its rule. The output record of a response under a name of your own is `<Class>Validator.<Name>Response`. The handler raises an `IllegalArgumentException` for a required header that the reply lacks and for a status code outside 100 to 599. This example is for a spec with the response `not_found` and the header `Location` on `accepted`:
+A reply record has these components where its response has them, in this order: `int status`, `body` with the output record of the validation class, and `Map<String, Object> headers`. `handle` returns a `<Class>Validator.Reply`, `rejected` returns a `RejectedReply`, and the method of a rule returns the record of its rule. The output record of a response under a name of your own is `<Class>Validator.<Name>Response`. The entry class throws an `IllegalArgumentException` for a required header that the reply lacks and for a status code outside 100 to 599. This example is for a spec with the response `not_found` and the header `Location` on `accepted`:
 
 ```java
-@Override
-protected Reply accepted(JobsStartValidator.Input input, JsonNode event, Context context) {
+public JobsStartValidator.Reply handle(JobsStartValidator.Input input) {
     Optional<String> id = find(input);
     if (id.isEmpty()) {
-        return new NotFoundReply(new JobsStartValidator.NotFoundResponse("missing"));
+        return new JobsStartValidator.NotFoundReply(new JobsStartValidator.NotFoundResponse("missing"));
     }
-    return new AcceptedReply(new JobsStartValidator.Accepted(id.get()), Map.of("Location", "/jobs/" + id.get()));
+    return new JobsStartValidator.AcceptedReply(new JobsStartValidator.Accepted(id.get()), Map.of("Location", "/jobs/" + id.get()));
 }
 ```
 
 ### Libraries
 
-A project that uses a handler needs the library of its platform, besides the libraries of the validation code. The generated handlers and their tests are checked with these versions:
+A project that uses a handler needs the library of its platform, besides the libraries of the validation code. The generated code and its tests are checked with these versions:
 
 | Language | AWS Lambda | Azure Functions | Google Cloud Run functions |
 | --- | --- | --- | --- |
@@ -1529,8 +1568,8 @@ For each case, the handler tests check these points:
 
 - the status
 - the response headers: `content-type` for a response with a body, and each sample header value as text
-- the body, which must equal the sample that the callback returned. A response without a body must have none. In Python, the callbacks return the sample as a JSON value. In the first case of each callback they also return the sample as a model of the validator module when the response schema is an object.
-- the callback: only the callback of the expected response is called, `accepted` receives the typed input, and the request object and the context are passed on. On Google Cloud Run functions, the request object alone is passed on.
+- the body, which must equal the sample that the callback or the service function returned. A response without a body must have none. In Python and Java, the body that the entry file fills for a rejected case must hold the reasons that `validate` gives for the same request. In Python, the replaced service functions return the sample as a JSON value. In the first case of each response they also return the sample as a model of the validator module when the response schema is an object.
+- the callback or the service function: only the code of the expected response is called, and `accepted` or `handle` receives the typed input. In TypeScript, the request object and the context are passed on; on Google Cloud Run functions, the request object alone. In Python and Java, `rejected` and the function of a rule receive the reasons that `validate` gives for the request, and a response that the entry file writes itself calls no service function.
 
 The AWS Lambda tests send each case in payload version 2.0. They also send these cases in version 1.0:
 
@@ -1538,7 +1577,7 @@ The AWS Lambda tests send each case in payload version 2.0. They also send these
 - the cases without a body
 - the first accepted case and the first rejected case
 
-The Java Azure Functions tests send each case with the header names as written. They send the cases of the list above again with lower-case header names and `null` for an empty map and for a missing body. The Azure Functions tests check the route of the function, and in TypeScript and Python its method. The Python Azure Functions tests also check the function name `<snake>` and the `http_auth_level` of the `FunctionApp`. The function that `options` or `blueprint` registers answers the first case in the TypeScript tests and the first case of each callback in the Python tests.
+The Java Azure Functions tests send each case with the header names as written. They send the cases of the list above again with lower-case header names and `null` for an empty map and for a missing body. The Azure Functions tests check the route and the method of the function. The Python Azure Functions tests also check the function name `<snake>` and the `auth_level` of the function, which is the default `FUNCTION` of `FunctionApp`. The function that `options` registers answers the first case in the TypeScript tests. The Python tests send every case to the function that `app` registers.
 
 The Google Cloud Run functions tests build the path of each request from the `path` of the spec. Each byte of a path text outside `A-Za-z0-9-._~` is written as a percent sequence. A case without a path item has `/` in the place of that item. The path of such a case differs from the `path` of the spec. The Java tests send each case with headers once more with lower-case header names.
 
@@ -1562,7 +1601,7 @@ The AWS Lambda tests in TypeScript also send the Base64 text of the body with 0,
 
 The Python tests send these requests as well:
 
-- a request whose callback returns a model with a property set to `None`; the body of the response leaves that property out
+- a request for which `handle` returns a model with a property set to `None`; the body of the response leaves that property out
 - for a spec without `body`, the accepted case with the body `{`; the handler ignores the body and gives the response of the case
 - AWS Lambda: an accepted case with a header, plus a second header whose name differs in case alone; the handler reads the first of the two
 
