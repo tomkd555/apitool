@@ -16,13 +16,13 @@ apitool のデスクトップアプリでは、1つの API エンドポイント
 
 「基本情報」には「言語」と「プラットフォーム」の欄もあり、選択した値は仕様ファイルのキー `language` と `platform` に記述されます。各欄で「選択してください」を選ぶと、そのキーは仕様ファイルに記述されません。
 
-- 「言語」（TypeScript、Python、Java）: 生成のダイアログを開いたときに言語が1つも選択されていない場合は、この言語が選択された状態になります。
-- 「プラットフォーム」（AWS Lambda、Azure Functions、Google Cloud Run functions）: 選択した各言語について、そのプラットフォームが実行するコードも生成されます。生成対象で「バリデーションコード」を選ぶと、生成されるファイルに次のファイルが加わります。
-  - TypeScript: ハンドラー `typescript/<endpoint>.aws-lambda.ts` とスターターファイル `typescript/<endpoint>.aws-lambda.handler.ts`
-  - Python: フォルダー `python/<endpoint>/` の、エントリーファイル、`validator.py` と `service.py`。エントリーファイルは `lambda_function.py`、`function_app.py` または `main.py`
-  - Java: エントリークラス `<Class>Handler.java` または `<Class>Function.java` と、サービスクラス `<Class>Service.java`
+- 「言語」（TypeScript、Python、Java）: 生成のダイアログを開いたときに言語が1つも選択されていない場合は、この欄で選択した言語が選択された状態になります。
+- 「プラットフォーム」（AWS Lambda、Azure Functions、Google Cloud Run functions）: 生成対象で「バリデーションコード」を選ぶと、選択した各言語について、そのプラットフォームが実行する次のファイルも生成されます。
+  - TypeScript: ハンドラー `typescript/<endpoint>.<platform>.ts` とスターターファイル `typescript/<endpoint>.<platform>.handler.ts`。`<platform>` は `aws-lambda`、`azure-functions` または `google-cloud-functions`
+  - Python: フォルダー `python/<endpoint>/` に出力されるエントリーファイル、`validator.py`、`service.py`。エントリーファイルは、AWS Lambda では `lambda_function.py`、Azure Functions では `function_app.py`、Google Cloud Run functions では `main.py`
+  - Java: エントリークラスとサービスクラス `<Class>Service.java`。エントリークラスは、AWS Lambda では `<Class>Handler.java`、ほかの 2 つのプラットフォームでは `<Class>Function.java`
 
-  出力先にスターターファイルかサービスファイルがある場合、アプリはそのファイルを上書きしません。「テストコード」を選ぶと、生成されるファイルに、プラットフォームが実行するコードのテストとリクエストケースファイル `<endpoint>.requests.json` が加わります。
+  出力先にスターターファイル、`service.py` または `<Class>Service.java` がすでにある場合、そのファイルは上書きされません。生成対象で「テストコード」を選ぶと、プラットフォームが実行するコードのテストと、リクエストケースファイル `<endpoint>.requests.json` も生成されます。
 
 ハンドラーと、生成されるファイルの詳細は、「仕様ファイルの形式」の「[ハンドラー](../docs/spec-format.ja.md#ハンドラー)」を参照してください。
 
