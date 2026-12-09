@@ -230,10 +230,10 @@ describe("apitool language and platform", () => {
       name: "the platform argument for a spec without a platform",
       change: (text) => text,
       argv: ["generate-stubs", "--endpoint", "users.create", "--lang", "python", "--platform", "aws-lambda", "--out", "out"],
-      head: ["out/users_create_validator.py"],
-      last: undefined,
-      names: "aws_lambda",
-      absent: "azure_functions",
+      head: ["out/users.create/validator.py"],
+      last: "out/users.create/service.py",
+      names: "lambda_function",
+      absent: "function_app",
     },
     {
       name: "the request case file of the Java layout",
@@ -241,8 +241,8 @@ describe("apitool language and platform", () => {
       argv: ["generate-tests", "--endpoint", "users.create", "--lang", "java", "--out", "out"],
       head: ["out/test/java/apitool/generated/UsersCreateValidatorTest.java", "out/test/resources/apitool/generated/users.create.patterns.json"],
       last: "out/test/resources/apitool/generated/users.create.requests.json",
-      names: "AzureFunctions",
-      absent: "AwsLambda",
+      names: "UsersCreateFunctionTest",
+      absent: "Handler",
     },
   ])("returns $name", async ({ change, argv, head, last, names, absent }) => {
     const files: string[] = JSON.parse(cli(argv, await workspaceWith(change)).out).files;

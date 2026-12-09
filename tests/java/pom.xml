@@ -75,15 +75,13 @@
         <configuration>
           <targetClasses>
             <param>apitool.generated.*Validator*</param>
-            <param>apitool.generated.*AwsLambda*</param>
-            <param>apitool.generated.*AzureFunctions*</param>
-            <param>apitool.generated.*GoogleCloudFunctions*</param>
+            <param>apitool.generated.*Handler*</param>
+            <param>apitool.generated.*Function*</param>
           </targetClasses>
           <targetTests>
             <param>apitool.generated.*ValidatorTest</param>
-            <param>apitool.generated.*AwsLambdaTest</param>
-            <param>apitool.generated.*AzureFunctionsTest</param>
-            <param>apitool.generated.*GoogleCloudFunctionsTest</param>
+            <param>apitool.generated.*HandlerTest</param>
+            <param>apitool.generated.*FunctionTest</param>
           </targetTests>
           <outputFormats>
             <param>XML</param>

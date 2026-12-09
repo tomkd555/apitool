@@ -1,14 +1,14 @@
-import { BINARY_TYPE, bodyForm, className, defaultResponse, hasFormBody, hasReplies, hasStyles, headerTypeOf, isBinary, type Item, type Location, MULTIPART_TYPE, partSchema, type Platform, type ResponseDef, responsesOf, rootItem, type Schema, type Spec, styleElement, targetParts } from "../core/schema.js";
+import { BINARY_TYPE, bodyForm, className, defaultResponse, hasFormBody, hasReplies, hasStyles, headerTypeOf, isBinary, type Item, type Location, MULTIPART_TYPE, type ObjectSchema, partSchema, type Platform, type ResponseDef, responsesOf, rootItem, type Schema, type Spec, styleElement, targetParts } from "../core/schema.js";
 import { shapedDefinitions } from "../core/depth.js";
 import { decodeRequest, responseOf, type WireRequest } from "../core/requests.js";
 import { CodeWriter, featuresOf, type Features, type GeneratedFile, replyHolds, stylesOf } from "./code.js";
-import { header, lowerCamel, Names, PACKAGE, PACKAGE_PATH, quote, responseRecords } from "./java.js";
+import { header, lowerCamel, Names, PACKAGE, PACKAGE_PATH, quote, replyNames, responseRecords, upperCamel } from "./java.js";
 
-/** A response of the spec as a reply type of the handler. */
+/** A response of the spec as a reply type of the validator. */
 interface Reply {
   /** The target name of the response: `accepted`, `rejected`, `rule:<id>` or the name of another response. */
   target: string;
-  /** The record that holds the reply, such as `AcceptedReply`. */
+  /** The type that holds the reply, such as `OrdersUpdateValidator.AcceptedReply`. */
   record: string;
   def: ResponseDef;
   status: number | "default";
@@ -19,16 +19,28 @@ interface Reply {
 interface Model {
   /** The class of the validator, such as `OrdersUpdateValidator`. */
   validator: string;
-  /** The class of the handler. */
+  /** The entry class, such as `OrdersUpdateHandler`. */
   owner: string;
+  /** The service class, such as `OrdersUpdateService`. */
+  service: string;
   /** The type that the body of an Azure Functions request is read as: `String`, or `byte[]` for a multipart body and a body of bytes. */
   wire: string;
-  /** The rules with a response. `reply` is the reply of the rule where the callbacks return a reply. */
-  rules: Array<{ id: string; record: string; method: string; status: number; def: ResponseDef; reply: Reply }>;
+  /**
+   * The rules with a response. `method` is the method of the service that gives the response, absent where the response
+   * has neither a schema nor headers and the entry class answers with an empty body. `reply` is the reply of the rule
+   * where the service returns replies.
+   */
+  rules: Array<{ id: string; record: string; method?: string; status: number; def: ResponseDef; reply: Reply }>;
   /** The reply of `rejected`. */
   rejected: Reply;
-  /** Where the callbacks return a reply: the responses a `Reply` holds. */
+  /** Where the service returns replies: the responses a `Reply` holds. */
   replies: Reply[];
+  /** The interface that the replies implement, such as `OrdersUpdateValidator.Reply`. */
+  replyType: string;
+  /** The property of the rejected body that the entry class fills with the reasons: the one property of an object, an array of strings. */
+  filled?: string;
+  /** Whether the service gives the rejected response: it has headers, or a schema that the entry class cannot fill. */
+  rejecting: boolean;
 }
 
 /** Whether the body of the request is a multipart body. */
@@ -44,33 +56,55 @@ function bodyForms(spec: Spec): { json: boolean; text: boolean; binary: boolean 
   return { json: forms.includes("json"), text: forms.includes("text"), binary: forms.includes("binary") };
 }
 
-/** The Java type that a callback returns for a response of `def`, whose record in the validator is `record`. */
+/** The Java type that the service returns for a response of `def`, whose record in the validator is `record`. */
 const bodyType = (validator: string, def: ResponseDef, record: string): string => (bodyForm(def) === "binary" ? "byte[]" : `${validator}.${record}`);
 
-/** The expression of the body that the handler writes, from the expression `value` of what the callback returned: the text of a text response, else the value as it is. */
+/** The expression of the body that the entry class writes, from the expression `value` of what the service returned: the text of a text response, else the value as it is. */
 const writtenBody = (def: ResponseDef, value: string): string => (bodyForm(def) === "text" ? `${value}.value()` : value);
 
-function names(spec: Spec, suffix: string): Model {
+/** The name of the property of the `rejected` body that the entry class fills with the reasons: the one property of an object, an array of strings. */
+function filledProperty(spec: Spec): string | undefined {
+  const { schema } = spec.output.rejected;
+  if (schema?.type !== "object" || schema.properties.length !== 1) return undefined;
+  const [property] = schema.properties as [{ name: string; schema: Schema }];
+  return property.schema.type === "array" && property.schema.items.type === "string" ? property.name : undefined;
+}
+
+/** The class name part of each platform in the name of the entry class. */
+const ENTRY_CLASSES: Record<Platform, string> = { "aws-lambda": "Handler", "azure-functions": "Function", "google-cloud-functions": "Function" };
+
+function names(spec: Spec, platform?: Platform): Model {
   const validator = `${className(spec.endpoint)}Validator`;
   const records = new Map(responseRecords(spec).map((entry) => [entry.target, entry]));
-  const taken = new Names(["Reply", "Plan", "Responses"]);
-  const reply = (target: string, def: ResponseDef, status: number | "default", wanted: string): Reply => {
+  const replyNamed = replyNames(spec);
+  const reply = (target: string, def: ResponseDef, status: number | "default"): Reply => {
     const type = target === "accepted" ? "Accepted" : target === "rejected" ? "Rejected" : (records.get(target) as { record: string }).record;
     const body = def.schema ? bodyType(validator, def, type) : undefined;
-    return { target, record: taken.take(wanted), def, status, ...(body ? { body } : {}) };
+    return { target, record: `${validator}.${replyNamed.get(target) ?? ""}`, def, status, ...(body ? { body } : {}) };
   };
   const { accepted, rejected, others } = spec.output;
-  const replies = [
-    reply("accepted", accepted, accepted.status, "AcceptedReply"),
-    reply("rejected", rejected, rejected.status, "RejectedReply"),
-    ...others.map((other) => reply(other.name, other, other.status, `${(records.get(other.name) as { record: string }).record.replace(/Response\d*$/, "")}Reply`)),
-  ];
+  const replies = [reply("accepted", accepted, accepted.status), reply("rejected", rejected, rejected.status), ...others.map((other) => reply(other.name, other, other.status))];
+  // The service methods of the rules take the names after `handle` and `rejected`, each `rule` and the id in upper camel case.
+  const methods = new Names(["handle", "rejected"]);
   const rules = spec.rules.flatMap((rule) => {
     if (!rule.response) return [];
     const record = records.get(`rule:${rule.id}`)?.record ?? "";
-    return [{ id: rule.id, record, method: lowerCamel(record), status: rule.response.status, def: rule.response, reply: reply(`rule:${rule.id}`, rule.response, rule.response.status, `${record.replace(/Response\d*$/, "")}Reply`) }];
+    const served = rule.response.schema !== undefined || rule.response.headers !== undefined;
+    return [{ id: rule.id, record, ...(served ? { method: methods.take(`rule${upperCamel(rule.id)}`) } : {}), status: rule.response.status, def: rule.response, reply: reply(`rule:${rule.id}`, rule.response, rule.response.status) }];
   });
-  return { validator, owner: `${className(spec.endpoint)}${suffix}`, wire: hasBytesBody(spec) ? "byte[]" : "String", rules, rejected: replies[1] as Reply, replies };
+  const filled = filledProperty(spec);
+  return {
+    validator,
+    owner: `${className(spec.endpoint)}${platform === undefined ? "" : ENTRY_CLASSES[platform]}`,
+    service: `${className(spec.endpoint)}Service`,
+    wire: hasBytesBody(spec) ? "byte[]" : "String",
+    rules,
+    rejected: replies[1] as Reply,
+    replies,
+    replyType: `${validator}.${replyNamed.get("") ?? ""}`,
+    ...(filled === undefined ? {} : { filled }),
+    rejecting: rejected.headers !== undefined || (rejected.schema !== undefined && filled === undefined),
+  };
 }
 
 /** The components of the record of a reply, in order: the status the reply gives, the body and the header values. */
@@ -78,18 +112,19 @@ function replyComponents(reply: Reply): string[] {
   return [...(reply.status === "default" ? ["int status"] : []), ...(reply.body ? [`${reply.body} body`] : []), ...(reply.def.headers ? ["Map<String, Object> headers"] : [])];
 }
 
-/** The reply types: the sealed interface `Reply` with a record per response, and a record per rule with a response. */
-function replyTypes(w: CodeWriter, model: Model): void {
+/** The simple name of a type of the validator: `OrdersUpdateValidator.AcceptedReply` gives `AcceptedReply`. */
+const simple = (type: string): string => type.slice(type.lastIndexOf(".") + 1);
+
+/** The reply types of the validator: the sealed interface of the replies with a record per response, and a record per rule with a response. */
+function replyTypes(model: Model): string[] {
+  const lines: string[] = [];
   const record = (reply: Reply, doc: string, implement: boolean): void => {
-    w.line(`    /** ${doc} */`);
-    w.line(`    public record ${reply.record}(${replyComponents(reply).join(", ")})${implement ? " implements Reply" : ""} {}`);
-    w.line();
+    lines.push("", `    /** ${doc} */`, `    public record ${simple(reply.record)}(${replyComponents(reply).join(", ")})${implement ? ` implements ${simple(model.replyType)}` : ""} {}`);
   };
-  w.line("    /** What the callback {@code accepted} returns: the reply of one response of the spec. */");
-  w.line("    public sealed interface Reply {}");
-  w.line();
+  lines.push("    /** What the service returns for an accepted input: the reply of one response of the spec. */", `    public sealed interface ${simple(model.replyType)} {}`);
   for (const reply of model.replies) record(reply, `The reply of the response {@code ${reply.target}}${replyHolds(reply.status, Boolean(reply.body), reply.def.headers !== undefined)}.`, true);
   for (const { reply } of model.rules) record(reply, `The reply of the response of the rule {@code ${targetParts(reply.target).name}}${replyHolds(reply.status, Boolean(reply.body), reply.def.headers !== undefined)}.`, false);
+  return lines;
 }
 
 /** The expression of the header names of a response, each with whether the reply must give it. */
@@ -105,59 +140,98 @@ function planOf(reply: Reply, features: Features, value: string): string {
   return `new Plan(${args.join(", ")})`;
 }
 
-/** The record `Plan`, and the methods that turn a reply into a plan. */
-function planMethods(w: CodeWriter, model: Model, features: Features): void {
-  const fields = ["int status", "String type", "Object body", ...(features.headers ? ["Map<String, Object> values", "Map<String, Boolean> headers"] : [])];
-  w.line(`    /** What the handler writes for a reply: the status, the content type of the body (null for none), the body${features.headers ? " and the header values with the header names of the response" : ""}. */`);
-  w.line(`    private record Plan(${fields.join(", ")}) {}`);
-  w.line();
-  w.line("    private static Plan plan(Reply reply) {");
-  w.line("        return switch (reply) {");
-  for (const reply of model.replies) w.line(`            case ${reply.record} value -> ${planOf(reply, features, "value")};`);
-  w.line("        };");
-  w.line("    }");
-  for (const { reply } of model.rules) {
-    w.line();
-    w.line(`    private static Plan plan(${reply.record} value) {`);
-    w.line(`        return ${planOf(reply, features, "value")};`);
-    w.line("    }");
-  }
-  if (features.given) {
-    w.line();
-    w.line("    /** Throws when the status of the plan is outside 100 to 599. */");
-    w.line("    private static void checkStatus(Plan plan) {");
-    w.line("        if (plan.status() < 100 || plan.status() > 599) {");
-    w.line('            throw new IllegalArgumentException("The reply has the status " + plan.status() + ". Give an integer from 100 to 599.");');
-    w.line("        }");
-    w.line("    }");
-  }
-  if (features.headers) {
-    w.line();
-    w.line("    /** The header values of the plan as text. Throws when the reply lacks a required header. */");
-    w.line("    private static Map<String, String> headerTexts(Plan plan) {");
-    w.line("        Map<String, String> texts = new LinkedHashMap<>();");
-    w.line("        for (Map.Entry<String, Boolean> header : plan.headers().entrySet()) {");
-    w.line("            Object value = plan.values() == null ? null : plan.values().get(header.getKey());");
-    w.line("            if (value != null) {");
-    w.line(`                texts.put(header.getKey(), ${features.nonText ? "value instanceof String text ? text : MAPPER.writeValueAsString(value)" : "String.valueOf(value)"});`);
-    w.line("            } else if (header.getValue()) {");
-    w.line('                throw new IllegalArgumentException("The reply lacks the header " + header.getKey() + ".");');
-    w.line("            }");
-    w.line("        }");
-    w.line("        return texts;");
-    w.line("    }");
-  }
+/** The expression that builds the plan of a body that the service returns for the response `def` of `status`, where the service returns bodies. */
+function bodyPlan(spec: Spec, def: ResponseDef & { status: number }, value: string): string {
+  return `new Plan(${def.status}${featuresOf(spec).typed ? `, ${quote(headerTypeOf(def))}` : ""}, ${writtenBody(def, value)})`;
 }
 
-/** The statements that pick the plan of the response; `call` is the expression of a callback. */
-function planStatements(model: Model, call: (method: string, args: "typed" | "plain") => string): string[] {
-  const lines = ["        Plan plan;", "        if (checked.input() != null) {", `            plan = plan(${call("accepted", "typed")});`];
-  for (const rule of model.rules) {
-    lines.push(`        } else if (${quote(rule.id)}.equals(checked.brokenRule())) {`, `            plan = plan(${call(rule.method, "plain")});`);
+/** The expression of the rejected body that the entry class fills with the list `reasons`. */
+function filledBody(spec: Spec, model: Model, reasons: string): string {
+  const schema = spec.output.rejected.schema as ObjectSchema;
+  // A record of an object with other properties holds them in a map after the declared properties.
+  const rest = schema.patternProperties !== undefined || typeof schema.additionalProperties === "object" ? ", Map.of()" : "";
+  return `new ${model.validator}.Rejected(${reasons}${rest})`;
+}
+
+/**
+ * The members of the entry class that turn what the service returns into what the function writes: the record `Plan`,
+ * `refused` for a rejected input, and where the service returns replies the methods that turn a reply into a plan.
+ */
+function planMembers(spec: Spec, model: Model): string[] {
+  const features = featuresOf(spec);
+  const replies = hasReplies(spec);
+  const lines: string[] = [];
+  if (replies) {
+    const fields = ["int status", "String type", "Object body", ...(features.headers ? ["Map<String, Object> values", "Map<String, Boolean> headers"] : [])];
+    lines.push(
+      `    /** What the function writes for a reply: the status, the content type of the body (null for none), the body${features.headers ? " and the header values with the header names of the response" : ""}. */`,
+      `    private record Plan(${fields.join(", ")}) {}`,
+      "",
+      `    private static Plan plan(${model.replyType} reply) {`,
+      "        return switch (reply) {",
+      ...model.replies.map((reply) => `            case ${reply.record} value -> ${planOf(reply, features, "value")};`),
+      "        };",
+      "    }",
+    );
+    for (const { reply } of model.rules) lines.push("", `    private static Plan plan(${reply.record} value) {`, `        return ${planOf(reply, features, "value")};`, "    }");
+  } else {
+    lines.push(
+      `    /** What the function writes: the status${features.typed ? ", the content type" : ""} and the body. */`,
+      `    private record Plan(int status, ${features.typed ? "String type, " : ""}Object body) {}`,
+    );
   }
-  lines.push("        } else {", `            plan = plan(${call("rejected", "plain")});`, "        }");
-  if (model.replies.some((reply) => reply.status === "default")) lines.push("        checkStatus(plan);");
+  const filled = model.filled === undefined ? "" : filledBody(spec, model, "reasons");
+  const rejected = model.rejecting ? "service.rejected(reasons)" : model.filled === undefined ? `new ${model.rejected.record}()` : replies ? `new ${model.rejected.record}(${filled})` : filled;
+  const answer = (def: ResponseDef & { status: number }, value: string): string => (replies ? `plan(${value})` : bodyPlan(spec, def, value));
+  const ruleLines = model.rules.flatMap((rule) => {
+    const value = rule.method === undefined ? `new ${rule.reply.record}()` : `service.${rule.method}(reasons)`;
+    return [`            if (reasons.get(0).equals(${quote(`rule:${rule.id}`)})) {`, `                return ${answer(rule.def as ResponseDef & { status: number }, value)};`, "            }"];
+  });
+  lines.push(
+    "",
+    "    /** The plan of the response to an input that the validator rejected for {@code reasons}. */",
+    "    private Plan refused(List<String> reasons) {",
+    ...(ruleLines.length > 0
+      ? ["        // Every item meets its schema when each reason is a broken rule; the first one in the order of the rules answers.", '        if (reasons.stream().allMatch(reason -> reason.startsWith("rule:"))) {', ...ruleLines, "        }"]
+      : []),
+    `        return ${answer(spec.output.rejected, rejected)};`,
+    "    }",
+  );
+  if (features.given) {
+    lines.push(
+      "",
+      "    /** Throws when the status of the plan is outside 100 to 599. */",
+      "    private static void checkStatus(Plan plan) {",
+      "        if (plan.status() < 100 || plan.status() > 599) {",
+      '            throw new IllegalArgumentException("The reply has the status " + plan.status() + ". Give an integer from 100 to 599.");',
+      "        }",
+      "    }",
+    );
+  }
+  if (features.headers) {
+    lines.push(
+      "",
+      "    /** The header values of the plan as text. Throws when the reply lacks a required header. */",
+      "    private static Map<String, String> headerTexts(Plan plan) {",
+      "        Map<String, String> texts = new LinkedHashMap<>();",
+      "        for (Map.Entry<String, Boolean> header : plan.headers().entrySet()) {",
+      "            Object value = plan.values() == null ? null : plan.values().get(header.getKey());",
+      "            if (value != null) {",
+      `                texts.put(header.getKey(), ${features.nonText ? "value instanceof String text ? text : MAPPER.writeValueAsString(value)" : "String.valueOf(value)"});`,
+      "            } else if (header.getValue()) {",
+      '                throw new IllegalArgumentException("The reply lacks the header " + header.getKey() + ".");',
+      "            }",
+      "        }",
+      "        return texts;",
+      "    }",
+    );
+  }
   return lines;
+}
+
+/** The expression of the plan of an accepted input, whose `Input` the variable `input` holds. */
+function acceptedPlan(spec: Spec): string {
+  return hasReplies(spec) ? "plan(service.handle(input))" : bodyPlan(spec, spec.output.accepted, "service.handle(input)");
 }
 
 const itemsOf = (spec: Spec, location: Location): Item[] => spec.items.filter((item) => item.location === location);
@@ -897,22 +971,6 @@ function styleImports(spec: Spec): string[] {
   return names;
 }
 
-/** The statements that pick the status and the body of the response; `call` is the expression of a callback. */
-function answerStatements(spec: Spec, model: Model, call: (method: string, args: "typed" | "plain") => string): string[] {
-  const typed = featuresOf(spec).typed;
-  const type = (def: ResponseDef): string[] => (typed ? [`            type = ${quote(headerTypeOf(def))};`] : []);
-  const given = (def: ResponseDef, method: string, args: "typed" | "plain"): string => `            value = ${writtenBody(def, call(method, args))};`;
-  const lines = ["        int status;", ...(typed ? ["        String type;"] : []), "        Object value;", "        if (checked.input() != null) {"];
-  lines.push(`            status = ${spec.output.accepted.status};`, ...type(spec.output.accepted), given(spec.output.accepted, "accepted", "typed"));
-  for (const rule of model.rules) {
-    lines.push(`        } else if (${quote(rule.id)}.equals(checked.brokenRule())) {`);
-    lines.push(`            status = ${rule.status};`, ...type(rule.def), given(rule.def, rule.method, "plain"));
-  }
-  lines.push("        } else {");
-  lines.push(`            status = ${spec.output.rejected.status};`, ...type(spec.output.rejected), given(spec.output.rejected, "rejected", "plain"), "        }");
-  return lines;
-}
-
 function sortedImports(w: CodeWriter, imports: Iterable<string>): void {
   for (const name of [...imports].sort()) w.line(`import ${name};`);
   w.line();
@@ -922,11 +980,67 @@ const BODY_DOC = "    /** The JSON value of the body: an empty object for a requ
 const ROOT_BODY_DOC = "    /** The JSON value of the body; null for a request without a body and when the text fails to parse as JSON. */";
 const FORM_BODY_DOC = "    /** The fields of the form text of the body: an empty object for a request without a body, null when the decoding rule cannot read the text. */";
 
-function lambdaFile(spec: Spec): GeneratedFile {
-  const model = names(spec, "AwsLambda");
-  const { validator, owner } = model;
-  const replies = hasReplies(spec);
+/** What a platform run adds to the validator: the imports, the method `validate` and the members after the records. */
+export interface RequestCode {
+  imports: string[];
+  validate: string[];
+  members: string[][];
+}
+
+const indent = (lines: string[]): string[] => lines.map((line) => (line === "" ? "" : `    ${line}`));
+
+/** The class `PlatformRequest` of the validator: `input`, which reads the request of the platform into the input object, and the helpers it calls. */
+function platformRequest(platform: string, input: string[], helpers: string[][]): string[] {
+  return [
+    `    /** Reads the request of ${platform} into the input object of {@link #check}. */`,
+    "    private static final class PlatformRequest {",
+    "        private PlatformRequest() {}",
+    "",
+    ...indent(input),
+    ...helpers.flatMap((block) => ["", ...indent(block)]),
+    "    }",
+  ];
+}
+
+/** The doc comment of `validate`: what it reads, the parameters and the exception. */
+function validateDoc(what: string, params: string[], throwsIo: boolean): string[] {
+  return [
+    "    /**",
+    `     * Returns the input of ${what} as {@code Input}: reads the request into the input object and calls {@link #check}.`,
+    "     *",
+    ...params.map((param) => `     * @param ${param}`),
+    "     * @throws InvalidInputException when the spec rejects the input, with every reason of the rejection",
+    ...(throwsIo ? ["     * @throws IOException when the body cannot be read"] : []),
+    "     */",
+  ];
+}
+
+/** The imports that every entry class takes from the mapper that writes the responses. */
+const ENTRY_IMPORTS = MAPPER_IMPORTS.filter((name) => !name.endsWith(".JsonNode") && !name.endsWith(".ObjectNode"));
+
+/** The fields and the two constructors of an entry class: the platform calls the public one, and tests pass the service to the other. */
+function serviceMembers(model: Model, platform: string): string[] {
+  return [
+    `    private final ${model.service} service;`,
+    "",
+    `    /** Creates the function with a new {@link ${model.service}}; ${platform} calls this constructor. */`,
+    `    public ${model.owner}() {`,
+    `        this(new ${model.service}());`,
+    "    }",
+    "",
+    `    ${model.owner}(${model.service} service) {`,
+    "        this.service = service;",
+    "    }",
+  ];
+}
+
+/** The imports of an entry class that the plan members need. */
+function planImports(spec: Spec, model: Model): string[] {
   const features = featuresOf(spec);
+  return [`apitool.handlers.${model.service}`, "java.util.List", ...(features.headers ? ["java.util.Map"] : []), ...(hasReplies(spec) && features.headers ? ["java.util.LinkedHashMap"] : []), ...(model.filled !== undefined && filledBody(spec, model, "").includes("Map.of()") ? ["java.util.Map"] : [])];
+}
+
+function lambdaRequest(spec: Spec): RequestCode {
   const styles = stylesOf(spec);
   const hasBody = spec.locations.includes("body");
   const hasHeaderItems = itemsOf(spec, "header").length > 0;
@@ -936,23 +1050,12 @@ function lambdaFile(spec: Spec): GeneratedFile {
   // The empty object fails a required item as a missing body does, so no branch gives it.
   const requiredBody = itemsOf(spec, "body").some((item) => item.required);
   const bytes = hasBytesBody(spec);
-  const forms = bodyForms(spec);
-  const written = forms.text || forms.binary;
   // The item readers and the body reader call `text`; a spec with a styled item or a form body may have none.
   const textUsed = outside(spec).some((item) => item.style === undefined || item.style === "csv") || hasBody;
-  const imports = new Set([
-    "com.amazonaws.services.lambda.runtime.Context",
-    "com.amazonaws.services.lambda.runtime.RequestStreamHandler",
-    "java.io.IOException",
-    "java.io.InputStream",
-    "java.io.OutputStream",
-    ...MAPPER_IMPORTS,
-  ]);
-  if (hasHeader || hasCookie || features.headers) imports.add("java.util.Map");
+  const imports = new Set<string>();
+  if (hasHeader || hasCookie) imports.add("java.util.Map");
   if (hasCookie) for (const name of ["java.util.ArrayList", "java.util.HashMap", "java.util.List"]) imports.add(name);
-  if (replies && features.headers) imports.add("java.util.LinkedHashMap");
   if (root || requiredBody || bytes) imports.add("java.util.Objects");
-  if (forms.binary) imports.add("java.util.Base64");
   if (hasBody) {
     for (const name of ["java.nio.charset.StandardCharsets", "java.util.Base64", "java.util.regex.Pattern"]) imports.add(name);
     if (!isBinaryBody(spec)) for (const name of ["java.nio.ByteBuffer", "java.nio.charset.CharacterCodingException", "java.nio.charset.CodingErrorAction"]) imports.add(name);
@@ -966,61 +1069,168 @@ function lambdaFile(spec: Spec): GeneratedFile {
     const source = `event.path(${quote(key[item.location as keyof typeof key])})`;
     return item.location === "header" ? `headerText(${source}, ${quote(item.name)})` : `text(${source}.path(${quote(item.name)}))`;
   };
+  const input = [
+    "    /** The input object of the event of an API Gateway REST API, an API Gateway HTTP API or a function URL: each location with its items. */",
+    "    static ObjectNode input(byte[] bytes) {",
+    "        JsonNode event = MAPPER.readTree(bytes);",
+    "        ObjectNode input = MAPPER.createObjectNode();",
+    ...itemStatements(spec, expression, "queryPairs(event)", "cookieTexts(cookieParts(event))"),
+    ...(hasBody ? ["        JsonNode body = bodyOf(event);", "        if (body != null) {", '            input.set("body", body);', "        }"] : []),
+    "        return input;",
+    "    }",
+  ];
+  const helpers: string[][] = [];
+  if (!hasStyles(spec) || textUsed) {
+    helpers.push(["    /** The text of a string value of the event; null for any other value. */", "    private static String text(JsonNode value) {", "        return value.isString() ? value.stringValue() : null;", "    }"]);
+  }
+  if (hasCookie) helpers.push(hasHeaderItems ? COOKIE_PARTS_LAMBDA_ITEMS : COOKIE_PARTS_LAMBDA, COOKIE_TEXTS);
+  if (hasHeader || hasCookie) {
+    helpers.push(
+      [
+        `    /** The text of the first header whose name equals {@code name} without regard to ASCII case${hasHeaderItems ? "" : "; the empty text where there is none"}. */`,
+        "    private static String headerText(JsonNode headers, String name) {",
+        "        for (Map.Entry<String, JsonNode> entry : headers.properties()) {",
+        "            if (sameName(entry.getKey(), name)) {",
+        `                return ${hasHeaderItems ? "text(entry.getValue())" : "entry.getValue().asString()"};`,
+        "            }",
+        "        }",
+        `        return ${hasHeaderItems ? "null" : '""'};`,
+        "    }",
+      ],
+      SAME_NAME,
+    );
+  }
+  const plain = outside(spec).filter((item) => item.style === undefined);
+  if (plain.some(isLiteral)) helpers.push(PUT_TEXT);
+  if (plain.some((item) => !isLiteral(item))) helpers.push(PUT_JSON);
+  if ((hasBody && !styles.form && !bytes) || plain.some((item) => !isLiteral(item)) || styles.read || (hasMultipart(spec) && partKinds(spec).json)) helpers.push(PARSE);
+  helpers.push(...styleHelpers(spec, QUERY_PAIRS_LAMBDA), ...(hasMultipart(spec) ? multipartBlocks(spec, styles.read) : []));
+  if (hasBody) {
+    const form = styles.form;
+    helpers.push(['    private static final Pattern BASE64 = Pattern.compile("[A-Za-z0-9+/]*={0,2}");']);
+    if (bytes) {
+      helpers.push(lambdaBytesBody(spec));
+    } else {
+      helpers.push([
+        form ? FORM_BODY_DOC : root || requiredBody ? ROOT_BODY_DOC : BODY_DOC,
+        "    private static JsonNode bodyOf(JsonNode event) {",
+        ...(form || root || requiredBody
+          ? ['        String text = Objects.requireNonNullElse(text(event.path("body")), "");']
+          : ['        String text = text(event.path("body"));', "        if (text == null || text.isEmpty()) {", "            return MAPPER.createObjectNode();", "        }"]),
+        ...(form
+          ? [
+              "        List<Pair> pairs;",
+              "        try {",
+              '            if (event.path("isBase64Encoded").isBoolean() && event.path("isBase64Encoded").booleanValue()) {',
+              "                text = decode(text);",
+              "            }",
+              "            pairs = formPairs(text);",
+              "        } catch (IllegalArgumentException | CharacterCodingException exception) {",
+              "            return null;",
+              "        }",
+              "        return fields(pairs, BODY);",
+            ]
+          : [
+              '        if (event.path("isBase64Encoded").isBoolean() && event.path("isBase64Encoded").booleanValue()) {',
+              "            try {",
+              "                text = decode(text);",
+              "            } catch (IllegalArgumentException | CharacterCodingException exception) {",
+              "                return null;",
+              "            }",
+              "        }",
+              "        return parse(text);",
+            ]),
+        "    }",
+        "",
+        "    /** Decodes Base64 text to UTF-8 text; throws when the text is malformed Base64 or the bytes are malformed UTF-8. */",
+        "    private static String decode(String text) throws CharacterCodingException {",
+        "        if (text.length() % 4 != 0 || !BASE64.matcher(text).matches()) {",
+        '            throw new IllegalArgumentException("malformed Base64 text");',
+        "        }",
+        "        byte[] bytes = Base64.getDecoder().decode(text);",
+        "        return StandardCharsets.UTF_8",
+        "            .newDecoder()",
+        "            .onMalformedInput(CodingErrorAction.REPORT)",
+        "            .onUnmappableCharacter(CodingErrorAction.REPORT)",
+        "            .decode(ByteBuffer.wrap(bytes))",
+        "            .toString();",
+        "    }",
+      ]);
+    }
+  }
+  return {
+    imports: [...imports],
+    validate: [...validateDoc("an event of AWS Lambda", ["event the event, as the function reads it from its input stream"], false), "    public static Input validate(byte[] event) {", "        return check(PlatformRequest.input(event));", "    }"],
+    members: [platformRequest("AWS Lambda", input, helpers)],
+  };
+}
+
+function lambdaEntry(spec: Spec): GeneratedFile {
+  const model = names(spec, "aws-lambda");
+  const { validator, owner } = model;
+  const replies = hasReplies(spec);
+  const features = featuresOf(spec);
+  const forms = bodyForms(spec);
+  const written = forms.text || forms.binary;
+  const imports = new Set([
+    "com.amazonaws.services.lambda.runtime.Context",
+    "com.amazonaws.services.lambda.runtime.RequestStreamHandler",
+    "java.io.IOException",
+    "java.io.InputStream",
+    "java.io.OutputStream",
+    "tools.jackson.databind.node.ObjectNode",
+    ...ENTRY_IMPORTS,
+    ...planImports(spec, model),
+  ]);
+  if (forms.binary) imports.add("java.util.Base64");
 
   const w = new CodeWriter();
-  w.line(header(spec));
+  w.line(header(spec, "aws-lambda"));
   w.line(`package ${PACKAGE};`);
   w.line();
   sortedImports(w, imports);
   w.line("/**");
-  w.line(` * The AWS Lambda handler of ${spec.endpoint}. It reads the event of an API Gateway REST API, an API Gateway HTTP API or a function URL,`);
-  w.line(` * decides it with {@link ${validator}} and answers with the response of the spec.`);
-  w.line(" * Extend it, implement the callbacks, and point Lambda at the subclass.");
+  w.line(` * The AWS Lambda function of ${spec.endpoint}. Set the handler of the function to {@code ${PACKAGE}.${owner}::handleRequest}.`);
+  w.line(` * It reads the event of an API Gateway REST API, an API Gateway HTTP API or a function URL with {@link ${validator}#validate}`);
+  w.line(` * and answers with what {@link ${model.service}} returns; write the processing of the endpoint there.`);
   w.line(" */");
-  w.line(`public abstract class ${owner} implements RequestStreamHandler {`);
+  w.line(`public class ${owner} implements RequestStreamHandler {`);
   w.block(MAPPER);
   w.line();
-  if (replies) replyTypes(w, model);
-  const noun = replies ? "reply" : "body";
-  w.line(replies ? "    /** Returns the reply of one response of the spec, for an input that the validator accepts. */" : `    /** Returns the body of status ${spec.output.accepted.status}, for an input that the validator accepts. */`);
-  w.line(`    protected abstract ${replies ? "Reply" : bodyType(validator, spec.output.accepted, "Accepted")} accepted(${validator}.Input input, JsonNode event, Context context);`);
-  w.line();
-  w.line(`    /** Returns the ${noun} of status ${spec.output.rejected.status}, for an input that the validator rejects. */`);
-  w.line(`    protected abstract ${replies ? model.rejected.record : bodyType(validator, spec.output.rejected, "Rejected")} rejected(JsonNode event, Context context);`);
-  for (const rule of model.rules) {
-    w.line();
-    w.line(`    /** Returns the ${noun} of status ${rule.status}, for an input that breaks the rule of this response. */`);
-    w.line(`    protected abstract ${replies ? rule.reply.record : bodyType(validator, rule.def, rule.record)} ${rule.method}(JsonNode event, Context context);`);
-  }
+  w.block(serviceMembers(model, "AWS Lambda"));
   w.line();
   w.line("    @Override");
-  w.line("    public final void handleRequest(InputStream stream, OutputStream output, Context context) throws IOException {");
-  w.line("        JsonNode event = MAPPER.readTree(stream);");
-  w.line("        ObjectNode input = MAPPER.createObjectNode();");
-  w.block(itemStatements(spec, expression, "queryPairs(event)", "cookieTexts(cookieParts(event))"));
-  if (hasBody) {
-    w.line("        JsonNode body = bodyOf(event);");
-    w.line("        if (body != null) {");
-    w.line('            input.set("body", body);');
-    w.line("        }");
-  }
-  w.line(`        ${validator}.Checked checked = ${validator}.check(input);`);
-  const callback = (method: string, args: "typed" | "plain"): string => (args === "typed" ? `${method}(checked.input(), event, context)` : `${method}(event, context)`);
+  w.line("    public void handleRequest(InputStream inputStream, OutputStream outputStream, Context context) throws IOException {");
+  w.line(`        ${validator}.Input input;`);
+  w.line("        try {");
+  w.line(`            input = ${validator}.validate(inputStream.readAllBytes());`);
+  w.line(`        } catch (${validator}.InvalidInputException exception) {`);
+  w.line("            write(refused(exception.reasons()), outputStream);");
+  w.line("            return;");
+  w.line("        }");
+  w.line(`        write(${acceptedPlan(spec)}, outputStream);`);
+  w.line("    }");
+  w.line();
+  w.block(planMembers(spec, model));
+  w.line();
+  w.line("    /** Writes the response of {@code plan} as API Gateway and function URLs read it. */");
+  w.line("    private static void write(Plan plan, OutputStream output) throws IOException {");
+  if (features.given) w.line("        checkStatus(plan);");
+  w.line("        ObjectNode response = MAPPER.createObjectNode();");
+  w.line('        response.put("statusCode", plan.status());');
+  const putBody = written ? "putBody(response, plan.body());" : 'response.put("body", MAPPER.writeValueAsString(plan.body()));';
   if (replies) {
-    w.block(planStatements(model, callback));
-    w.line("        ObjectNode response = MAPPER.createObjectNode();");
-    w.line('        response.put("statusCode", plan.status());');
     w.line('        ObjectNode headers = response.putObject("headers");');
     if (features.bodiless) {
       w.line("        if (plan.type() != null) {");
       w.line('            headers.put("content-type", plan.type());');
-      w.line(`            ${written ? "putBody(response, plan.body());" : 'response.put("body", MAPPER.writeValueAsString(plan.body()));'}`);
+      w.line(`            ${putBody}`);
       w.line("        } else {");
       w.line('            response.put("body", "");');
       w.line("        }");
     } else {
       w.line('        headers.put("content-type", plan.type());');
-      w.line(`        ${written ? "putBody(response, plan.body());" : 'response.put("body", MAPPER.writeValueAsString(plan.body()));'}`);
+      w.line(`        ${putBody}`);
     }
     if (features.headers) {
       w.line("        for (Map.Entry<String, String> header : headerTexts(plan).entrySet()) {");
@@ -1028,117 +1238,14 @@ function lambdaFile(spec: Spec): GeneratedFile {
       w.line("        }");
     }
   } else {
-    w.block(answerStatements(spec, model, callback));
-    w.line("        ObjectNode response = MAPPER.createObjectNode();");
-    w.line('        response.put("statusCode", status);');
-    w.line(`        response.putObject("headers").put("content-type", ${features.typed ? "type" : '"application/json"'});`);
-    w.line(`        ${written ? "putBody(response, value);" : 'response.put("body", MAPPER.writeValueAsString(value));'}`);
+    w.line(`        response.putObject("headers").put("content-type", ${features.typed ? "plan.type()" : '"application/json"'});`);
+    w.line(`        ${putBody}`);
   }
   w.line("        output.write(MAPPER.writeValueAsBytes(response));");
   w.line("    }");
-  if (replies) {
-    w.line();
-    planMethods(w, model, features);
-  }
   if (written) {
     w.line();
     w.block(lambdaPutBody(forms));
-  }
-  if (!hasStyles(spec) || textUsed) {
-    w.line();
-    w.line("    /** The text of a string value of the event; null for any other value. */");
-    w.line("    private static String text(JsonNode value) {");
-    w.line("        return value.isString() ? value.stringValue() : null;");
-    w.line("    }");
-  }
-  if (hasCookie) {
-    w.line();
-    w.block(hasHeaderItems ? COOKIE_PARTS_LAMBDA_ITEMS : COOKIE_PARTS_LAMBDA);
-    w.line();
-    w.block(COOKIE_TEXTS);
-  }
-  if (hasHeader || hasCookie) {
-    w.line();
-    w.line(`    /** The text of the first header whose name equals {@code name} without regard to ASCII case${hasHeaderItems ? "" : "; the empty text where there is none"}. */`);
-    w.line("    private static String headerText(JsonNode headers, String name) {");
-    w.line("        for (Map.Entry<String, JsonNode> entry : headers.properties()) {");
-    w.line("            if (sameName(entry.getKey(), name)) {");
-    w.line(`                return ${hasHeaderItems ? "text(entry.getValue())" : "entry.getValue().asString()"};`);
-    w.line("            }");
-    w.line("        }");
-    w.line(`        return ${hasHeaderItems ? "null" : '""'};`);
-    w.line("    }");
-    w.line();
-    w.block(SAME_NAME);
-  }
-  const plain = outside(spec).filter((item) => item.style === undefined);
-  if (plain.some(isLiteral)) {
-    w.line();
-    w.block(PUT_TEXT);
-  }
-  if (plain.some((item) => !isLiteral(item))) {
-    w.line();
-    w.block(PUT_JSON);
-  }
-  if ((hasBody && !styles.form && !bytes) || plain.some((item) => !isLiteral(item)) || styles.read || (hasMultipart(spec) && partKinds(spec).json)) {
-    w.line();
-    w.block(PARSE);
-  }
-  for (const block of [...styleHelpers(spec, QUERY_PAIRS_LAMBDA), ...(hasMultipart(spec) ? multipartBlocks(spec, styles.read) : [])]) {
-    w.line();
-    w.block(block);
-  }
-  if (hasBody) {
-    const form = styles.form;
-    w.line();
-    w.line('    private static final Pattern BASE64 = Pattern.compile("[A-Za-z0-9+/]*={0,2}");');
-    w.line();
-    if (bytes) w.block(lambdaBytesBody(spec));
-    else w.block([
-      form ? FORM_BODY_DOC : root || requiredBody ? ROOT_BODY_DOC : BODY_DOC,
-      "    private static JsonNode bodyOf(JsonNode event) {",
-      ...(form || root || requiredBody
-        ? ['        String text = Objects.requireNonNullElse(text(event.path("body")), "");']
-        : ['        String text = text(event.path("body"));', "        if (text == null || text.isEmpty()) {", "            return MAPPER.createObjectNode();", "        }"]),
-      ...(form
-        ? [
-            "        List<Pair> pairs;",
-            "        try {",
-            '            if (event.path("isBase64Encoded").isBoolean() && event.path("isBase64Encoded").booleanValue()) {',
-            "                text = decode(text);",
-            "            }",
-            "            pairs = formPairs(text);",
-            "        } catch (IllegalArgumentException | CharacterCodingException exception) {",
-            "            return null;",
-            "        }",
-            "        return fields(pairs, BODY);",
-          ]
-        : [
-            '        if (event.path("isBase64Encoded").isBoolean() && event.path("isBase64Encoded").booleanValue()) {',
-            "            try {",
-            "                text = decode(text);",
-            "            } catch (IllegalArgumentException | CharacterCodingException exception) {",
-            "                return null;",
-            "            }",
-            "        }",
-            "        return parse(text);",
-          ]),
-      "    }",
-      "",
-      "    /** Decodes Base64 text to UTF-8 text; throws when the text is malformed Base64 or the bytes are malformed UTF-8. */",
-      "    private static String decode(String text) throws CharacterCodingException {",
-      "        if (text.length() % 4 != 0 || !BASE64.matcher(text).matches()) {",
-      '            throw new IllegalArgumentException("malformed Base64 text");',
-      "        }",
-      "        byte[] bytes = Base64.getDecoder().decode(text);",
-      "        return StandardCharsets.UTF_8",
-      "            .newDecoder()",
-      "            .onMalformedInput(CodingErrorAction.REPORT)",
-      "            .onUnmappableCharacter(CodingErrorAction.REPORT)",
-      "            .decode(ByteBuffer.wrap(bytes))",
-      "            .toString();",
-      "    }",
-    ]);
   }
   w.line("}");
   return w.file(`main/java/${PACKAGE_PATH}/${owner}.java`);
@@ -1147,11 +1254,8 @@ function lambdaFile(spec: Spec): GeneratedFile {
 /** The route of the function: the path of the spec without its leading slash. */
 const routeOf = (spec: Spec): string => spec.path.replace(/^\//, "");
 
-function azureFile(spec: Spec): GeneratedFile {
-  const model = names(spec, "AzureFunctions");
-  const { validator, owner } = model;
-  const replies = hasReplies(spec);
-  const features = featuresOf(spec);
+function azureRequest(spec: Spec): RequestCode {
+  const model = names(spec);
   const styles = stylesOf(spec);
   const hasBody = spec.locations.includes("body");
   const hasHeaderItems = itemsOf(spec, "header").length > 0;
@@ -1161,22 +1265,11 @@ function azureFile(spec: Spec): GeneratedFile {
   // The empty object fails a required item as a missing body does, so no branch gives it.
   const requiredBody = itemsOf(spec, "body").some((item) => item.required);
   const bytes = hasBytesBody(spec);
-  const forms = bodyForms(spec);
-  const written = forms.text || forms.binary;
   const hasPath = itemsOf(spec, "path").length > 0;
   const hasQuery = itemsOf(spec, "query").some((item) => item.style === undefined || item.style === "csv");
   const request = `HttpRequestMessage<Optional<${model.wire}>> request`;
-  const imports = new Set([
-    "com.microsoft.azure.functions.ExecutionContext",
-    "com.microsoft.azure.functions.HttpRequestMessage",
-    "com.microsoft.azure.functions.HttpResponseMessage",
-    "com.microsoft.azure.functions.HttpStatusType",
-    "java.util.Map",
-    "java.util.Optional",
-    ...MAPPER_IMPORTS,
-  ]);
+  const imports = new Set(["com.microsoft.azure.functions.HttpRequestMessage", "java.util.Map", "java.util.Optional"]);
   if (hasCookie) for (const name of ["java.util.ArrayList", "java.util.HashMap", "java.util.List"]) imports.add(name);
-  if (replies && features.headers) imports.add("java.util.LinkedHashMap");
   if (hasMultipart(spec)) for (const name of multipartImports(spec)) imports.add(name);
   if (isBinaryBody(spec)) imports.add("java.util.Base64");
   for (const name of styleImports(spec)) imports.add(name);
@@ -1186,80 +1279,141 @@ function azureFile(spec: Spec): GeneratedFile {
     if (item.location === "header") return `headerText(request.getHeaders(), ${quote(item.name)})`;
     return `lookup(${item.location === "path" ? "path" : "request.getQueryParameters()"}, ${quote(item.name)})`;
   };
+  const input = [
+    "    /** The input object of the request: each location with its items. {@code path} holds the route parameters by name. */",
+    `    static ObjectNode input(${request}, Map<String, String> path) {`,
+    "        ObjectNode input = MAPPER.createObjectNode();",
+    ...itemStatements(spec, expression, "queryPairs(request)", "cookieTexts(cookieParts(request))"),
+    ...(hasBody ? ["        JsonNode body = bodyOf(request);", "        if (body != null) {", '            input.set("body", body);', "        }"] : []),
+    "        return input;",
+    "    }",
+  ];
+  const helpers: string[][] = [];
+  if (hasPath || hasQuery) {
+    helpers.push([
+      "    /** The text of the item {@code name} in {@code items}; null when there is none. */",
+      "    private static String lookup(Map<String, String> items, String name) {",
+      "        return items == null ? null : items.get(name);",
+      "    }",
+    ]);
+  }
+  if (hasCookie) helpers.push((hasHeaderItems ? COOKIE_PARTS_AZURE_ITEMS : COOKIE_PARTS_AZURE).map((line) => line.replace("Optional<String>", `Optional<${model.wire}>`)), COOKIE_TEXTS);
+  if (hasHeader || hasCookie) {
+    helpers.push(
+      [
+        `    /** The text of the first header whose name equals {@code name} without regard to ASCII case${hasHeaderItems ? "" : "; the empty text where there is none"}. */`,
+        "    private static String headerText(Map<String, String> headers, String name) {",
+        "        if (headers != null) {",
+        "            for (Map.Entry<String, String> entry : headers.entrySet()) {",
+        "                if (sameName(entry.getKey(), name)) {",
+        "                    return entry.getValue();",
+        "                }",
+        "            }",
+        "        }",
+        `        return ${hasHeaderItems ? "null" : '""'};`,
+        "    }",
+      ],
+      SAME_NAME,
+    );
+  }
+  const plain = outside(spec).filter((item) => item.style === undefined);
+  if (plain.some(isLiteral)) helpers.push(PUT_TEXT);
+  if (plain.some((item) => !isLiteral(item))) helpers.push(PUT_JSON);
+  if ((hasBody && !styles.form && !bytes) || plain.some((item) => !isLiteral(item)) || styles.read || (hasMultipart(spec) && partKinds(spec).json)) helpers.push(PARSE);
+  helpers.push(...styleHelpers(spec, QUERY_PAIRS_AZURE.map((line) => line.replace("Optional<String>", `Optional<${model.wire}>`))), ...(hasMultipart(spec) ? multipartBlocks(spec, styles.read) : []));
+  if (hasBody) {
+    if (bytes) {
+      helpers.push(azureBytesBody(spec));
+    } else {
+      helpers.push([
+        styles.form ? FORM_BODY_DOC : root || requiredBody ? ROOT_BODY_DOC : BODY_DOC,
+        "    private static JsonNode bodyOf(HttpRequestMessage<Optional<String>> request) {",
+        "        Optional<String> body = request.getBody();",
+        '        String text = body == null ? "" : body.orElse("");',
+        ...(styles.form
+          ? ["        List<Pair> pairs;", "        try {", "            pairs = formPairs(text);", "        } catch (IllegalArgumentException | CharacterCodingException exception) {", "            return null;", "        }", "        return fields(pairs, BODY);"]
+          : [root || requiredBody ? "        return parse(text);" : "        return text.isEmpty() ? MAPPER.createObjectNode() : parse(text);"]),
+        "    }",
+      ]);
+    }
+  }
+  return {
+    imports: [...imports],
+    validate: [
+      ...validateDoc("a request of Azure Functions", ["request the request that the HTTP trigger binds", `path the text of each path item by name, as the function binds them; ${"{@code Map.of()}"} for a spec without path items`], false),
+      `    public static Input validate(${request}, Map<String, String> path) {`,
+      "        return check(PlatformRequest.input(request, path));",
+      "    }",
+    ],
+    members: [platformRequest("Azure Functions", input, helpers)],
+  };
+}
 
-  const taken = new Names(["request", "context", "responses"]);
+function azureEntry(spec: Spec): GeneratedFile {
+  const model = names(spec, "azure-functions");
+  const { validator, owner } = model;
+  const replies = hasReplies(spec);
+  const features = featuresOf(spec);
+  const forms = bodyForms(spec);
+  const written = forms.text || forms.binary;
+  const bytes = hasBytesBody(spec);
+  const request = `HttpRequestMessage<Optional<${model.wire}>> request`;
+  const taken = new Names(["request", "context", "input", "path", "service", "exception"]);
   const bindings = itemsOf(spec, "path").map((item) => ({ item, variable: taken.take(lowerCamel(item.name)) }));
+  const imports = new Set([
+    "com.microsoft.azure.functions.ExecutionContext",
+    "com.microsoft.azure.functions.HttpMethod",
+    "com.microsoft.azure.functions.HttpRequestMessage",
+    "com.microsoft.azure.functions.HttpResponseMessage",
+    "com.microsoft.azure.functions.HttpStatusType",
+    "com.microsoft.azure.functions.annotation.FunctionName",
+    "com.microsoft.azure.functions.annotation.HttpTrigger",
+    "java.util.Map",
+    "java.util.Optional",
+    ...ENTRY_IMPORTS,
+    ...planImports(spec, model),
+  ]);
+  if (bindings.length > 0) for (const name of ["com.microsoft.azure.functions.annotation.BindingName", "java.util.HashMap"]) imports.add(name);
+
   const w = new CodeWriter();
-  w.line(header(spec));
+  w.line(header(spec, "azure-functions"));
   w.line(`package ${PACKAGE};`);
   w.line();
   sortedImports(w, imports);
   w.line("/**");
-  w.line(` * The Azure Functions handler of ${spec.endpoint}. It reads an HTTP request, decides it with {@link ${validator}}`);
-  w.line(" * and answers with the response of the spec.");
-  w.line(" *");
-  w.line(" * <p>Declare the function in a class of your own: the Azure Functions build binds a function to the class that declares its method.");
-  w.line(" *");
-  w.line(" * <pre>{@code");
-  w.line(" * public class Function {");
-  w.line(` *     @FunctionName("${lowerCamel(spec.endpoint)}")`);
-  w.line(" *     public HttpResponseMessage run(");
-  w.line(` *             @HttpTrigger(name = "request", methods = {HttpMethod.${spec.method}}, route = ${owner}.ROUTE${bytes ? ', dataType = "binary"' : ""})`);
-  w.line(` *                 HttpRequestMessage<Optional<${model.wire}>> request,`);
-  for (const { item, variable } of bindings) w.line(` *             @BindingName(${quote(item.name)}) String ${variable},`);
-  w.line(" *             ExecutionContext context) {");
-  w.line(
-    ` *         return ${owner}.handle(request, ${bindings.length === 0 ? "Map.of()" : `Map.of(${bindings.map(({ item, variable }) => `${quote(item.name)}, ${variable}`).join(", ")})`}, context, responses);`,
-  );
-  w.line(" *     }");
-  w.line(" * }");
-  w.line(" * }</pre>");
+  w.line(` * The Azure Functions function of ${spec.endpoint}. It reads the HTTP request with {@link ${validator}#validate} and answers`);
+  w.line(` * with what {@link ${model.service}} returns; write the processing of the endpoint there.`);
   w.line(" */");
-  w.line(`public final class ${owner} {`);
-  w.line("    /** The route of the function: the path of the spec without its leading slash. */");
-  w.line(`    public static final String ROUTE = ${quote(routeOf(spec))};`);
-  w.line();
+  w.line(`public class ${owner} {`);
   w.block(MAPPER);
   w.line();
-  if (replies) replyTypes(w, model);
-  const noun = replies ? "reply" : "body";
-  w.line(`    /** The callbacks that give the ${noun} of each response. */`);
-  w.line("    public interface Responses {");
-  w.line(replies ? "        /** Returns the reply of one response of the spec, for an input that the validator accepts. */" : `        /** Returns the body of status ${spec.output.accepted.status}, for an input that the validator accepts. */`);
-  w.line(`        ${replies ? "Reply" : bodyType(validator, spec.output.accepted, "Accepted")} accepted(${validator}.Input input, ${request}, ExecutionContext context);`);
+  w.block(serviceMembers(model, "Azure Functions"));
   w.line();
-  w.line(`        /** Returns the ${noun} of status ${spec.output.rejected.status}, for an input that the validator rejects. */`);
-  w.line(`        ${replies ? model.rejected.record : bodyType(validator, spec.output.rejected, "Rejected")} rejected(${request}, ExecutionContext context);`);
-  for (const rule of model.rules) {
-    w.line();
-    w.line(`        /** Returns the ${noun} of status ${rule.status}, for an input that breaks the rule of this response. */`);
-    w.line(`        ${replies ? rule.reply.record : bodyType(validator, rule.def, rule.record)} ${rule.method}(${request}, ExecutionContext context);`);
+  w.line(`    /** Answers a request of the route {@code ${routeOf(spec)}}. */`);
+  w.line(`    @FunctionName(${quote(lowerCamel(spec.endpoint))})`);
+  w.line("    public HttpResponseMessage run(");
+  w.line(`            @HttpTrigger(name = "req", methods = {HttpMethod.${spec.method}}, route = ${quote(routeOf(spec))}${bytes ? ', dataType = "binary"' : ""}) ${request},`);
+  for (const { item, variable } of bindings) w.line(`            @BindingName(${quote(item.name)}) String ${variable},`);
+  w.line("            final ExecutionContext context) {");
+  if (bindings.length > 0) {
+    w.line("        Map<String, String> path = new HashMap<>();");
+    for (const { item, variable } of bindings) w.line(`        path.put(${quote(item.name)}, ${variable});`);
   }
+  w.line(`        ${validator}.Input input;`);
+  w.line("        try {");
+  w.line(`            input = ${validator}.validate(request, ${bindings.length > 0 ? "path" : "Map.of()"});`);
+  w.line(`        } catch (${validator}.InvalidInputException exception) {`);
+  w.line("            return respond(request, refused(exception.reasons()));");
+  w.line("        }");
+  w.line(`        return respond(request, ${acceptedPlan(spec)});`);
   w.line("    }");
   w.line();
-  w.line(`    private ${owner}() {}`);
+  w.block(planMembers(spec, model));
   w.line();
-  w.line("    /**");
-  w.line("     * Decides a request and builds the response.");
-  w.line("     *");
-  w.line("     * @param request the request of the function");
-  w.line("     * @param path the route parameters by name, as the function binds them");
-  w.line("     * @param context the execution context of the function");
-  w.line("     * @param responses the callbacks that give the response bodies");
-  w.line("     */");
-  w.line(`    public static HttpResponseMessage handle(${request}, Map<String, String> path, ExecutionContext context, Responses responses) {`);
-  w.line("        ObjectNode input = MAPPER.createObjectNode();");
-  w.block(itemStatements(spec, expression, "queryPairs(request)", "cookieTexts(cookieParts(request))"));
-  if (hasBody) {
-    w.line("        JsonNode body = bodyOf(request);");
-    w.line("        if (body != null) {");
-    w.line('            input.set("body", body);');
-    w.line("        }");
-  }
-  w.line(`        ${validator}.Checked checked = ${validator}.check(input);`);
-  const callback = (method: string, args: "typed" | "plain"): string => (args === "typed" ? `responses.${method}(checked.input(), request, context)` : `responses.${method}(request, context)`);
+  w.line("    /** The response of {@code plan}. */");
+  w.line(`    private static HttpResponseMessage respond(${request}, Plan plan) {`);
+  if (features.given) w.line("        checkStatus(plan);");
   if (replies) {
-    w.block(planStatements(model, callback));
     w.line("        HttpResponseMessage.Builder builder = request.createResponseBuilder(HttpStatusType.custom(plan.status()));");
     const planBody = written ? (forms.json ? "responseBody(plan.body())" : "plan.body()") : "MAPPER.writeValueAsString(plan.body())";
     if (features.bodiless) {
@@ -1275,91 +1429,19 @@ function azureFile(spec: Spec): GeneratedFile {
       w.line("        }");
     }
     w.line("        return builder.build();");
-    w.line("    }");
-    w.line();
-    planMethods(w, model, features);
   } else {
-    w.block(answerStatements(spec, model, callback));
-    w.line("        return request.createResponseBuilder(HttpStatusType.custom(status))");
-    w.line(`            .header("content-type", ${features.typed ? "type" : '"application/json"'})`);
-    w.line(`            .body(${written ? (forms.json ? "responseBody(value)" : "value") : "MAPPER.writeValueAsString(value)"})`);
+    w.line("        return request.createResponseBuilder(HttpStatusType.custom(plan.status()))");
+    w.line(`            .header("content-type", ${features.typed ? "plan.type()" : '"application/json"'})`);
+    w.line(`            .body(${written ? (forms.json ? "responseBody(plan.body())" : "plan.body()") : "MAPPER.writeValueAsString(plan.body())"})`);
     w.line("            .build();");
-    w.line("    }");
   }
+  w.line("    }");
   if (written && forms.json) {
     w.line();
     w.block([
       "    /** The body of a response: bytes and text as they are, any other value as JSON text. */",
       "    private static Object responseBody(Object body) {",
       `        return ${[forms.binary ? "body instanceof byte[]" : "", forms.text ? "body instanceof String" : ""].filter((condition) => condition !== "").join(" || ")} ? body : MAPPER.writeValueAsString(body);`,
-      "    }",
-    ]);
-  }
-  if (hasPath || hasQuery) {
-    w.line();
-    w.line("    /** The text of the item {@code name} in {@code items}; null when there is none. */");
-    w.line("    private static String lookup(Map<String, String> items, String name) {");
-    w.line("        return items == null ? null : items.get(name);");
-    w.line("    }");
-  }
-  if (hasCookie) {
-    w.line();
-    w.block((hasHeaderItems ? COOKIE_PARTS_AZURE_ITEMS : COOKIE_PARTS_AZURE).map((line) => line.replace("Optional<String>", `Optional<${model.wire}>`)));
-    w.line();
-    w.block(COOKIE_TEXTS);
-  }
-  if (hasHeader || hasCookie) {
-    w.line();
-    w.line(`    /** The text of the first header whose name equals {@code name} without regard to ASCII case${hasHeaderItems ? "" : "; the empty text where there is none"}. */`);
-    w.line("    private static String headerText(Map<String, String> headers, String name) {");
-    w.line("        if (headers != null) {");
-    w.line("            for (Map.Entry<String, String> entry : headers.entrySet()) {");
-    w.line("                if (sameName(entry.getKey(), name)) {");
-    w.line("                    return entry.getValue();");
-    w.line("                }");
-    w.line("            }");
-    w.line("        }");
-    w.line(`        return ${hasHeaderItems ? "null" : '""'};`);
-    w.line("    }");
-    w.line();
-    w.block(SAME_NAME);
-  }
-  const plain = outside(spec).filter((item) => item.style === undefined);
-  if (plain.some(isLiteral)) {
-    w.line();
-    w.block(PUT_TEXT);
-  }
-  if (plain.some((item) => !isLiteral(item))) {
-    w.line();
-    w.block(PUT_JSON);
-  }
-  if ((hasBody && !styles.form && !bytes) || plain.some((item) => !isLiteral(item)) || styles.read || (hasMultipart(spec) && partKinds(spec).json)) {
-    w.line();
-    w.block(PARSE);
-  }
-  for (const block of [...styleHelpers(spec, QUERY_PAIRS_AZURE.map((line) => line.replace("Optional<String>", `Optional<${model.wire}>`))), ...(hasMultipart(spec) ? multipartBlocks(spec, styles.read) : [])]) {
-    w.line();
-    w.block(block);
-  }
-  if (hasBody) {
-    w.line();
-    if (bytes) w.block(azureBytesBody(spec));
-    else w.block([
-      styles.form ? FORM_BODY_DOC : root || requiredBody ? ROOT_BODY_DOC : BODY_DOC,
-      "    private static JsonNode bodyOf(HttpRequestMessage<Optional<String>> request) {",
-      "        Optional<String> body = request.getBody();",
-      '        String text = body == null ? "" : body.orElse("");',
-      ...(styles.form
-        ? [
-            "        List<Pair> pairs;",
-            "        try {",
-            "            pairs = formPairs(text);",
-            "        } catch (IllegalArgumentException | CharacterCodingException exception) {",
-            "            return null;",
-            "        }",
-            "        return fields(pairs, BODY);",
-          ]
-        : [root || requiredBody ? "        return parse(text);" : "        return text.isEmpty() ? MAPPER.createObjectNode() : parse(text);"]),
       "    }",
     ]);
   }
@@ -1459,35 +1541,74 @@ const LOAD_REQUESTS = (spec: Spec, testClass: string): string[] => [
   "    }",
 ];
 
-type TestPlatform = "lambda" | "azure" | "google";
+/** The calls of the service that the request cases answer with: `accepted` for `handle`, then `rejected` and the rules where the service has a method for them. */
+const servedCalls = (model: Model): string[] => ["accepted", ...(model.rejecting ? ["rejected"] : []), ...model.rules.flatMap((rule) => (rule.method === undefined ? [] : [`rule:${rule.id}`]))];
 
-/** What the callbacks of `platform` take after the input: the parameters, the arguments that pass them on, and the fields of a recorder that hold them. */
-function callbackShape(model: Model, platform: TestPlatform): { tail: string; args: string[]; fields: string[] } {
-  if (platform === "lambda") return { tail: "JsonNode event, Context context", args: ["event", "context"], fields: ["JsonNode event;", "Context context;"] };
-  if (platform === "azure") {
-    const request = `HttpRequestMessage<Optional<${model.wire}>>`;
-    return { tail: `${request} request, ExecutionContext context`, args: ["request", "context"], fields: [`${request} request;`, "ExecutionContext context;"] };
-  }
-  return { tail: "HttpRequest request", args: ["request"], fields: ["HttpRequest request;"] };
+/** Whether a method of the service besides `handle` takes the reasons of a rejected input. */
+const takesReasons = (model: Model): boolean => servedCalls(model).length > 1;
+
+/** The members of a test class that tell which calls the service answers, and the body that the entry class fills, for `assertAnswer`. */
+function servedMembers(model: Model): string[] {
+  return [
+    "    /** The responses that the service gives; the entry class answers the others itself. */",
+    `    private static final Set<String> SERVED = Set.of(${servedCalls(model).map(quote).join(", ")});`,
+    ...(model.filled === undefined
+      ? []
+      : [
+          "",
+          `    /** The body of the response {@code sent} to a request that the case answers with {@code call}: the body of a rejected input holds the reasons of the request in {@code ${model.filled}}, and any other body is the sample of the request case file. */`,
+          "    private static JsonNode expectedBody(String call, String sent, List<String> reasons) {",
+          '        if (call.equals("rejected")) {',
+          "            ObjectNode body = MAPPER.createObjectNode();",
+          `            body.set(${quote(model.filled)}, MAPPER.valueToTree(reasons));`,
+          "            return body;",
+          "        }",
+          '        return REQUESTS.get("responses").get(sent);',
+          "    }",
+        ]),
+  ];
 }
 
-/** The callbacks of a recorder, which answer with the sample body of the response they stand for. */
-function recorderMethods(spec: Spec, model: Model, platform: TestPlatform): string[] {
+/** The Java expression of the body that a test expects for the response `sent`, whose request the validator rejects for `reasons`. */
+const expectedBody = (model: Model, sent: string, reasons: string): string => (model.filled === undefined ? `REQUESTS.get("responses").get(${sent})` : `expectedBody(call, ${sent}, ${reasons})`);
+
+/** The lines of `assertAnswer` that check the calls of the service and the reasons it received; the variable `reasons` holds the reasons of the request. */
+function callChecks(model: Model, recorder: string): string[] {
+  return [
+    `        assertEquals(SERVED.contains(call) ? List.of(call) : List.of(), ${recorder}.calls, name);`,
+    ...(takesReasons(model) ? [`        assertEquals(call.equals("accepted") || !SERVED.contains(call) ? null : reasons, ${recorder}.reasons, name);`] : []),
+  ];
+}
+
+/** The methods of a recorder where the service returns bodies: each records what it received and answers with the sample body of its response. */
+function recorderMethods(spec: Spec, model: Model): string[] {
   const { validator } = model;
-  const { tail, args } = callbackShape(model, platform);
-  const params = (typed: boolean): string => (typed ? `${validator}.Input input, ${tail}` : tail);
   const lines: string[] = [];
-  const method = (name: string, type: string, call: string, typed: boolean, def: ResponseDef): void => {
+  const method = (name: string, type: string, call: string, parameter: string, field: string, def: ResponseDef): void => {
     const returned = bodyType(validator, def, type);
-    lines.push("", "        @Override");
-    lines.push(`        ${platform === "azure" ? "public" : "protected"} ${returned} ${name}(${params(typed)}) {`);
-    if (typed) lines.push("            this.input = input;");
-    lines.push(`            return answer(${quote(call)}, ${returned}.class, ${args.join(", ")});`, "        }");
+    lines.push("", "        @Override", `        public ${returned} ${name}(${parameter}) {`, `            this.${field} = ${field};`, `            return answer(${quote(call)}, ${returned}.class);`, "        }");
   };
-  method("accepted", "Accepted", "accepted", true, spec.output.accepted);
-  method("rejected", "Rejected", "rejected", false, spec.output.rejected);
-  for (const rule of model.rules) method(rule.method, rule.record, `rule:${rule.id}`, false, rule.def);
+  method("handle", "Accepted", "accepted", `${validator}.Input input`, "input", spec.output.accepted);
+  if (model.rejecting) method("rejected", "Rejected", "rejected", "List<String> reasons", "reasons", spec.output.rejected);
+  for (const rule of model.rules) if (rule.method !== undefined) method(rule.method, rule.record, `rule:${rule.id}`, "List<String> reasons", "reasons", rule.def);
   return lines;
+}
+
+/** The recorder where the service returns bodies: a subclass of the service that records its calls and answers with the samples of the request case file. */
+function bodyRecorder(spec: Spec, model: Model): string[] {
+  return [
+    `    private static final class Recorder extends ${model.service} {`,
+    "        final List<String> calls = new ArrayList<>();",
+    `        ${model.validator}.Input input;`,
+    ...(takesReasons(model) ? ["        List<String> reasons;"] : []),
+    "",
+    "        private <T> T answer(String call, Class<T> type) {",
+    "            calls.add(call);",
+    '            return MAPPER.treeToValue(REQUESTS.get("responses").get(call), type);',
+    "        }",
+    ...recorderMethods(spec, model),
+    "    }",
+  ];
 }
 
 /** The map from the target of each response with a body to its content type. */
@@ -1496,39 +1617,34 @@ function contentTypeMap(spec: Spec): string[] {
   return ["    private static final Map<String, String> CONTENT_TYPES = Map.ofEntries(", ...entries.map((entry, index) => `        ${entry}${index < entries.length - 1 ? "," : ""}`), "    );"];
 }
 
-/** The members of the recorder where the callbacks return a reply: it answers with the replies that the request case file describes, and records what it was called with. */
-function replyRecorder(spec: Spec, model: Model, platform: TestPlatform): string[] {
-  const { validator, owner } = model;
+/** The recorder where the service returns replies: it answers with the replies that the request case file describes, and records what it received. */
+function replyRecorder(spec: Spec, model: Model): string[] {
+  const { validator } = model;
   const features = featuresOf(spec);
-  // The recorder of AWS Lambda and Google Cloud Run functions extends the handler class, which declares the reply types.
-  const q = platform === "azure" ? `${owner}.` : "";
-  const { tail, args, fields } = callbackShape(model, platform);
-  const passed = args.join(", ");
   const construct = (reply: Reply): string => {
     const values = [...(reply.status === "default" ? ["status"] : []), ...(reply.body ? [`body(${quote(reply.target)}, ${reply.body}.class)`] : []), ...(reply.def.headers ? [`headers(${quote(reply.target)})`] : [])];
-    return `new ${q}${reply.record}(${values.join(", ")})`;
+    return `new ${reply.record}(${values.join(", ")})`;
   };
-  const modifier = platform === "azure" ? "public" : "protected";
-  const lines = ["        final List<String> calls = new ArrayList<>();", '        String select = "accepted";'];
+  const lines = [`    private static final class Recorder extends ${model.service} {`, "        final List<String> calls = new ArrayList<>();", '        String select = "accepted";'];
   if (features.given) lines.push("        int status;");
   if (features.headers) lines.push("        String leftTarget;", "        String leftName;");
-  lines.push(`        ${validator}.Input input;`, ...fields.map((field) => `        ${field}`), "");
+  lines.push(`        ${validator}.Input input;`, ...(takesReasons(model) ? ["        List<String> reasons;"] : []), "");
   lines.push("        private <T> T body(String target, Class<T> type) {", '            return MAPPER.treeToValue(REQUESTS.get("responses").get(target), type);', "        }", "");
   if (features.headers) {
     lines.push("        private Map<String, Object> headers(String target) {", "            Map<String, Object> values = new LinkedHashMap<>();");
     lines.push('            for (Map.Entry<String, JsonNode> entry : REQUESTS.get("headers").get(target).properties()) {', "                if (!target.equals(leftTarget) || !entry.getKey().equals(leftName)) {", "                    values.put(entry.getKey(), MAPPER.treeToValue(entry.getValue(), Object.class));", "                }", "            }");
     lines.push("            return values.isEmpty() ? null : values;", "        }", "");
   }
-  lines.push(`        private void noteCall(String call, ${tail}) {`, "            calls.add(call);", ...args.map((arg) => `            this.${arg} = ${arg};`), "        }", "");
   const last = model.replies.length - 1;
-  lines.push(`        private ${q}Reply replyOf(String target) {`, "            return switch (target) {");
+  lines.push(`        private ${model.replyType} replyOf(String target) {`, "            return switch (target) {");
   model.replies.forEach((reply, index) => lines.push(`                ${index === last ? "default" : `case ${quote(reply.target)}`} -> ${construct(reply)};`));
   lines.push("            };", "        }");
-  lines.push("", "        @Override", `        ${modifier} ${q}Reply accepted(${validator}.Input input, ${tail}) {`, `            noteCall("accepted", ${passed});`, "            this.input = input;", "            return replyOf(select);", "        }");
-  const callbacks: Array<[Reply, string]> = [[model.rejected, "rejected"], ...model.rules.map((rule): [Reply, string] => [rule.reply, rule.method])];
-  for (const [reply, method] of callbacks) {
-    lines.push("", "        @Override", `        ${modifier} ${q}${reply.record} ${method}(${tail}) {`, `            noteCall(${quote(reply.target)}, ${passed});`, `            return ${construct(reply)};`, "        }");
+  lines.push("", "        @Override", `        public ${model.replyType} handle(${validator}.Input input) {`, '            calls.add("accepted");', "            this.input = input;", "            return replyOf(select);", "        }");
+  const methods: Array<[Reply, string]> = [...(model.rejecting ? [[model.rejected, "rejected"] as [Reply, string]] : []), ...model.rules.flatMap((rule): Array<[Reply, string]> => (rule.method === undefined ? [] : [[rule.reply, rule.method]]))];
+  for (const [reply, method] of methods) {
+    lines.push("", "        @Override", `        public ${reply.record} ${method}(List<String> reasons) {`, `            calls.add(${quote(reply.target)});`, "            this.reasons = reasons;", `            return ${construct(reply)};`, "        }");
   }
+  lines.push("    }");
   return lines;
 }
 
@@ -1581,7 +1697,7 @@ function replyTests(spec: Spec, model: Model, answered: Set<string>, read: { sta
     if (rows.length === 0) continue;
     const required = source === "requiredHeaders";
     lines.push("", `    static Stream<Arguments> ${source}() {`, "        return Stream.of(", ...rows.map((row, index) => `            ${row}${index < rows.length - 1 ? "," : ""}`), "        );", "    }", "");
-    lines.push('    @ParameterizedTest(name = "{0} without {1}")', `    @MethodSource(${quote(source)})`, `    void ${required ? "throwsForReplyWithoutRequiredHeader" : "answersWithoutOptionalHeader"}(String target, String header) throws IOException {`);
+    lines.push('    @ParameterizedTest(name = "{0} without {1}")', `    @MethodSource(${quote(source)})`, `    void ${required ? "throwsForReplyWithoutRequiredHeader" : "answersWithoutOptionalHeader"}(String target, String header) throws Exception {`);
     lines.push("        JsonNode entry = caseOf(target);", "        Recorder handler = recorderOf(entry);", "        handler.leftTarget = target;", "        handler.leftName = header;");
     if (required) {
       lines.push("        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class, () -> respond(handler, entry));", "        assertTrue(thrown.getMessage().contains(header), header);");
@@ -1591,7 +1707,7 @@ function replyTests(spec: Spec, model: Model, answered: Set<string>, read: { sta
     lines.push("    }");
   }
   if (given && answered.has(given.name)) {
-    lines.push("", '    @ParameterizedTest(name = "status {0}")', "    @ValueSource(ints = {100, 599})", "    void answersDefaultReplyWithItsStatus(int status) throws IOException {");
+    lines.push("", '    @ParameterizedTest(name = "status {0}")', "    @ValueSource(ints = {100, 599})", "    void answersDefaultReplyWithItsStatus(int status) throws Exception {");
     lines.push(`        JsonNode entry = caseOf(${quote(given.name)});`, "        Recorder handler = recorderOf(entry);", "        handler.status = status;", `        assertEquals(status, ${read.status.replace("RESPONSE", "respond(handler, entry)")});`, "    }");
     lines.push("", '    @ParameterizedTest(name = "status {0}")', "    @ValueSource(ints = {99, 600})", "    void throwsForDefaultReplyWithStatusOutsideRange(int status) {");
     lines.push(`        JsonNode entry = caseOf(${quote(given.name)});`, "        Recorder handler = recorderOf(entry);", "        handler.status = status;", "        IllegalArgumentException thrown = assertThrows(IllegalArgumentException.class, () -> respond(handler, entry));", "        assertTrue(thrown.getMessage().contains(String.valueOf(status)), String.valueOf(status));", "    }");
@@ -1608,7 +1724,7 @@ function azureReplyTests(spec: Spec, model: Model, answered: Set<string>): strin
     '        JsonNode text = wire.get("body");',
     `        Optional<${model.wire}> body = text.isNull() ? Optional.empty() : Optional.of(${hasBytesBody(spec) ? "bytesOf(wire)" : "text.stringValue()"});`,
     `        FakeRequest request = new FakeRequest(map(wire.get("header"), false, false), map(wire.get("query"), false, false), body${hasStyles(spec) ? ', uriOf(wire.get("query"))' : ""});`,
-    `        return ${model.owner}.handle(request, map(wire.get("path"), false, false), CONTEXT, recorder);`,
+    '        return send(recorder, request, wire.get("path"));',
     "    }",
     "",
   ];
@@ -1651,7 +1767,7 @@ function replyImports(spec: Spec, answered: Set<string>): { statics: string[]; c
 }
 
 function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>): GeneratedFile {
-  const model = names(spec, "AwsLambda");
+  const model = names(spec, "aws-lambda");
   const { validator, owner } = model;
   const testClass = `${owner}Test`;
   const replies = hasReplies(spec);
@@ -1665,13 +1781,14 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
   const forms = bodyForms(spec);
   const written = forms.text || forms.binary;
   const w = new CodeWriter();
-  w.line(header(spec));
+  w.line(header(spec, "aws-lambda"));
   w.line(`package ${PACKAGE};`);
   w.line();
-  for (const name of ["assertEquals", "assertNotNull", "assertNull", "assertSame", "assertTrue", ...(forms.binary ? ["assertArrayEquals"] : []), ...added.statics].sort()) w.line(`import static org.junit.jupiter.api.Assertions.${name};`);
+  for (const name of ["assertEquals", "assertNotNull", "assertNull", "assertTrue", ...(forms.binary ? ["assertArrayEquals"] : []), ...added.statics].sort()) w.line(`import static org.junit.jupiter.api.Assertions.${name};`);
   w.line();
   sortedImports(w, [
     ...added.classes,
+    `apitool.handlers.${model.service}`,
     "com.amazonaws.services.lambda.runtime.Context",
     "java.io.ByteArrayInputStream",
     "java.io.ByteArrayOutputStream",
@@ -1685,6 +1802,7 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
     "java.util.List",
     "java.util.Locale",
     "java.util.Map",
+    "java.util.Set",
     "java.util.stream.Stream",
     "org.junit.jupiter.api.DisplayName",
     "org.junit.jupiter.api.Test",
@@ -1703,25 +1821,9 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
   w.line("        (Context) Proxy.newProxyInstance(Context.class.getClassLoader(), new Class<?>[] {Context.class}, (proxy, method, arguments) -> null);");
   if (replies || features.typed) w.block(contentTypeMap(spec));
   w.line();
-  if (replies) {
-    w.line(`    private static final class Recorder extends ${owner} {`);
-    w.block(replyRecorder(spec, model, "lambda"));
-  } else {
-    w.line(`    private static final class Recorder extends ${owner} {`);
-    w.line("        final List<String> calls = new ArrayList<>();");
-    w.line(`        ${validator}.Input input;`);
-    w.line("        JsonNode event;");
-    w.line("        Context context;");
-    w.line();
-    w.line("        private <T> T answer(String call, Class<T> type, JsonNode event, Context context) {");
-    w.line("            calls.add(call);");
-    w.line("            this.event = event;");
-    w.line("            this.context = context;");
-    w.line('            return MAPPER.treeToValue(REQUESTS.get("responses").get(call), type);');
-    w.line("        }");
-    w.block(recorderMethods(spec, model, "lambda"));
-  }
-  w.line("    }");
+  w.block(replies ? replyRecorder(spec, model) : bodyRecorder(spec, model));
+  w.line();
+  w.block(servedMembers(model));
   w.line();
   w.block(LOAD_REQUESTS(spec, testClass));
   w.line();
@@ -1736,7 +1838,7 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
     '        String call = entry.get("response").stringValue();',
     replies ? '        assertAnswer(name, handler, send(handler, event), entry.get("status").intValue(), call, sentOf(entry), event);' : '        assertAnswer(name, handler, send(handler, event), entry.get("status").intValue(), call, event);',
     '        if (call.equals("accepted")) {',
-    `            ${validator}.Input expected = ${validator}.check(entry.get("input")).input();`,
+    `            ${validator}.Input expected = ${validator}.check(entry.get("input"));`,
     "            assertNotNull(expected, name);",
     "            assertEquals(expected, handler.input, name);",
     "        } else {",
@@ -1855,33 +1957,42 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
   w.block([
     "    private static JsonNode send(Recorder handler, ObjectNode event) throws IOException {",
     "        ByteArrayOutputStream output = new ByteArrayOutputStream();",
-    "        handler.handleRequest(new ByteArrayInputStream(MAPPER.writeValueAsBytes(event)), output, CONTEXT);",
+    `        new ${owner}(handler).handleRequest(new ByteArrayInputStream(MAPPER.writeValueAsBytes(event)), output, CONTEXT);`,
     "        return MAPPER.readTree(output.toByteArray());",
     "    }",
     "",
     `    private static void assertAnswer(String name, Recorder handler, JsonNode response, int status, String call, ${replies ? "String sent, " : ""}ObjectNode event) {`,
+    "        List<String> reasons = reasonsOf(event);",
     '        assertEquals(status, response.get("statusCode").intValue(), name);',
     ...(replies
       ? [
           '        assertEquals(headersOf(sent), headerTexts(response.get("headers")), name);',
           ...(features.bodiless
             ? [
-                '        JsonNode expected = REQUESTS.get("responses").get(sent);',
+                `        JsonNode expected = ${expectedBody(model, "sent", "reasons")};`,
                 "        if (expected == null) {",
                 '            assertEquals("", response.get("body").stringValue(), name);',
                 "        } else {",
                 written ? `            ${assertBodyCall(spec, "name, response", "expected", "sent")}` : '            assertTrue(sameJson(expected, MAPPER.readTree(response.get("body").stringValue())), name);',
                 "        }",
               ]
-            : [written ? `        ${assertBodyCall(spec, "name, response", 'REQUESTS.get("responses").get(sent)', "sent")}` : '        assertTrue(sameJson(REQUESTS.get("responses").get(sent), MAPPER.readTree(response.get("body").stringValue())), name);']),
+            : [written ? `        ${assertBodyCall(spec, "name, response", expectedBody(model, "sent", "reasons"), "sent")}` : `        assertTrue(sameJson(${expectedBody(model, "sent", "reasons")}, MAPPER.readTree(response.get("body").stringValue())), name);`]),
         ]
       : [
           `        assertEquals(${features.typed ? "CONTENT_TYPES.get(call)" : '"application/json"'}, response.get("headers").get("content-type").stringValue(), name);`,
-          written ? `        ${assertBodyCall(spec, "name, response", 'REQUESTS.get("responses").get(call)', "call")}` : '        assertTrue(sameJson(REQUESTS.get("responses").get(call), MAPPER.readTree(response.get("body").stringValue())), name);',
+          written ? `        ${assertBodyCall(spec, "name, response", expectedBody(model, "call", "reasons"), "call")}` : `        assertTrue(sameJson(${expectedBody(model, "call", "reasons")}, MAPPER.readTree(response.get("body").stringValue())), name);`,
         ]),
-    "        assertEquals(List.of(call), handler.calls, name);",
-    "        assertEquals(event, handler.event, name);",
-    "        assertSame(CONTEXT, handler.context, name);",
+    ...callChecks(model, "handler"),
+    "    }",
+    "",
+    "    /** The reasons for which the validator rejects the input of {@code event}; empty for an accepted input. */",
+    "    private static List<String> reasonsOf(ObjectNode event) {",
+    "        try {",
+    `            ${validator}.validate(MAPPER.writeValueAsBytes(event));`,
+    "            return List.of();",
+    `        } catch (${validator}.InvalidInputException exception) {`,
+    "            return exception.reasons();",
+    "        }",
     "    }",
     "",
     ...(bytes ? [...BYTES_OF, ""] : []),
@@ -1998,7 +2109,7 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, answered: Set<string>)
 }
 
 function azureTestFile(spec: Spec, answered: Set<string>): GeneratedFile {
-  const model = names(spec, "AzureFunctions");
+  const model = names(spec, "azure-functions");
   const { validator, owner } = model;
   const testClass = `${owner}Test`;
   const replies = hasReplies(spec);
@@ -2009,22 +2120,26 @@ function azureTestFile(spec: Spec, answered: Set<string>): GeneratedFile {
   const forms = bodyForms(spec);
   const written = forms.text || forms.binary;
   const w = new CodeWriter();
-  w.line(header(spec));
+  w.line(header(spec, "azure-functions"));
+  const bindings = itemsOf(spec, "path").map((item) => item.name);
+  const route = quote(routeOf(spec));
   w.line(`package ${PACKAGE};`);
   w.line();
-  for (const name of ["assertEquals", "assertNotNull", "assertNull", "assertSame", "assertTrue", ...(forms.binary ? ["assertArrayEquals"] : []), ...added.statics].sort()) w.line(`import static org.junit.jupiter.api.Assertions.${name};`);
+  for (const name of [...new Set(["assertArrayEquals", "assertEquals", "assertNotNull", "assertNull", "assertTrue", ...added.statics])].sort()) w.line(`import static org.junit.jupiter.api.Assertions.${name};`);
   w.line();
   sortedImports(w, [
     ...(styles || bytes ? ["java.nio.charset.StandardCharsets"] : []),
     ...(styles ? ["java.net.URLEncoder"] : []),
     ...(bytes || forms.binary ? ["java.util.Base64"] : []),
     ...added.classes.filter((name) => name !== "java.util.HashMap"),
+    `apitool.handlers.${model.service}`,
     "com.microsoft.azure.functions.ExecutionContext",
     "com.microsoft.azure.functions.HttpMethod",
     "com.microsoft.azure.functions.HttpRequestMessage",
     "com.microsoft.azure.functions.HttpResponseMessage",
     "com.microsoft.azure.functions.HttpStatus",
     "com.microsoft.azure.functions.HttpStatusType",
+    "com.microsoft.azure.functions.annotation.HttpTrigger",
     "java.io.IOException",
     "java.io.InputStream",
     "java.io.UncheckedIOException",
@@ -2036,6 +2151,7 @@ function azureTestFile(spec: Spec, answered: Set<string>): GeneratedFile {
     "java.util.Locale",
     "java.util.Map",
     "java.util.Optional",
+    "java.util.Set",
     "java.util.logging.Logger",
     "java.util.stream.Stream",
     "org.junit.jupiter.api.DisplayName",
@@ -2045,7 +2161,6 @@ function azureTestFile(spec: Spec, answered: Set<string>): GeneratedFile {
     "org.junit.jupiter.params.provider.MethodSource",
     ...MAPPER_IMPORTS,
   ]);
-  const request = `HttpRequestMessage<Optional<${model.wire}>> request`;
   w.line(`class ${testClass} {`);
   w.block(MAPPER);
   w.line("    private static final JsonNode REQUESTS = loadRequests();");
@@ -2068,7 +2183,7 @@ function azureTestFile(spec: Spec, answered: Set<string>): GeneratedFile {
     "",
     "        @Override",
     "        public URI getUri() {",
-    styles ? "            return uri;" : `            return URI.create("http://localhost/api/" + ${owner}.ROUTE);`,
+    styles ? "            return uri;" : `            return URI.create(${quote(`http://localhost/api/${routeOf(spec)}`)});`,
     "        }",
     "",
     "        @Override",
@@ -2170,27 +2285,9 @@ function azureTestFile(spec: Spec, answered: Set<string>): GeneratedFile {
     "    }",
     "",
   ]);
-  if (replies) {
-    w.line(`    private static final class Recorder implements ${owner}.Responses {`);
-    w.block(replyRecorder(spec, model, "azure"));
-  } else {
-    w.block([
-      `    private static final class Recorder implements ${owner}.Responses {`,
-      "        final List<String> calls = new ArrayList<>();",
-      `        ${validator}.Input input;`,
-      `        HttpRequestMessage<Optional<${model.wire}>> request;`,
-      "        ExecutionContext context;",
-      "",
-      `        private <T> T answer(String call, Class<T> type, ${request}, ExecutionContext context) {`,
-      "            calls.add(call);",
-      "            this.request = request;",
-      "            this.context = context;",
-      '            return MAPPER.treeToValue(REQUESTS.get("responses").get(call), type);',
-      "        }",
-    ]);
-    w.block(recorderMethods(spec, model, "azure"));
-  }
-  w.line("    }");
+  w.block(replies ? replyRecorder(spec, model) : bodyRecorder(spec, model));
+  w.line();
+  w.block(servedMembers(model));
   w.line();
   w.block(LOAD_REQUESTS(spec, testClass));
   w.line();
@@ -2205,7 +2302,8 @@ function azureTestFile(spec: Spec, answered: Set<string>): GeneratedFile {
     `        Optional<${model.wire}> body = text.isNull() ? (sparse ? null : Optional.empty()) : Optional.of(${hasBytesBody(spec) ? "bytesOf(wire)" : "text.stringValue()"});`,
     `        FakeRequest request = new FakeRequest(map(wire.get("header"), sparse, sparse), map(wire.get("query"), sparse, false), body${styles ? ', uriOf(wire.get("query"))' : ""});`,
     replies ? "        Recorder recorder = recorderOf(entry);" : "        Recorder recorder = new Recorder();",
-    `        HttpResponseMessage response = ${owner}.handle(request, map(wire.get("path"), sparse, false), CONTEXT, recorder);`,
+    '        HttpResponseMessage response = send(recorder, request, wire.get("path"));',
+    '        List<String> reasons = reasonsOf(request, wire.get("path"));',
     '        String call = entry.get("response").stringValue();',
     '        assertEquals(entry.get("status").intValue(), response.getStatusCode(), name);',
     ...(replies
@@ -2213,24 +2311,22 @@ function azureTestFile(spec: Spec, answered: Set<string>): GeneratedFile {
           '        assertEquals(headersOf(sentOf(entry)), ((FakeResponse) response).headers(), name);',
           ...(features.bodiless
             ? [
-                '        JsonNode sample = REQUESTS.get("responses").get(sentOf(entry));',
+                `        JsonNode sample = ${expectedBody(model, "sentOf(entry)", "reasons")};`,
                 "        if (sample == null) {",
                 "            assertNull(response.getBody(), name);",
                 "        } else {",
                 written ? `            ${assertBodyCall(spec, "name, response", "sample", "sentOf(entry)")}` : "            assertTrue(sameJson(sample, MAPPER.readTree((String) response.getBody())), name);",
                 "        }",
               ]
-            : [written ? `        ${assertBodyCall(spec, "name, response", 'REQUESTS.get("responses").get(sentOf(entry))', "sentOf(entry)")}` : '        assertTrue(sameJson(REQUESTS.get("responses").get(sentOf(entry)), MAPPER.readTree((String) response.getBody())), name);']),
+            : [written ? `        ${assertBodyCall(spec, "name, response", expectedBody(model, "sentOf(entry)", "reasons"), "sentOf(entry)")}` : `        assertTrue(sameJson(${expectedBody(model, "sentOf(entry)", "reasons")}, MAPPER.readTree((String) response.getBody())), name);`]),
         ]
       : [
           `        assertEquals(${features.typed ? "CONTENT_TYPES.get(call)" : '"application/json"'}, response.getHeader("content-type"), name);`,
-          written ? `        ${assertBodyCall(spec, "name, response", 'REQUESTS.get("responses").get(call)', "call")}` : '        assertTrue(sameJson(REQUESTS.get("responses").get(call), MAPPER.readTree((String) response.getBody())), name);',
+          written ? `        ${assertBodyCall(spec, "name, response", expectedBody(model, "call", "reasons"), "call")}` : `        assertTrue(sameJson(${expectedBody(model, "call", "reasons")}, MAPPER.readTree((String) response.getBody())), name);`,
         ]),
-    "        assertEquals(List.of(call), recorder.calls, name);",
-    "        assertSame(request, recorder.request, name);",
-    "        assertSame(CONTEXT, recorder.context, name);",
+    ...callChecks(model, "recorder"),
     '        if (call.equals("accepted")) {',
-    `            ${validator}.Input expected = ${validator}.check(entry.get("input")).input();`,
+    `            ${validator}.Input expected = ${validator}.check(entry.get("input"));`,
     "            assertNotNull(expected, name);",
     "            assertEquals(expected, recorder.input, name);",
     "        } else {",
@@ -2239,11 +2335,30 @@ function azureTestFile(spec: Spec, answered: Set<string>): GeneratedFile {
     "    }",
     "",
     "    @Test",
-    '    @DisplayName("routes the path of the spec")',
-    "    void routeIsPathOfSpec() {",
-    `        assertEquals(${quote(routeOf(spec))}, ${owner}.ROUTE);`,
+    '    @DisplayName("routes the path and the method of the spec")',
+    "    void routesPathOfSpec() throws NoSuchMethodException {",
+    `        HttpTrigger trigger = ${owner}.class.getMethod("run", ${["HttpRequestMessage.class", ...bindings.map(() => "String.class"), "ExecutionContext.class"].join(", ")}).getParameters()[0].getAnnotation(HttpTrigger.class);`,
+    `        assertEquals(${route}, trigger.route());`,
+    `        assertArrayEquals(new HttpMethod[] {HttpMethod.${spec.method}}, trigger.methods());`,
     "    }",
     "",
+    `    private static HttpResponseMessage send(Recorder recorder, FakeRequest request, JsonNode path) {`,
+    `        return new ${owner}(recorder).run(${["request", ...bindings.map((name) => `pathText(path, ${quote(name)})`), "CONTEXT"].join(", ")});`,
+    "    }",
+    "",
+    "    /** The reasons for which the validator rejects the input of {@code request}; empty for an accepted input. */",
+    "    private static List<String> reasonsOf(FakeRequest request, JsonNode path) {",
+    "        try {",
+    `            ${validator}.validate(request, map(path, false, false));`,
+    "            return List.of();",
+    `        } catch (${validator}.InvalidInputException exception) {`,
+    "            return exception.reasons();",
+    "        }",
+    "    }",
+    "",
+    ...(bindings.length > 0
+      ? ["    /** The text of the path item {@code name} that the function binds; null where the request has none. */", "    private static String pathText(JsonNode path, String name) {", "        return path.has(name) ? path.get(name).stringValue() : null;", "    }", ""]
+      : []),
     ...(replies ? azureReplyTests(spec, model, answered) : []),
     ...(written
       ? [
@@ -2283,7 +2398,7 @@ function azureTestFile(spec: Spec, answered: Set<string>): GeneratedFile {
           '                parts.add(URLEncoder.encode(item.getKey(), StandardCharsets.UTF_8) + "=" + URLEncoder.encode(text, StandardCharsets.UTF_8));',
           "            }",
           "        }",
-          `        return URI.create("http://localhost/api/" + ${owner}.ROUTE + (parts.isEmpty() ? "" : "?" + String.join("&", parts)));`,
+          `        return URI.create(${quote(`http://localhost/api/${routeOf(spec)}`)} + (parts.isEmpty() ? "" : "?" + String.join("&", parts)));`,
           "    }",
           "",
         ]
@@ -2417,11 +2532,7 @@ function bodyBytesMethod(forms: { json: boolean; text: boolean; binary: boolean 
   ];
 }
 
-function googleFile(spec: Spec): GeneratedFile {
-  const model = names(spec, "GoogleCloudFunctions");
-  const { validator, owner } = model;
-  const replies = hasReplies(spec);
-  const features = featuresOf(spec);
+function googleRequest(spec: Spec): RequestCode {
   const styles = stylesOf(spec);
   const hasBody = spec.locations.includes("body");
   const hasHeaderItems = itemsOf(spec, "header").length > 0;
@@ -2431,20 +2542,16 @@ function googleFile(spec: Spec): GeneratedFile {
   // The empty object fails a required item as a missing body does, so no branch gives it.
   const requiredBody = itemsOf(spec, "body").some((item) => item.required);
   const bytes = hasBytesBody(spec);
-  const forms = bodyForms(spec);
   const hasPath = itemsOf(spec, "path").length > 0;
   const queryItems = itemsOf(spec, "query");
   const hasQuery = queryItems.length > 0;
   const textBody = hasBody && !bytes;
-  const imports = new Set(["com.google.cloud.functions.HttpFunction", "com.google.cloud.functions.HttpRequest", "com.google.cloud.functions.HttpResponse", "java.io.IOException", ...MAPPER_IMPORTS]);
-  if (hasHeader || hasCookie || features.headers) imports.add("java.util.Map");
-  if (hasHeader || hasCookie) imports.add("java.util.List");
+  const imports = new Set(["com.google.cloud.functions.HttpRequest", ...(hasBody ? ["java.io.IOException"] : [])]);
+  if (hasHeader || hasCookie) for (const name of ["java.util.List", "java.util.Map"]) imports.add(name);
   if (hasCookie) for (const name of ["java.util.ArrayList", "java.util.HashMap", "java.util.List"]) imports.add(name);
-  if (replies && features.headers) imports.add("java.util.LinkedHashMap");
   if (hasPath) for (const name of ["java.io.ByteArrayOutputStream", "java.util.HashMap", "java.util.Map", "java.util.regex.Matcher", "java.util.regex.Pattern"]) imports.add(name);
   if (hasPath || textBody) for (const name of ["java.nio.ByteBuffer", "java.nio.charset.CharacterCodingException", "java.nio.charset.CodingErrorAction", "java.nio.charset.StandardCharsets"]) imports.add(name);
   if (hasQuery) for (const name of ["java.net.URLDecoder", "java.nio.charset.StandardCharsets", "java.util.ArrayList", "java.util.List"]) imports.add(name);
-  if (forms.text) imports.add("java.nio.charset.StandardCharsets");
   if (hasMultipart(spec)) for (const name of multipartImports(spec)) imports.add(name);
   if (isBinaryBody(spec)) imports.add("java.util.Base64");
   for (const name of styleImports(spec)) imports.add(name);
@@ -2455,130 +2562,47 @@ function googleFile(spec: Spec): GeneratedFile {
     if (item.location === "path") return `path.get(${quote(item.name)})`;
     return `last(pairs, ${quote(item.name)})`;
   };
-
-  const w = new CodeWriter();
-  w.line(header(spec));
-  w.line(`package ${PACKAGE};`);
-  w.line();
-  sortedImports(w, imports);
-  w.line("/**");
-  w.line(` * The Google Cloud Run functions handler of ${spec.endpoint}. It reads an HTTP request of the Functions Framework, decides it`);
-  w.line(` * with {@link ${validator}} and answers with the response of the spec.`);
-  w.line(" * Extend it, implement the callbacks, and name the subclass as the function target.");
-  w.line(" */");
-  w.line(`public abstract class ${owner} implements HttpFunction {`);
-  w.block(MAPPER);
-  w.line();
-  if (replies) replyTypes(w, model);
-  const noun = replies ? "reply" : "body";
-  w.line(replies ? "    /** Returns the reply of one response of the spec, for an input that the validator accepts. */" : `    /** Returns the body of status ${spec.output.accepted.status}, for an input that the validator accepts. */`);
-  w.line(`    protected abstract ${replies ? "Reply" : bodyType(validator, spec.output.accepted, "Accepted")} accepted(${validator}.Input input, HttpRequest request);`);
-  w.line();
-  w.line(`    /** Returns the ${noun} of status ${spec.output.rejected.status}, for an input that the validator rejects. */`);
-  w.line(`    protected abstract ${replies ? model.rejected.record : bodyType(validator, spec.output.rejected, "Rejected")} rejected(HttpRequest request);`);
-  for (const rule of model.rules) {
-    w.line();
-    w.line(`    /** Returns the ${noun} of status ${rule.status}, for an input that breaks the rule of this response. */`);
-    w.line(`    protected abstract ${replies ? rule.reply.record : bodyType(validator, rule.def, rule.record)} ${rule.method}(HttpRequest request);`);
-  }
-  w.line();
-  w.line("    @Override");
-  w.line("    public final void service(HttpRequest request, HttpResponse response) throws IOException {");
-  w.line("        ObjectNode input = MAPPER.createObjectNode();");
-  if (hasPath) w.line("        Map<String, String> path = pathTexts(request.getPath());");
-  w.block(itemStatements(spec, expression, "queryPairs(request)", "cookieTexts(cookieParts(request))", hasQuery));
-  if (hasBody) {
-    w.line("        JsonNode body = bodyOf(request);");
-    w.line("        if (body != null) {");
-    w.line('            input.set("body", body);');
-    w.line("        }");
-  }
-  w.line(`        ${validator}.Checked checked = ${validator}.check(input);`);
-  const callback = (method: string, args: "typed" | "plain"): string => (args === "typed" ? `${method}(checked.input(), request)` : `${method}(request)`);
-  if (replies) {
-    w.block(planStatements(model, callback));
-    w.line("        response.setStatusCode(plan.status());");
-    // A written body commits the response, so every header goes out before it.
-    if (features.headers) {
-      w.line("        for (Map.Entry<String, String> header : headerTexts(plan).entrySet()) {");
-      w.line("            response.appendHeader(header.getKey(), header.getValue());");
-      w.line("        }");
-    }
-    const write = ["response.appendHeader(\"content-type\", plan.type());", `response.getOutputStream().write(${bytesExpression(forms, "plan.body()")});`];
-    if (features.bodiless) {
-      w.line("        if (plan.type() != null) {");
-      for (const line of write) w.line(`            ${line}`);
-      w.line("        }");
-    } else {
-      for (const line of write) w.line(`        ${line}`);
-    }
-    w.line("    }");
-    w.line();
-    planMethods(w, model, features);
-  } else {
-    w.block(answerStatements(spec, model, callback));
-    w.line("        response.setStatusCode(status);");
-    w.line(`        response.appendHeader("content-type", ${features.typed ? "type" : '"application/json"'});`);
-    w.line(`        response.getOutputStream().write(${bytesExpression(forms, "value")});`);
-    w.line("    }");
-  }
-  const bodyBytes = bodyBytesMethod(forms);
-  if (bodyBytes.length > 0) {
-    w.line();
-    w.block(bodyBytes);
-  }
-  if (hasPath) {
-    w.line();
-    w.block(pathHelpers(spec));
-  }
-  if (hasPath || textBody) {
-    w.line();
-    w.block(UTF8_TEXT);
-  }
-  if (hasCookie) {
-    w.line();
-    w.block(hasHeaderItems ? COOKIE_PARTS_GOOGLE_ITEMS : COOKIE_PARTS_GOOGLE);
-    w.line();
-    w.block(COOKIE_TEXTS);
-  }
+  const input = [
+    "    /** The input object of the request of the Functions Framework: each location with its items. */",
+    `    static ObjectNode input(HttpRequest request)${hasBody ? " throws IOException" : ""} {`,
+    "        ObjectNode input = MAPPER.createObjectNode();",
+    ...(hasPath ? ["        Map<String, String> path = pathTexts(request.getPath());"] : []),
+    ...itemStatements(spec, expression, "queryPairs(request)", "cookieTexts(cookieParts(request))", hasQuery),
+    ...(hasBody ? ["        JsonNode body = bodyOf(request);", "        if (body != null) {", '            input.set("body", body);', "        }"] : []),
+    "        return input;",
+    "    }",
+  ];
+  const helpers: string[][] = [];
+  if (hasPath) helpers.push(pathHelpers(spec));
+  if (hasPath || textBody) helpers.push(UTF8_TEXT);
+  if (hasCookie) helpers.push(hasHeaderItems ? COOKIE_PARTS_GOOGLE_ITEMS : COOKIE_PARTS_GOOGLE, COOKIE_TEXTS);
   if (hasHeader || hasCookie) {
-    w.line();
-    w.line(`    /** The first text of the first header whose name equals {@code name} without regard to ASCII case${hasHeaderItems ? "" : "; the empty text where there is none"}. */`);
-    w.line("    private static String headerText(Map<String, List<String>> headers, String name) {");
-    w.line("        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {");
-    w.line("            if (sameName(entry.getKey(), name)) {");
-    w.line("                return entry.getValue().get(0);");
-    w.line("            }");
-    w.line("        }");
-    w.line(`        return ${hasHeaderItems ? "null" : '""'};`);
-    w.line("    }");
-    w.line();
-    w.block(SAME_NAME);
+    helpers.push(
+      [
+        `    /** The first text of the first header whose name equals {@code name} without regard to ASCII case${hasHeaderItems ? "" : "; the empty text where there is none"}. */`,
+        "    private static String headerText(Map<String, List<String>> headers, String name) {",
+        "        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {",
+        "            if (sameName(entry.getKey(), name)) {",
+        "                return entry.getValue().get(0);",
+        "            }",
+        "        }",
+        `        return ${hasHeaderItems ? "null" : '""'};`,
+        "    }",
+      ],
+      SAME_NAME,
+    );
   }
   const plain = outside(spec).filter((item) => item.style === undefined);
-  if (plain.some(isLiteral)) {
-    w.line();
-    w.block(PUT_TEXT);
-  }
-  if (plain.some((item) => !isLiteral(item))) {
-    w.line();
-    w.block(PUT_JSON);
-  }
-  if ((hasBody && !styles.form && !bytes) || plain.some((item) => !isLiteral(item)) || styles.read || (hasMultipart(spec) && partKinds(spec).json)) {
-    w.line();
-    w.block(PARSE);
-  }
+  if (plain.some(isLiteral)) helpers.push(PUT_TEXT);
+  if (plain.some((item) => !isLiteral(item))) helpers.push(PUT_JSON);
+  if ((hasBody && !styles.form && !bytes) || plain.some((item) => !isLiteral(item)) || styles.read || (hasMultipart(spec) && partKinds(spec).json)) helpers.push(PARSE);
   const queryBlocks = hasQuery && !styles.paired ? [...(styles.form ? [] : [PAIR]), QUERY_PAIRS_GOOGLE, RAW_PAIRS] : [];
   const lastBlocks = queryItems.some((item) => item.style === undefined || item.style === "csv") ? [LAST_TEXT] : [];
-  for (const block of [...styleHelpers(spec, QUERY_PAIRS_GOOGLE), ...queryBlocks, ...lastBlocks, ...(hasMultipart(spec) ? multipartBlocks(spec, styles.read) : [])]) {
-    w.line();
-    w.block(block);
-  }
+  helpers.push(...styleHelpers(spec, QUERY_PAIRS_GOOGLE), ...queryBlocks, ...lastBlocks, ...(hasMultipart(spec) ? multipartBlocks(spec, styles.read) : []));
   if (hasBody) {
-    w.line();
     const read = "        byte[] bytes = request.getInputStream().readAllBytes();";
     if (bytes) {
-      w.block([
+      helpers.push([
         hasMultipart(spec)
           ? "    /** The fields of the multipart body; null when the body cannot be read, a request without a body included. */"
           : "    /** The Base64 text of the bytes of the body; null for a request without a body. */",
@@ -2588,7 +2612,7 @@ function googleFile(spec: Spec): GeneratedFile {
         "    }",
       ]);
     } else if (styles.form) {
-      w.block([
+      helpers.push([
         "    /** The fields of the form text of the body: an empty object for a request without a body, null when the bytes are no UTF-8 text or the decoding rule cannot read the text. */",
         "    private static JsonNode bodyOf(HttpRequest request) throws IOException {",
         read,
@@ -2602,7 +2626,7 @@ function googleFile(spec: Spec): GeneratedFile {
         "    }",
       ]);
     } else {
-      w.block([
+      helpers.push([
         root || requiredBody
           ? "    /** The JSON value of the body; null for a request without a body, for bytes that are no UTF-8 text and for text that fails to parse as JSON. */"
           : "    /** The JSON value of the body: an empty object for a request without a body, null for bytes that are no UTF-8 text and for text that fails to parse as JSON. */",
@@ -2617,6 +2641,92 @@ function googleFile(spec: Spec): GeneratedFile {
         "    }",
       ]);
     }
+  }
+  return {
+    imports: [...imports],
+    validate: [
+      ...validateDoc("a request of Google Cloud Run functions", ["request the request that the Functions Framework passes to the function"], hasBody),
+      `    public static Input validate(HttpRequest request)${hasBody ? " throws IOException" : ""} {`,
+      "        return check(PlatformRequest.input(request));",
+      "    }",
+    ],
+    members: [platformRequest("Google Cloud Run functions", input, helpers)],
+  };
+}
+
+function googleEntry(spec: Spec): GeneratedFile {
+  const model = names(spec, "google-cloud-functions");
+  const { validator, owner } = model;
+  const replies = hasReplies(spec);
+  const features = featuresOf(spec);
+  const forms = bodyForms(spec);
+  const imports = new Set([
+    "com.google.cloud.functions.HttpFunction",
+    "com.google.cloud.functions.HttpRequest",
+    "com.google.cloud.functions.HttpResponse",
+    "java.io.IOException",
+    ...ENTRY_IMPORTS,
+    ...planImports(spec, model),
+  ]);
+  if (forms.text) imports.add("java.nio.charset.StandardCharsets");
+
+  const w = new CodeWriter();
+  w.line(header(spec, "google-cloud-functions"));
+  w.line(`package ${PACKAGE};`);
+  w.line();
+  sortedImports(w, imports);
+  w.line("/**");
+  w.line(` * The Google Cloud Run function of ${spec.endpoint}. Set the function target to {@code ${PACKAGE}.${owner}}.`);
+  w.line(` * It reads the HTTP request with {@link ${validator}#validate} and answers with what {@link ${model.service}} returns;`);
+  w.line(" * write the processing of the endpoint there.");
+  w.line(" */");
+  w.line(`public class ${owner} implements HttpFunction {`);
+  w.block(MAPPER);
+  w.line();
+  w.block(serviceMembers(model, "the Functions Framework"));
+  w.line();
+  w.line("    @Override");
+  w.line("    public void service(HttpRequest request, HttpResponse response) throws Exception {");
+  w.line(`        ${validator}.Input input;`);
+  w.line("        try {");
+  w.line(`            input = ${validator}.validate(request);`);
+  w.line(`        } catch (${validator}.InvalidInputException exception) {`);
+  w.line("            write(refused(exception.reasons()), response);");
+  w.line("            return;");
+  w.line("        }");
+  w.line(`        write(${acceptedPlan(spec)}, response);`);
+  w.line("    }");
+  w.line();
+  w.block(planMembers(spec, model));
+  w.line();
+  w.line("    /** Writes the response of {@code plan}. */");
+  w.line("    private static void write(Plan plan, HttpResponse response) throws IOException {");
+  if (features.given) w.line("        checkStatus(plan);");
+  w.line("        response.setStatusCode(plan.status());");
+  if (replies) {
+    // A written body commits the response, so every header goes out before it.
+    if (features.headers) {
+      w.line("        for (Map.Entry<String, String> header : headerTexts(plan).entrySet()) {");
+      w.line("            response.appendHeader(header.getKey(), header.getValue());");
+      w.line("        }");
+    }
+    const write = ['response.appendHeader("content-type", plan.type());', `response.getOutputStream().write(${bytesExpression(forms, "plan.body()")});`];
+    if (features.bodiless) {
+      w.line("        if (plan.type() != null) {");
+      for (const line of write) w.line(`            ${line}`);
+      w.line("        }");
+    } else {
+      for (const line of write) w.line(`        ${line}`);
+    }
+  } else {
+    w.line(`        response.appendHeader("content-type", ${features.typed ? "plan.type()" : '"application/json"'});`);
+    w.line(`        response.getOutputStream().write(${bytesExpression(forms, "plan.body()")});`);
+  }
+  w.line("    }");
+  const bodyBytes = bodyBytesMethod(forms);
+  if (bodyBytes.length > 0) {
+    w.line();
+    w.block(bodyBytes);
   }
   w.line("}");
   return w.file(`main/java/${PACKAGE_PATH}/${owner}.java`);
@@ -2658,7 +2768,7 @@ function undecodableRows(spec: Spec, base: WireRequest): string[] {
 }
 
 function googleTestFile(spec: Spec, answered: Set<string>, requests: string): GeneratedFile {
-  const model = names(spec, "GoogleCloudFunctions");
+  const model = names(spec, "google-cloud-functions");
   const { validator, owner } = model;
   const testClass = `${owner}Test`;
   const replies = hasReplies(spec);
@@ -2675,10 +2785,10 @@ function googleTestFile(spec: Spec, answered: Set<string>, requests: string): Ge
   const extraString = bodyRows.some((row) => row.includes("withExtraString("));
   const rejected = spec.output.rejected.status;
   const w = new CodeWriter();
-  w.line(header(spec));
+  w.line(header(spec, "google-cloud-functions"));
   w.line(`package ${PACKAGE};`);
   w.line();
-  for (const name of ["assertEquals", "assertNotNull", "assertNull", "assertSame", "assertTrue", ...(forms.binary ? ["assertArrayEquals"] : []), ...added.statics].sort()) w.line(`import static org.junit.jupiter.api.Assertions.${name};`);
+  for (const name of ["assertEquals", "assertNotNull", "assertNull", "assertTrue", ...(forms.binary ? ["assertArrayEquals"] : []), ...added.statics].sort()) w.line(`import static org.junit.jupiter.api.Assertions.${name};`);
   w.line();
   sortedImports(
     w,
@@ -2686,6 +2796,7 @@ function googleTestFile(spec: Spec, answered: Set<string>, requests: string): Ge
       ...added.classes,
       ...(bytes || forms.binary ? ["java.util.Base64"] : []),
       ...(hasPath ? ["java.util.regex.Matcher", "java.util.regex.Pattern"] : []),
+      `apitool.handlers.${model.service}`,
       "com.google.cloud.functions.HttpRequest",
       "com.google.cloud.functions.HttpResponse",
       "java.io.BufferedReader",
@@ -2704,6 +2815,7 @@ function googleTestFile(spec: Spec, answered: Set<string>, requests: string): Ge
       "java.util.Locale",
       "java.util.Map",
       "java.util.Optional",
+      "java.util.Set",
       "java.util.stream.Stream",
       "org.junit.jupiter.params.ParameterizedTest",
       "org.junit.jupiter.params.provider.Arguments",
@@ -2843,24 +2955,9 @@ function googleTestFile(spec: Spec, answered: Set<string>, requests: string): Ge
     "    }",
     "",
   ]);
-  w.line(`    private static final class Recorder extends ${owner} {`);
-  if (replies) {
-    w.block(replyRecorder(spec, model, "google"));
-  } else {
-    w.block([
-      "        final List<String> calls = new ArrayList<>();",
-      `        ${validator}.Input input;`,
-      "        HttpRequest request;",
-      "",
-      "        private <T> T answer(String call, Class<T> type, HttpRequest request) {",
-      "            calls.add(call);",
-      "            this.request = request;",
-      '            return MAPPER.treeToValue(REQUESTS.get("responses").get(call), type);',
-      "        }",
-    ]);
-    w.block(recorderMethods(spec, model, "google"));
-  }
-  w.line("    }");
+  w.block(replies ? replyRecorder(spec, model) : bodyRecorder(spec, model));
+  w.line();
+  w.block(servedMembers(model));
   w.line();
   w.block(LOAD_REQUESTS(spec, testClass));
   w.line();
@@ -2870,18 +2967,18 @@ function googleTestFile(spec: Spec, answered: Set<string>, requests: string): Ge
           `        assertEquals(headersOf(${target}), response.headers(), name);`,
           ...(features.bodiless
             ? [
-                `        JsonNode expected = REQUESTS.get("responses").get(${target});`,
+                `        JsonNode expected = ${expectedBody(model, target, "reasons")};`,
                 "        if (expected == null) {",
                 "            assertEquals(0, response.body().length, name);",
                 "        } else {",
                 written ? `            ${assertBodyCall(spec, "name, response", "expected", target)}` : "            assertTrue(sameJson(expected, MAPPER.readTree(response.body())), name);",
                 "        }",
               ]
-            : [written ? `        ${assertBodyCall(spec, "name, response", `REQUESTS.get("responses").get(${target})`, target)}` : `        assertTrue(sameJson(REQUESTS.get("responses").get(${target}), MAPPER.readTree(response.body())), name);`]),
+            : [written ? `        ${assertBodyCall(spec, "name, response", expectedBody(model, target, "reasons"), target)}` : `        assertTrue(sameJson(${expectedBody(model, target, "reasons")}, MAPPER.readTree(response.body())), name);`]),
         ]
       : [
           `        assertEquals(Map.of("content-type", ${features.typed ? "CONTENT_TYPES.get(call)" : '"application/json"'}), response.headers(), name);`,
-          written ? `        ${assertBodyCall(spec, "name, response", 'REQUESTS.get("responses").get(call)', "call")}` : '        assertTrue(sameJson(REQUESTS.get("responses").get(call), MAPPER.readTree(response.body())), name);',
+          written ? `        ${assertBodyCall(spec, "name, response", expectedBody(model, "call", "reasons"), "call")}` : `        assertTrue(sameJson(${expectedBody(model, "call", "reasons")}, MAPPER.readTree(response.body())), name);`,
         ];
   w.block([
     "    static Stream<Arguments> requests() {",
@@ -2898,14 +2995,14 @@ function googleTestFile(spec: Spec, answered: Set<string>, requests: string): Ge
     "",
     '    @ParameterizedTest(name = "{0}", allowZeroInvocations = true)',
     '    @MethodSource("requests")',
-    "    void answersRequest(String name, JsonNode entry, boolean lowerCase) throws IOException {",
+    "    void answersRequest(String name, JsonNode entry, boolean lowerCase) throws Exception {",
     '        JsonNode wire = entry.get("request");',
     `        FakeRequest request = requestOf(wire, ${sentPath}, bodyOf(wire), lowerCase);`,
     replies ? "        Recorder recorder = recorderOf(entry);" : "        Recorder recorder = new Recorder();",
     '        String call = entry.get("response").stringValue();',
     `        assertAnswer(name, recorder, send(recorder, request), entry.get("status").intValue(), call, ${replies ? "sentOf(entry), " : ""}request);`,
     '        if (call.equals("accepted")) {',
-    `            ${validator}.Input expected = ${validator}.check(entry.get("input")).input();`,
+    `            ${validator}.Input expected = ${validator}.check(entry.get("input"));`,
     "            assertNotNull(expected, name);",
     "            assertEquals(expected, recorder.input, name);",
     "        } else {",
@@ -2927,7 +3024,7 @@ function googleTestFile(spec: Spec, answered: Set<string>, requests: string): Ge
       "",
       '    @ParameterizedTest(name = "{0}")',
       '    @MethodSource("unmatchedPaths")',
-      "    void answersRejectedForPath(String name, String path) throws IOException {",
+      "    void answersRejectedForPath(String name, String path) throws Exception {",
       "        JsonNode wire = acceptedRequest();",
       "        assertRejected(name, requestOf(wire, path, bodyOf(wire), false));",
       "    }",
@@ -2944,7 +3041,7 @@ function googleTestFile(spec: Spec, answered: Set<string>, requests: string): Ge
       "",
       '    @ParameterizedTest(name = "{0}")',
       '    @MethodSource("undecodableBodies")',
-      "    void answersRejectedForBody(String name, byte[] body) throws IOException {",
+      "    void answersRejectedForBody(String name, byte[] body) throws Exception {",
       "        JsonNode wire = acceptedRequest();",
       `        assertRejected(name, requestOf(wire, ${sentPath}, body, false));`,
       "    }",
@@ -2982,7 +3079,7 @@ function googleTestFile(spec: Spec, answered: Set<string>, requests: string): Ge
       '        throw new IllegalStateException("no accepted request");',
       "    }",
       "",
-      "    private static void assertRejected(String name, FakeRequest request) throws IOException {",
+      "    private static void assertRejected(String name, FakeRequest request) throws Exception {",
       "        Recorder recorder = new Recorder();",
       `        assertAnswer(name, recorder, send(recorder, request), ${rejected}, "rejected", ${replies ? '"rejected", ' : ""}request);`,
       "        assertNull(recorder.input, name);",
@@ -2996,7 +3093,7 @@ function googleTestFile(spec: Spec, answered: Set<string>, requests: string): Ge
     w.line();
     if (tests.some((line) => line.includes("respond("))) {
       w.block([
-        "    private static FakeResponse respond(Recorder recorder, JsonNode entry) throws IOException {",
+        "    private static FakeResponse respond(Recorder recorder, JsonNode entry) throws Exception {",
         '        JsonNode wire = entry.get("request");',
         `        return send(recorder, requestOf(wire, ${sentPath}, bodyOf(wire), false));`,
         "    }",
@@ -3015,17 +3112,27 @@ function googleTestFile(spec: Spec, answered: Set<string>, requests: string): Ge
     w.line();
   }
   w.block([
-    "    private static FakeResponse send(Recorder recorder, FakeRequest request) throws IOException {",
+    "    private static FakeResponse send(Recorder recorder, FakeRequest request) throws Exception {",
     "        FakeResponse response = new FakeResponse();",
-    "        recorder.service(request, response);",
+    `        new ${owner}(recorder).service(request, response);`,
     "        return response;",
     "    }",
     "",
-    `    private static void assertAnswer(String name, Recorder recorder, FakeResponse response, int status, String call, ${replies ? "String sent, " : ""}FakeRequest request) {`,
+    `    private static void assertAnswer(String name, Recorder recorder, FakeResponse response, int status, String call, ${replies ? "String sent, " : ""}FakeRequest request) throws Exception {`,
+    "        List<String> reasons = reasonsOf(request);",
     "        assertEquals(status, response.status(), name);",
     ...answer("sent"),
-    "        assertEquals(List.of(call), recorder.calls, name);",
-    "        assertSame(request, recorder.request, name);",
+    ...callChecks(model, "recorder"),
+    "    }",
+    "",
+    "    /** The reasons for which the validator rejects the input of {@code request}; empty for an accepted input. */",
+    "    private static List<String> reasonsOf(FakeRequest request) throws IOException {",
+    "        try {",
+    `            ${validator}.validate(request);`,
+    "            return List.of();",
+    `        } catch (${validator}.InvalidInputException exception) {`,
+    "            return exception.reasons();",
+    "        }",
     "    }",
     "",
     "    private static FakeRequest requestOf(JsonNode wire, String path, byte[] body, boolean lowerCase) {",
@@ -3080,88 +3187,79 @@ function googleTestFile(spec: Spec, answered: Set<string>, requests: string): Ge
   return w.file(`test/java/${PACKAGE_PATH}/${testClass}.java`);
 }
 
-/** The class name part of each platform in the names of the handler and starter classes. */
-const PLATFORM_CLASSES: Record<Platform, string> = { "aws-lambda": "AwsLambda", "azure-functions": "AzureFunctions", "google-cloud-functions": "GoogleCloudFunctions" };
-
-/** The starter file of `platform`: a class of the package `apitool.handlers` that the developer edits, with a callback for each response. */
-export function starterFiles(spec: Spec, platform: Platform): GeneratedFile[] {
-  const model = names(spec, PLATFORM_CLASSES[platform]);
-  const { validator, owner } = model;
-  const starter = `${owner}Handler`;
+/** The service class: the processing of the endpoint, which the developer writes. Each method throws UnsupportedOperationException until then. */
+export function serviceFiles(spec: Spec): GeneratedFile[] {
+  const model = names(spec);
+  const { validator, service } = model;
   const replies = hasReplies(spec);
-  const azure = platform === "azure-functions";
-  const q = azure ? `${owner}.` : "";
-  const tail = { "aws-lambda": "JsonNode event, Context context", "azure-functions": `HttpRequestMessage<Optional<${model.wire}>> request, ExecutionContext context`, "google-cloud-functions": "HttpRequest request" }[platform];
-  const modifier = azure ? "public" : "protected";
   const noun = replies ? "reply" : "body";
   const statusOf = (status: number | "default"): string => (status === "default" ? "the status that the reply gives" : `status ${status}`);
-  const imports = new Set([`${PACKAGE}.${owner}`, `${PACKAGE}.${validator}`]);
-  if (platform === "aws-lambda") for (const name of ["com.amazonaws.services.lambda.runtime.Context", "tools.jackson.databind.JsonNode"]) imports.add(name);
-  if (platform === "google-cloud-functions") imports.add("com.google.cloud.functions.HttpRequest");
-  const bindings = new Names(["request", "context"]);
-  const paths = itemsOf(spec, "path").map((item) => ({ item, variable: bindings.take(lowerCamel(item.name)) }));
-  if (azure) {
-    for (const name of ["ExecutionContext", "HttpMethod", "HttpRequestMessage", "HttpResponseMessage", "annotation.FunctionName", "annotation.HttpTrigger"]) imports.add(`com.microsoft.azure.functions.${name}`);
-    if (paths.length > 0) imports.add("com.microsoft.azure.functions.annotation.BindingName");
-    for (const name of ["java.util.Map", "java.util.Optional"]) imports.add(name);
-  }
-  const callback = (doc: string, type: string, method: string, typed: boolean, todo: boolean): string[] => [
+  const method = (doc: string, type: string, name: string, parameter: string, todo: boolean): string[] => [
     "",
     `    /** ${doc} */`,
-    "    @Override",
-    `    ${modifier} ${type} ${method}(${typed ? `${validator}.Input input, ` : ""}${tail}) {`,
+    `    public ${type} ${name}(${parameter}) {`,
     ...(todo ? ["        // TODO: write the processing of the endpoint here."] : []),
-    `        throw new UnsupportedOperationException(${quote(method)});`,
+    `        throw new UnsupportedOperationException(${quote(name)});`,
     "    }",
   ];
   const choices = model.replies.map((reply) => `${reply.target} with ${statusOf(reply.status)}`);
   const acceptedDoc = replies
     ? `Returns the reply of the response for an input that the validator accepted: ${choices.length === 1 ? choices[0] : `${choices.slice(0, -1).join(", ")} or ${choices[choices.length - 1]}`}.`
     : `Returns the body of status ${spec.output.accepted.status} for an input that the validator accepted.`;
+  const ruled = model.rules.filter((rule) => rule.method !== undefined);
   const lines = [
     `// Written once by apitool for ${spec.endpoint}. This file is yours to edit: apitool leaves an existing file as it is.`,
     "package apitool.handlers;",
     "",
-    ...[...imports].sort().map((name) => `import ${name};`),
+    `import ${PACKAGE}.${validator};`,
+    ...(model.rejecting || ruled.length > 0 ? ["import java.util.List;"] : []),
     "",
+    `/** The processing of ${spec.endpoint}, which the entry class calls once the validator has decided the input. */`,
+    `public class ${service} {`,
+    ...method(acceptedDoc, replies ? model.replyType : bodyType(validator, spec.output.accepted, "Accepted"), "handle", `${validator}.Input input`, true).slice(1),
+    ...(model.rejecting
+      ? method(
+          `Returns the ${noun} of ${statusOf(spec.output.rejected.status)} for an input that the validator rejected for {@code reasons}.`,
+          replies ? model.rejected.record : bodyType(validator, spec.output.rejected, "Rejected"),
+          "rejected",
+          "List<String> reasons",
+          false,
+        )
+      : []),
+    ...ruled.flatMap((rule) =>
+      method(
+        `Returns the ${noun} of ${statusOf(rule.status)} for an input that breaks the rule ${rule.id}; {@code reasons} lists the broken rules.`,
+        replies ? rule.reply.record : bodyType(validator, rule.def, rule.record),
+        rule.method as string,
+        "List<String> reasons",
+        false,
+      ),
+    ),
+    "}",
   ];
-  if (platform === "aws-lambda") lines.push(`/** The AWS Lambda function of ${spec.endpoint}: set the handler of the function to this class. */`, `public class ${starter} extends ${owner} {`);
-  if (platform === "google-cloud-functions") lines.push(`/** The Google Cloud Run function of ${spec.endpoint}: set the function target to this class. */`, `public class ${starter} extends ${owner} {`);
-  if (azure) {
-    const map = paths.length === 0 ? "Map.of()" : `Map.of(${paths.map(({ item, variable }) => `${quote(item.name)}, ${variable}`).join(", ")})`;
-    lines.push(
-      `/** The Azure Functions function of ${spec.endpoint} and the callbacks that give its responses. */`,
-      `public class ${starter} implements ${owner}.Responses {`,
-      `    @FunctionName(${quote(lowerCamel(spec.endpoint))})`,
-      "    public HttpResponseMessage run(",
-      `            @HttpTrigger(name = "request", methods = {HttpMethod.${spec.method}}, route = ${owner}.ROUTE${hasBytesBody(spec) ? ', dataType = "binary"' : ""})`,
-      `                HttpRequestMessage<Optional<${model.wire}>> request,`,
-      ...paths.map(({ item, variable }) => `            @BindingName(${quote(item.name)}) String ${variable},`),
-      "            ExecutionContext context) {",
-      `        return ${owner}.handle(request, ${map}, context, this);`,
-      "    }",
-    );
-  }
-  const body = (status: number | "default"): string => `the ${noun} of ${statusOf(status)}`;
-  lines.push(...callback(acceptedDoc, replies ? `${q}Reply` : bodyType(validator, spec.output.accepted, "Accepted"), "accepted", true, true).slice(azure ? 0 : 1));
-  lines.push(...callback(`Returns ${body(spec.output.rejected.status)} for an input that the validator rejected.`, replies ? `${q}${model.rejected.record}` : bodyType(validator, spec.output.rejected, "Rejected"), "rejected", false, false));
-  for (const rule of model.rules) {
-    lines.push(...callback(`Returns ${body(rule.status)} for an input that breaks the rule ${rule.id}.`, replies ? `${q}${rule.reply.record}` : bodyType(validator, rule.def, rule.record), rule.method, false, false));
-  }
-  lines.push("}");
-  return [{ path: `main/java/apitool/handlers/${starter}.java`, content: `${lines.join("\n")}\n` }];
+  return [{ path: `main/java/apitool/handlers/${service}.java`, content: `${lines.join("\n")}\n` }];
 }
 
-/** The handler of `platform` for the validator of `spec`. */
-export function handlerFiles(spec: Spec, platform: Platform): GeneratedFile[] {
-  return [platform === "aws-lambda" ? lambdaFile(spec) : platform === "azure-functions" ? azureFile(spec) : googleFile(spec)];
+/** What the validator of a platform run holds beside the records: `validate`, the reply types where the service returns replies, and the class that reads the request. */
+export function requestCode(spec: Spec, platform: Platform): RequestCode {
+  const code = platform === "aws-lambda" ? lambdaRequest(spec) : platform === "azure-functions" ? azureRequest(spec) : googleRequest(spec);
+  if (!hasReplies(spec)) return code;
+  return { ...code, imports: [...code.imports, ...(featuresOf(spec).headers ? ["java.util.Map"] : [])], members: [replyTypes(names(spec)), ...code.members] };
 }
 
-/** The tests of the handler of `platform`, and the request case file that `requests` holds. */
-export function handlerTestFiles(spec: Spec, platform: Platform, requests: string): GeneratedFile[] {
+/** The entry class of `platform`: the class that the platform loads. */
+export function entryFiles(spec: Spec, platform: Platform): GeneratedFile[] {
+  return [platform === "aws-lambda" ? lambdaEntry(spec) : platform === "azure-functions" ? azureEntry(spec) : googleEntry(spec)];
+}
+
+/** The tests of the entry class of `platform`, and the request case file that `requests` holds. */
+export function entryTestFiles(spec: Spec, platform: Platform, requests: string): GeneratedFile[] {
   const cases = (JSON.parse(requests) as { cases: Array<{ response: string; select?: string }> }).cases;
   const hasAccepted = cases.some((entry) => entry.response === "accepted");
   const answered = new Set(cases.map((entry) => entry.select ?? entry.response));
   const test = platform === "aws-lambda" ? lambdaTestFile(spec, hasAccepted, answered) : platform === "azure-functions" ? azureTestFile(spec, answered) : googleTestFile(spec, answered, requests);
   return [test, { path: `test/resources/${PACKAGE_PATH}/${spec.endpoint}.requests.json`, content: requests }];
 }
+
+/** The mapper of the validator of a platform run, which reads the request, and the imports it needs. */
+export { MAPPER as REQUEST_MAPPER, MAPPER_IMPORTS };

@@ -44,8 +44,8 @@ describe("runOperation with a platform", () => {
 
 const STARTERS = [
   { lang: "typescript", platform: "aws-lambda", starter: "users.create.aws-lambda.handler.ts" },
-  { lang: "python", platform: "azure-functions", starter: "users_create_azure_functions_handler.py" },
-  { lang: "java", platform: "google-cloud-functions", starter: "main/java/apitool/handlers/UsersCreateGoogleCloudFunctionsHandler.java" },
+  { lang: "python", platform: "azure-functions", starter: "users.create/service.py" },
+  { lang: "java", platform: "google-cloud-functions", starter: "main/java/apitool/handlers/UsersCreateService.java" },
 ] as const;
 
 /** A folder with the spec of users.create registered, and the arguments that name it for `lang` and `platform`. */
@@ -77,6 +77,31 @@ describe("runOperation generate_stubs with a platform", () => {
       listed: false,
       content: "edited",
     });
+  });
+});
+
+describe("runOperation into the folder of another platform", () => {
+  it.each<{ name: string; lang: string; first: Platform | undefined; second: Platform | undefined; validator: string }>([
+    { name: "python azure-functions after aws-lambda", lang: "python", first: "aws-lambda", second: "azure-functions", validator: "users.create/validator.py" },
+    { name: "java without a platform after google-cloud-functions", lang: "java", first: "google-cloud-functions", second: undefined, validator: "main/java/apitool/generated/UsersCreateValidator.java" },
+    { name: "java aws-lambda after a run without a platform", lang: "java", first: undefined, second: "aws-lambda", validator: "main/java/apitool/generated/UsersCreateValidator.java" },
+  ])("fails with the path of the validation file and changes no file for $name", async ({ lang, first, second, validator }) => {
+    const { out, args } = await usersCreate(lang, "aws-lambda");
+    const run = (platform: Platform | undefined) => ({ ...args, platform });
+    await runOperation("generate_stubs", run(first));
+    await runOperation("generate_tests", run(first));
+    const before = filesUnder(out);
+
+    const failures = await Promise.all(
+      (["generate_stubs", "generate_tests"] as const).map((operation) =>
+        runOperation(operation, run(second)).then(
+          () => undefined,
+          (error: { errors?: Array<{ code: string; message: string }> }) => error.errors?.map(({ code, message }) => ({ code, path: message.endsWith(`${out}/${validator}`) })),
+        ),
+      ),
+    );
+
+    expect({ failures, unchanged: filesUnder(out) }).toEqual({ failures: [[{ code: "argument", path: true }], [{ code: "argument", path: true }]], unchanged: before });
   });
 });
 

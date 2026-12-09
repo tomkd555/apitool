@@ -25,16 +25,14 @@ export class CodeWriter {
 }
 
 export interface Emitter {
-  /** The validation code with the Output data types. */
-  stubs(spec: import("../core/schema.js").Spec): GeneratedFile[];
-  /** The test code and the test pattern file. */
-  tests(spec: import("../core/schema.js").Spec, patterns: string): GeneratedFile[];
-  /** The handler of `platform`, which calls the validation code. */
-  handler(spec: import("../core/schema.js").Spec, platform: import("../core/schema.js").Platform): GeneratedFile[];
-  /** The starter file of `platform`: the entry point that the developer edits, with a callback for each response. */
+  /** The files that every run of `generate-stubs` writes: the validation code, and for `platform` the code that the platform runs. */
+  stubs(spec: import("../core/schema.js").Spec, platform: import("../core/schema.js").Platform | undefined): GeneratedFile[];
+  /** The files of `platform` that the developer edits, which a run writes where no file of the path exists. */
   starter(spec: import("../core/schema.js").Spec, platform: import("../core/schema.js").Platform): GeneratedFile[];
-  /** The tests of the handler of `platform`, and the request case file that `requests` holds. */
-  handlerTests(spec: import("../core/schema.js").Spec, platform: import("../core/schema.js").Platform, requests: string): GeneratedFile[];
+  /** The test code and the test pattern file, and for `platform` the tests of the code that the platform runs with the request case file `requests`. */
+  tests(spec: import("../core/schema.js").Spec, patterns: string, platform: import("../core/schema.js").Platform | undefined, requests: string | undefined): GeneratedFile[];
+  /** The path of the validation file of a run, whose first line records the platform of the run; absent where the language records none. */
+  validatorPath?(spec: import("../core/schema.js").Spec, platform: import("../core/schema.js").Platform | undefined): string;
 }
 
 /** What the responses of a spec ask of the code that sends a response. */

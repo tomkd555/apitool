@@ -1,11 +1,12 @@
 import { decOf } from "../core/decimal.js";
 import { LEVEL_LIMIT, refersToItself } from "../core/depth.js";
 import { translatePattern } from "../core/regex.js";
-import { bodyForm, camelName, type Definition, definitionSchema, isInt64, type Item, type Json, type ObjectSchema, type ResponseDef, rootItem, type Schema, snakeName, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
+import { bodyForm, camelName, type Definition, definitionSchema, isInt64, type Item, type Json, type ObjectSchema, type Platform, type ResponseDef, rootItem, type Schema, snakeName, type Spec, targetParts, type UnionSchema } from "../core/schema.js";
 import { outputRows, whenValue } from "../core/matrix.js";
 import { type Gen, testPlan } from "../core/testplan.js";
 import { CodeWriter, type Emitter, type GeneratedFile } from "./code.js";
-import { handlerFiles, handlerTestFiles, starterFiles } from "./python-handler.js";
+import { entryFiles, entryTestFiles, requestBlocks, serviceFiles } from "./python-handler.js";
+import { reasonCode } from "./python-reasons.js";
 
 /** A Python string literal. JSON escapes are also Python escapes. */
 export const quote = (text: string): string => JSON.stringify(text);
@@ -567,14 +568,18 @@ const HELPERS = {
     ")",
     "",
     "",
-    "def _date_time(text: str) -> str:",
-    '    """Check that ``text`` is a date and time with an offset, written as YYYY-MM-DDThh:mm:ss."""',
+    "def _is_date_time(text: str) -> bool:",
+    '    """Return whether ``text`` is a date and time with an offset, written as YYYY-MM-DDThh:mm:ss."""',
     "    match = _DATE_TIME.fullmatch(text)",
     "    if match is None or not _is_date(match[1]):",
-    '        raise ValueError("not a date-time")',
+    "        return False",
     "    hour, minute, second = int(match[2]), int(match[3]), int(match[4])",
     '    offset_hour, offset_minute = int(match[5] or "0"), int(match[6] or "0")',
-    "    if hour > 23 or minute > 59 or second > 59 or offset_hour > 23 or offset_minute > 59:",
+    "    return hour <= 23 and minute <= 59 and second <= 59 and offset_hour <= 23 and offset_minute <= 59",
+    "",
+    "",
+    "def _date_time(text: str) -> str:",
+    "    if not _is_date_time(text):",
     '        raise ValueError("not a date-time")',
     "    return text",
   ],
@@ -582,9 +587,13 @@ const HELPERS = {
     '_UUID = re.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")',
     "",
     "",
+    "def _is_uuid(text: str) -> bool:",
+    '    """Return whether ``text`` is five groups of 8, 4, 4, 4 and 12 hexadecimal digits joined by hyphens."""',
+    "    return _UUID.fullmatch(text) is not None",
+    "",
+    "",
     "def _uuid(text: str) -> str:",
-    '    """Check that ``text`` is five groups of 8, 4, 4, 4 and 12 hexadecimal digits joined by hyphens."""',
-    "    if _UUID.fullmatch(text) is None:",
+    "    if not _is_uuid(text):",
     '        raise ValueError("not a uuid")',
     "    return text",
   ],
@@ -603,7 +612,12 @@ const HELPERS = {
     '        raise ValueError("the count of properties is out of range")',
     "    return data",
   ],
-  distribute: [
+  matches: [
+    "def _pattern(pattern: str) -> TypeAdapter[str]:",
+    '    """Return the adapter that accepts a string that ``pattern`` matches anywhere in it."""',
+    "    return TypeAdapter(Annotated[str, Field(pattern=pattern)])",
+    "",
+    "",
     "def _matches(pattern: TypeAdapter[str], name: str) -> bool:",
     '    """Return whether ``pattern`` matches ``name`` anywhere in it."""',
     "    try:",
@@ -611,8 +625,8 @@ const HELPERS = {
     "    except ValidationError:",
     "        return False",
     "    return True",
-    "",
-    "",
+  ],
+  distribute: [
     "def _distribute(data: Any, declared: frozenset[str], patterns: tuple[tuple[str, TypeAdapter[str]], ...], other: Optional[str] = None, closed: bool = False) -> Any:",
     '    """Move the keys of ``data`` outside ``declared`` into the mapping of each pattern that matches the key, else into ``other``; refuse them when ``closed``."""',
     "    if not isinstance(data, dict):",
@@ -691,15 +705,22 @@ const HELPERS = {
     "    return WrapValidator(lambda value, handler: _select(name, members, value))",
   ],
   levels: [
-    "def _levels(value: Any) -> Any:",
-    '    """Refuse a value that holds more than 100 levels of arrays and objects."""',
+    "def _deep(value: Any) -> bool:",
+    '    """Return whether ``value`` holds more than 100 levels of arrays and objects."""',
     "    row = [value]",
     `    for _ in range(${LEVEL_LIMIT + 1}):`,
     "        holders = [entry for entry in row if isinstance(entry, (list, dict))]",
     "        if not holders:",
-    "            return value",
+    "            return False",
     "        row = [inner for holder in holders for inner in (holder.values() if isinstance(holder, dict) else holder)]",
-    '    raise ValueError("the value holds more than 100 levels")',
+    "    return True",
+    "",
+    "",
+    "def _levels(value: Any) -> Any:",
+    '    """Refuse a value that holds more than 100 levels of arrays and objects."""',
+    "    if _deep(value):",
+    '        raise ValueError("the value holds more than 100 levels")',
+    "    return value",
   ],
   model: (nullable: boolean, nullWritten: boolean, additional: boolean, patterned: boolean): string[] => [
     `def _refuse_null(model: ${nullable ? '"_Model"' : "BaseModel"}) -> None:`,
@@ -750,14 +771,71 @@ const HELPERS = {
   ],
 };
 
-export function header(spec: Spec): string {
-  return `# Generated by apitool from the spec of ${spec.endpoint}. Do not edit.`;
+/** The first line of a generated file. A file of a platform run names the platform. */
+export function header(spec: Spec, platform?: Platform): string {
+  return `# Generated by apitool from the spec of ${spec.endpoint}${platform === undefined ? "" : ` for ${platform}`}. Do not edit.`;
+}
+
+type Group = "std" | "third" | "local";
+
+/** The import lines of a module: the standard library, the third-party packages and the modules of the endpoint, in groups. */
+export class Imports {
+  private readonly plain = new Map<Group, Set<string>>();
+  private readonly named = new Map<Group, Map<string, Set<string>>>();
+
+  /** `import <text>`, such as `json` or `azure.functions as func`. */
+  module(group: Group, text: string): this {
+    const set = this.plain.get(group) ?? new Set<string>();
+    this.plain.set(group, set.add(text));
+    return this;
+  }
+
+  /** `from <module> import <names>`. */
+  from(group: Group, module: string, ...names: string[]): this {
+    const modules = this.named.get(group) ?? new Map<string, Set<string>>();
+    const set = modules.get(module) ?? new Set<string>();
+    for (const name of names) set.add(name);
+    modules.set(module, set);
+    this.named.set(group, modules);
+    return this;
+  }
+
+  /** The names that the module takes by these lines. */
+  names(): string[] {
+    const plain = [...this.plain.values()].flatMap((set) => [...set].map((text) => text.split(" ").at(-1)?.split(".")[0] as string));
+    const named = [...this.named.values()].flatMap((modules) => [...modules.values()].flatMap((set) => [...set]));
+    return [...plain, ...named];
+  }
+
+  lines(): string[] {
+    const groups = (["std", "third", "local"] as const).map((group) => [
+      ...[...(this.plain.get(group) ?? [])].sort().map((text) => `import ${text}`),
+      ...[...(this.named.get(group) ?? new Map<string, Set<string>>())]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([module, names]) => `from ${module} import ${[...names].sort().join(", ")}`),
+    ]);
+    return groups.filter((lines) => lines.length > 0).flatMap((lines, index) => (index === 0 ? lines : ["", ...lines]));
+  }
+}
+
+/** The stem of the reply class of each response: `accepted`, `rejected`, the others, then the rules with a response. */
+function replyStems(spec: Spec, names: Map<string, string>): Array<{ target: string; stem: string }> {
+  const stem = (target: string): string => (names.get(target) as string).replace(/Response(_\d+)?$/, "");
+  return [
+    { target: "accepted", stem: "Accepted" },
+    { target: "rejected", stem: "Rejected" },
+    ...spec.output.others.map((other) => ({ target: other.name, stem: stem(other.name) })),
+    ...spec.rules.flatMap((rule) => (rule.response ? [{ target: `rule:${rule.id}`, stem: stem(`rule:${rule.id}`) }] : [])),
+  ];
 }
 
 /** The result of `responseModelNames` of each spec, so that the handler module and the test module of a spec share one run of `validatorFile`. */
 const modelNames = new WeakMap<Spec, Map<string, string>>();
 
-/** The model class name of each rule response (`rule:<id>`) and each other response (its name), reserved in the validator module, also where the response has no body and so no class. */
+/**
+ * The model class name of each rule response (`rule:<id>`) and each other response (its name), reserved in the validator
+ * module, also where the response has no body and so no class; and under `reply:<target>` the reply class of each response.
+ */
 export function responseModelNames(spec: Spec): Map<string, string> {
   let names = modelNames.get(spec);
   if (names === undefined) {
@@ -768,7 +846,7 @@ export function responseModelNames(spec: Spec): Map<string, string> {
   return names;
 }
 
-function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFile {
+function validatorFile(spec: Spec, reserved = new Map<string, string>(), platform?: Platform): GeneratedFile {
   const models = new Models(spec.definitions);
   const definitionClasses = models.definitionBlocks(spec.definitions ?? []);
 
@@ -819,46 +897,57 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
     if (!rule.response) continue;
     const name = models.reserve(`${typeName(camel(rule.id))}Response`);
     output(name, `The response body of status ${rule.response.status} for a violation of a rule.`, rule.response);
-    reserved?.set(`rule:${rule.id}`, name);
+    reserved.set(`rule:${rule.id}`, name);
     if (rule.response.schema) responses.push([rule.id, name]);
   }
   const others: Array<[string, string]> = [];
   for (const other of spec.output.others) {
     const name = models.reserve(`${camelName(other.name)}Response`);
     output(name, `The response body of status ${other.status} for the response ${other.name}.`, other);
-    reserved?.set(other.name, name);
+    reserved.set(other.name, name);
     if (other.schema) others.push([other.name, name]);
   }
   const outputClasses = models.classes.splice(0);
 
-  const w = new CodeWriter();
+  // The names of the reply classes of a platform module, which come after every model so that no model name changes.
+  for (const { target, stem } of replyStems(spec, reserved)) reserved.set(`reply:${target}`, models.reserve(`${stem}Reply`));
+
+  const reasons = reasonCode(spec);
+  const needs = reasons.needs;
   const uses = models.uses;
-  w.line(header(spec));
+  // The reasons call the boolean checks of the formats and the levels, which a model may leave out.
+  if (needs.has("format.date") || needs.has("format.date-time")) uses.date = true;
+  if (needs.has("format.date-time")) uses.dateTime = true;
+  if (needs.has("format.uuid")) uses.uuid = true;
+  const matches = uses.patterned || needs.has("string.pattern") || needs.has("object.patterns");
+  const imports = new Imports();
+  if (uses.number || needs.has("number") || needs.has("integer.multipleOf") || needs.has("number.multipleOf")) imports.module("std", "math");
+  if (uses.date || uses.uuid || needs.has("object.other")) imports.module("std", "re");
+  if (needs.has("object.other")) imports.module("std", "json");
+  if (uses.multiple || needs.has("integer.multipleOf") || needs.has("number.multipleOf")) imports.from("std", "fractions", "Fraction");
+  if (uses.multiple || uses.member || uses.negated) imports.from("std", "functools", "partial");
+  imports.from("std", "typing", "Any");
+  if (uses.optional || spec.items.length > 0) imports.from("std", "typing", "Optional");
+  if (uses.annotated || matches) imports.from("std", "typing", "Annotated");
+  if (uses.nullable || uses.additional || uses.patterned) imports.from("std", "typing", "ClassVar");
+  if (uses.literal) imports.from("std", "typing", "Literal");
+  if (uses.union || needs.has("integer") || needs.has("number") || spec.rules.some((rule) => rule.when.some(({ value }) => typeof value === "number" || typeof value === "bigint"))) imports.from("std", "typing", "Union");
+  imports.from("third", "pydantic", "BaseModel", "ConfigDict", "Field", "ValidationError", "model_validator");
+  if (uses.date || uses.uuid || uses.multiple || uses.member || uses.unique || uses.negated) imports.from("third", "pydantic", "AfterValidator");
+  if (uses.string || uses.integer || uses.int64 || uses.number || uses.levels) imports.from("third", "pydantic", "BeforeValidator");
+  if (uses.reentered) imports.from("third", "pydantic", "PlainValidator");
+  if (uses.nullWritten || uses.additional || uses.patterned) imports.from("third", "pydantic", "SerializerFunctionWrapHandler", "model_serializer");
+  if (uses.adapter || uses.members || matches) imports.from("third", "pydantic", "TypeAdapter");
+  if (uses.oneOf || uses.selected) imports.from("third", "pydantic", "WrapValidator");
+  imports.from("third", "pydantic_core", "PydanticCustomError");
+  if (uses.aliasType) imports.from("third", "typing_extensions", "TypeAliasType");
+  const request = platform === undefined ? [] : requestBlocks(spec, platform, imports);
+
+  const w = new CodeWriter();
+  w.line(header(spec, platform));
   w.line(`"""The validator of the input of ${spec.endpoint} and the data types of its output."""`);
   w.line();
-  if (uses.number) w.line("import math");
-  if (uses.date || uses.uuid) w.line("import re");
-  if (uses.multiple) w.line("from fractions import Fraction");
-  if (uses.multiple || uses.member || uses.negated) w.line("from functools import partial");
-  const typing = [...(uses.annotated ? ["Annotated"] : []), "Any", ...(uses.nullable || uses.additional || uses.patterned ? ["ClassVar"] : []), ...(uses.literal ? ["Literal"] : []), ...(uses.optional ? ["Optional"] : []), ...(uses.union ? ["Union"] : [])];
-  w.line(`from typing import ${typing.join(", ")}`);
-  w.line();
-  const pydantic = [
-    ...(uses.date || uses.uuid || uses.multiple || uses.member || uses.unique || uses.negated ? ["AfterValidator"] : []),
-    "BaseModel",
-    ...(uses.string || uses.integer || uses.int64 || uses.number || uses.levels ? ["BeforeValidator"] : []),
-    "ConfigDict",
-    "Field",
-    ...(uses.reentered ? ["PlainValidator"] : []),
-    ...(uses.nullWritten || uses.additional || uses.patterned ? ["SerializerFunctionWrapHandler"] : []),
-    ...(uses.adapter || uses.members || uses.patterned ? ["TypeAdapter"] : []),
-    "ValidationError",
-    ...(uses.oneOf || uses.selected ? ["WrapValidator"] : []),
-    ...(uses.nullWritten || uses.additional || uses.patterned ? ["model_serializer"] : []),
-    "model_validator",
-  ];
-  w.line(`from pydantic import ${pydantic.join(", ")}`);
-  if (uses.aliasType) w.line("from typing_extensions import TypeAliasType");
+  w.block(imports.lines());
   const helper = (lines: string[], name?: keyof typeof uses): void => {
     if (name !== undefined && !uses[name]) return;
     w.line().line();
@@ -876,6 +965,7 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
   helper(HELPERS.uuid, "uuid");
   helper(HELPERS.count, "counted");
   helper(HELPERS.collect, "collected");
+  if (matches) helper(HELPERS.matches);
   helper(HELPERS.distribute, "patterned");
   helper(HELPERS.levels, "levels");
   if (uses.members) helper(HELPERS.members(uses.bare));
@@ -902,15 +992,34 @@ function validatorFile(spec: Spec, reserved?: Map<string, string>): GeneratedFil
     w.line("# The response body models of the other responses of the spec, keyed by response name.");
     w.line(`OTHER_RESPONSES = {${others.map(([name, model]) => `${quote(name)}: ${model}`).join(", ")}}`);
   }
+  for (const lines of reasons.blocks) {
+    w.line().line();
+    w.block(lines);
+  }
   w.line().line();
-  w.line("def validate(input: Any) -> bool:");
-  w.line('    """Return whether ``input`` meets every constraint and rule of the spec."""');
-  w.line("    try:");
-  w.line("        Input.model_validate(input)");
-  w.line("    except ValidationError:");
-  w.line("        return False");
-  w.line("    return True");
-  return w.file(`${snakeName(spec.endpoint)}_validator.py`);
+  w.block([
+    "def check(data: dict[str, Any]) -> Input:",
+    '    """Return the input ``data`` as ``Input``.',
+    "",
+    "    Raise ``ValidationError`` when the spec rejects ``data``: it holds one line error for each reason, which ``reasons``",
+    "    returns.",
+    '    """',
+    "    found = _reasons(data)",
+    "    if found:",
+    '        lines = [{"type": PydanticCustomError("reason", "{reason}", {"reason": reason}), "input": data} for reason in found]',
+    '        raise ValidationError.from_exception_data("Input", lines)',
+    "    return Input.model_validate(data)",
+    "",
+    "",
+    "def reasons(error: ValidationError) -> list[str]:",
+    '    """Return the reasons that ``error`` of ``check`` holds, in order, such as ``minimum:age`` or ``rule:<id>``."""',
+    '    return [line["ctx"]["reason"] for line in error.errors()]',
+  ]);
+  for (const lines of request) {
+    w.line().line();
+    w.block(lines);
+  }
+  return w.file(platform === undefined ? `${snakeName(spec.endpoint)}_validator.py` : `${spec.endpoint}/validator.py`);
 }
 
 function keywordArgs(entries: Array<[string, unknown]>): string {
@@ -1069,17 +1178,17 @@ const STRATEGY_HELPERS = {
   ],
 };
 
-function testFile(spec: Spec): GeneratedFile {
+function testFile(spec: Spec, platform?: Platform): GeneratedFile {
   const plan = testPlan(spec);
   const w = new CodeWriter();
-  const module = `${snakeName(spec.endpoint)}_validator`;
+  const module = platform === undefined ? `${snakeName(spec.endpoint)}_validator` : "validator";
   const hasRules = spec.rules.length > 0;
   const locationOf = (name: string): string => spec.items.find((item) => item.name === name)?.location as string;
   const testNames = new Names();
   const root = rootItem(spec);
   const hasIntegers = plan.items.some(({ gen }) => usesGen(gen, "int"));
 
-  w.line(header(spec));
+  w.line(header(spec, platform));
   w.line();
   const validator = validatorFile(spec).content;
   // A validator with a nullable schema reads the nullable names of the model.
@@ -1105,18 +1214,19 @@ def ${helper}(`)).map((entry) =>
   const outputTypes = new Map<string, string>();
   for (const { target } of outputs) outputTypes.set(target, modelExpression(target));
   if (outputs.length > 0) w.line("from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError");
-  else if (hasRules || adapted) w.line(`from pydantic import ${[...(adapted ? ["TypeAdapter"] : []), ...(hasRules ? ["ValidationError"] : [])].join(", ")}`);
-  if (outputs.length > 0 || hasRules || adapted) w.line();
+  else w.line(`from pydantic import ${[...(adapted ? ["TypeAdapter"] : []), "ValidationError"].join(", ")}`);
+  w.line();
   const kinds = new Set([...outputTypes.keys()].map((target) => targetParts(target).kind));
   const imported = [
     ...(outputTypes.has("accepted") ? ["Accepted"] : []),
-    ...(hasRules ? ["Input"] : []),
+    "Input",
     ...(outputTypes.has("rejected") ? ["Rejected"] : []),
     ...(kinds.has("rule") ? ["RULE_RESPONSES"] : []),
     ...(kinds.has("other") ? ["OTHER_RESPONSES"] : []),
     ...(checked.includes("_accepted") || checked.includes("_outside") ? ["_adapter"] : []),
     ...checked,
-    "validate",
+    "check",
+    "reasons",
   ];
   w.line(`from ${module} import ${imported.join(", ")}`);
   w.line();
@@ -1209,9 +1319,38 @@ def ${helper}(`)).map((entry) =>
   w.line('_FIRST = {json.dumps(pattern["input"]): pattern for pattern in reversed(PATTERNS)}');
   w.line('DECIDED = [pattern for pattern in PATTERNS if _FIRST[json.dumps(pattern["input"])] is pattern]');
   w.line().line();
-  w.line('@pytest.mark.parametrize("pattern", DECIDED, ids=[pattern["id"] for pattern in DECIDED])');
-  w.line("def test_validate_pattern(pattern):");
-  w.line('    assert validate(pattern["input"]) is (pattern["expected"] == "accept")');
+  w.line('ACCEPTED_PATTERNS = [pattern for pattern in DECIDED if pattern["expected"] == "accept"]');
+  w.line('REJECTED_PATTERNS = [pattern for pattern in DECIDED if pattern["expected"] == "reject"]');
+  w.line().line();
+  w.line("def _verdict(value):");
+  w.line("    try:");
+  w.line("        check(value)");
+  w.line("    except ValidationError:");
+  w.line("        return False");
+  w.line("    return True");
+  w.line().line();
+  w.line('@pytest.mark.parametrize("pattern", ACCEPTED_PATTERNS, ids=[pattern["id"] for pattern in ACCEPTED_PATTERNS])');
+  w.line("def test_check_accepted_pattern_returns_input(pattern):");
+  w.line('    assert isinstance(check(pattern["input"]), Input)');
+  w.line().line();
+  w.line('@pytest.mark.parametrize("pattern", REJECTED_PATTERNS, ids=[pattern["id"] for pattern in REJECTED_PATTERNS])');
+  w.line("def test_check_rejected_pattern_raises_reason(pattern):");
+  w.line("    with pytest.raises(ValidationError) as caught:");
+  w.line('        check(pattern["input"])');
+  w.line('    assert pattern["reason"] in reasons(caught.value)');
+  w.line().line();
+  w.line('@pytest.mark.parametrize("pattern", REJECTED_PATTERNS[:1], ids=[pattern["id"] for pattern in REJECTED_PATTERNS[:1]])');
+  w.line("def test_check_rejected_pattern_error_holds_reason_lines(pattern):");
+  w.line("    with pytest.raises(ValidationError) as caught:");
+  w.line('        check(pattern["input"])');
+  w.line('    assert caught.value.title == "Input"');
+  w.line('    assert [(line["type"], line["msg"], line["input"]) for line in caught.value.errors()] == [("reason", reason, pattern["input"]) for reason in reasons(caught.value)]');
+  w.line().line();
+  w.line("# The models decide each pattern as check does.");
+  w.line('@pytest.mark.parametrize("pattern", REJECTED_PATTERNS, ids=[pattern["id"] for pattern in REJECTED_PATTERNS])');
+  w.line("def test_input_rejected_pattern_raises(pattern):");
+  w.line("    with pytest.raises(ValidationError):");
+  w.line('        Input.model_validate(pattern["input"])');
   if (hasIntegers) {
     w.line().line();
     w.line("def _integers(value, place=()):");
@@ -1228,12 +1367,18 @@ def ${helper}(`)).map((entry) =>
     w.line('INTEGER_PATTERNS = [pattern for pattern in DECIDED if _integers(pattern["input"]).items() - FIRST_INTEGERS.items() or pattern is DECIDED[0] and FIRST_INTEGERS]');
     w.line().line();
     w.line('@pytest.mark.parametrize("pattern", INTEGER_PATTERNS, ids=[pattern["id"] for pattern in INTEGER_PATTERNS])');
-    w.line("def test_validate_pattern_with_whole_floats(pattern):");
-    w.line('    assert validate(_as_floats(pattern["input"])) is (pattern["expected"] == "accept")');
+    w.line("def test_check_pattern_with_whole_floats(pattern):");
+    w.line('    assert _verdict(_as_floats(pattern["input"])) is (pattern["expected"] == "accept")');
   }
   if (hasRules) {
     w.line().line();
     w.line('RULE_PATTERNS = [pattern for pattern in PATTERNS if pattern.get("reason", "").startswith("rule:")]');
+    w.line().line();
+    w.line('@pytest.mark.parametrize("pattern", RULE_PATTERNS, ids=[pattern["id"] for pattern in RULE_PATTERNS])');
+    w.line("def test_check_rule_violation_returns_rule_reason(pattern):");
+    w.line("    with pytest.raises(ValidationError) as caught:");
+    w.line('        check(pattern["input"])');
+    w.line('    assert reasons(caught.value) == [pattern["reason"]]');
     w.line().line();
     w.line('@pytest.mark.parametrize("pattern", RULE_PATTERNS, ids=[pattern["id"] for pattern in RULE_PATTERNS])');
     w.line("def test_model_validate_rule_violation_reports_rule(pattern):");
@@ -1258,7 +1403,11 @@ def ${helper}(`)).map((entry) =>
     w.block(body);
   };
 
-  property("test_validate_valid_input_returns_true", ["VALID_INPUT"], ["value"], ["    assert validate(value) is True"]);
+  property("test_check_valid_input_returns_input", ["VALID_INPUT"], ["value"], ["    assert isinstance(check(value), Input)"]);
+  // A value that a generator builds to break one keyword may break a keyword that comes before it, so the reasons are
+  // checked where the input lacks an item or breaks a rule.
+  const raises = (value: string, reason?: string): string[] =>
+    reason === undefined ? ["    with pytest.raises(ValidationError):", `        check(${value})`] : ["    with pytest.raises(ValidationError) as caught:", `        check(${value})`, `    assert ${quote(reason)} in reasons(caught.value)`];
   for (const violation of plan.violations) {
     const node = identifier(violation.node).toLowerCase() || "item";
     const location = quote(violation.item.location);
@@ -1267,11 +1416,11 @@ def ${helper}(`)).map((entry) =>
     const without = isRoot ? "_without_root(value)" : `_without_item(value, ${location}, ${name})`;
     const withInvalid = isRoot ? "_with_root(value, invalid)" : `_with_item(value, ${location}, ${name}, invalid)`;
     if (violation.gen === null) {
-      property(`test_validate_without_${node}_returns_false`, ["VALID_INPUT"], ["value"], [`    assert validate(${without}) is False`]);
+      property(`test_check_without_${node}_raises`, ["VALID_INPUT"], ["value"], raises(without, `required:${violation.node}`));
       continue;
     }
-    const testName = violation.keyword === "required" ? `test_validate_without_${node}_returns_false` : `test_validate_${node}_violates_${identifier(violation.keyword).toLowerCase()}_returns_false`;
-    property(testName, ["VALID_INPUT", strategy(violation.gen, "    ")], ["value", "invalid"], [`    assert validate(${withInvalid}) is False`]);
+    const testName = violation.keyword === "required" ? `test_check_without_${node}_raises` : `test_check_${node}_violates_${identifier(violation.keyword).toLowerCase()}_raises`;
+    property(testName, ["VALID_INPUT", strategy(violation.gen, "    ")], ["value", "invalid"], raises(withInvalid, violation.keyword === "required" ? `required:${violation.node}` : undefined));
   }
   for (const { rule, options } of plan.rules) {
     const added = options.filter((option) => option.kind === "add");
@@ -1289,9 +1438,9 @@ def ${helper}(`)).map((entry) =>
         option.kind === "remove" ? `        value = _without_item(value, ${location}, ${name})` : `        value = _with_item(value, ${location}, ${name}, added[${added.indexOf(option)}])`,
       );
     });
-    body.push("    assert validate(value) is False");
+    body.push(...raises("value", `rule:${rule.id}`));
     property(
-      `test_validate_violates_rule_${identifier(rule.id).toLowerCase() || "rule"}_returns_false`,
+      `test_check_violates_rule_${identifier(rule.id).toLowerCase() || "rule"}_raises`,
       ["VALID_INPUT", `st.integers(0, ${options.length - 1})`, `st.tuples(${added.map((option) => `ITEMS[${quote(option.item.name)}]`).join(", ")})`],
       ["value", "way", "added"],
       body,
@@ -1340,13 +1489,15 @@ def ${helper}(`)).map((entry) =>
       w.line("    assert check(value) == value");
     }
   }
-  return w.file(`test_${module}.py`);
+  return w.file(platform === undefined ? `test_${module}.py` : `${spec.endpoint}/test_validator.py`);
 }
 
 export const pythonEmitter: Emitter = {
-  stubs: (spec) => [validatorFile(spec)],
-  tests: (spec, patterns) => [testFile(spec), { path: `${spec.endpoint}.patterns.json`, content: patterns }],
-  handler: handlerFiles,
-  starter: starterFiles,
-  handlerTests: handlerTestFiles,
+  stubs: (spec, platform) => (platform === undefined ? [validatorFile(spec)] : [validatorFile(spec, undefined, platform), ...entryFiles(spec, platform)]),
+  starter: serviceFiles,
+  tests: (spec, patterns, platform, requests) =>
+    platform === undefined
+      ? [testFile(spec), { path: `${spec.endpoint}.patterns.json`, content: patterns }]
+      : [testFile(spec, platform), { path: `${spec.endpoint}/${spec.endpoint}.patterns.json`, content: patterns }, ...entryTestFiles(spec, platform, requests as string)],
+  validatorPath: (spec, platform) => (platform === undefined ? `${snakeName(spec.endpoint)}_validator.py` : `${spec.endpoint}/validator.py`),
 };

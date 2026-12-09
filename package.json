@@ -1,6 +1,6 @@
 {
   "name": "apitool",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Generate API documents, validators and validation tests from one endpoint spec",
   "license": "MIT",
   "type": "module",

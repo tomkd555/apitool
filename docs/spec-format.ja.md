@@ -318,7 +318,7 @@ language: python
 platform: aws-lambda
 ```
 
-プラットフォームを指定すると、`generate-stubs` はハンドラーと[スターターファイル](#スターターファイル)も出力します。`generate-tests` は、ハンドラーのテストとリクエストケースファイルも出力します。また、`verify` は、ハンドラー、ハンドラーのテスト、リクエストケースファイルも比較します。引数 `platform`（CLI では `--platform`）は、このキーより優先されます。引数とこのキーのどちらもプラットフォームを指定しない場合は、3つの操作がハンドラーのファイルを出力せず、バリデーションコードとテストコードを出力します。
+プラットフォームを指定すると、`generate-stubs` は[ハンドラー](#ハンドラー)と、開発者が編集するファイルも出力します。開発者が編集するファイルは、TypeScript では[スターターファイル](#スターターファイルとサービスファイル)、Python と Java ではサービスファイルです。`generate-tests` は、ハンドラーのテストとリクエストケースファイルも出力します。また、`verify` は、ハンドラー、ハンドラーのテスト、リクエストケースファイルも比較します。引数 `platform`（CLI では `--platform`）は、このキーより優先されます。引数とこのキーのどちらもプラットフォームを指定しない場合は、3つの操作がハンドラーのファイルを出力せず、バリデーションコードとテストコードを出力します。
 
 `platform` を記述した仕様は、[ハンドラーを生成できない仕様](#ハンドラーを生成できない仕様)の条件も満たす必要があります。また、このキーを記述すると、配列とオブジェクトのパラメーターの [OpenAPI の出力](#openapi-の出力)が変わります。
 
@@ -1058,11 +1058,14 @@ output:
 
 ## ハンドラー
 
-ハンドラーは、プラットフォームの HTTP リクエストを、生成されたバリデーションコードに渡すコードで、apitool が生成します。ハンドラーはリクエストから入力を作成して判定し、仕様のレスポンスのいずれかを返しますが、各レスポンスのボディは、開発者の記述するコールバックが返します。apitool は、これらのコールバックを宣言した[スターターファイル](#スターターファイル)も出力します。開発者は、このファイルからエンドポイントの処理を書き始められます。
+ハンドラーは、プラットフォームの HTTP リクエストを、生成されたバリデーションコードに渡すコードで、apitool が生成します。ハンドラーはリクエストから入力を作成して判定し、仕様のレスポンスのいずれかを返します。
+
+- TypeScript のハンドラーは、1つのモジュールです。各レスポンスのボディは、開発者の記述するコールバックが返します。apitool は、これらのコールバックを宣言した[スターターファイル](#スターターファイルとサービスファイル)も出力します。開発者は、このファイルからエンドポイントの処理を書き始められます。
+- Python と Java のハンドラーは、各プラットフォームの公式サンプルと同じ構成です。エントリーファイルは、プラットフォームが読み込む関数で、公式サンプルと同じ名前とシグネチャーを持ちます。検証ファイルは、プラットフォームのリクエストを読み取って検証します。不正な入力には、[入力の判定](#入力の判定)の理由を保持する例外を送出します。エントリーファイルは、不正な入力に自ら応答し、正しい入力を[サービスファイル](#スターターファイルとサービスファイル)に渡します。開発者は、サービスファイルにエンドポイントの処理を記述します。
 
 ### プラットフォームの指定
 
-`generate-stubs` は、バリデーションコードと同じ場所にハンドラーとスターターファイルを出力します。`generate-tests` は、テストコードと同じ場所にハンドラーのテストとリクエストケースファイルを出力します。`verify` は、ハンドラー、ハンドラーのテスト、リクエストケースファイルも比較します。プラットフォームは引数 `platform`（CLI では `--platform`）で指定し、引数がない場合は仕様の [`platform`](#platform) キーが使用されます。言語も同様に、`--lang` がない場合は [`language`](#language) キーが使用されます。
+`generate-stubs` は、バリデーションコードと同じ場所に、ハンドラーと、スターターファイルまたはサービスファイルを出力します。`generate-tests` は、テストコードと同じ場所にハンドラーのテストとリクエストケースファイルを出力します。`verify` は、ハンドラー、ハンドラーのテスト、リクエストケースファイルも比較します。プラットフォームは引数 `platform`（CLI では `--platform`）で指定し、引数がない場合は仕様の [`platform`](#platform) キーが使用されます。言語も同様に、`--lang` がない場合は [`language`](#language) キーが使用されます。
 
 ```bash
 # 仕様に language: typescript と platform: aws-lambda を記述した場合
@@ -1111,17 +1114,19 @@ AWS Lambda のハンドラーは、次のイベントに共通する5つのフ�
 
 ### レスポンス
 
-ハンドラーは、判定の結果に応じて、ステータスと、応答するコールバックを次のように選択します。
+ハンドラーは、判定の結果に応じて、ステータスと、ボディを返すコードを次のように選択します。
 
-| 判定の結果 | ステータス | コールバック |
-| --- | --- | --- |
-| 入力を受理した場合 | `output.accepted.status` | `accepted`。型付きの入力を受け取ります。 |
-| すべての項目がスキーマを満たし、`rules` の順で最初に違反した条件に `response` がある場合 | その `response` の `status` | その条件のコールバック |
-| それ以外の拒否。最初に違反した条件に `response` がない場合も含みます。 | `output.rejected.status` | `rejected` |
+| 判定の結果 | ステータス | TypeScript のコールバック | Python と Java のサービス |
+| --- | --- | --- | --- |
+| 入力を受理した場合 | `output.accepted.status` | `accepted`。型付きの入力を受け取ります。 | `handle`。型付きの入力を受け取ります。 |
+| すべての項目がスキーマを満たし、`rules` の順で最初に違反した条件に `response` がある場合 | その `response` の `status` | その条件のコールバック | その条件の関数。理由の一覧を受け取ります。`schema` も `headers` もない条件のレスポンスには関数がなく、レスポンスにボディはありません。 |
+| それ以外の拒否。最初に違反した条件に `response` がない場合も含みます。 | `output.rejected.status` | `rejected` | `rejected` のスキーマが、文字列の配列のプロパティを1つだけ持つオブジェクトの場合は、エントリーファイルがボディを作成し、そのプロパティに理由の一覧を設定します。`schema` のない `rejected` のレスポンスには、ボディがありません。それ以外の場合は、理由の一覧を受け取る `rejected` が応答します。 |
 
-各コールバックは、それぞれの引数の後に、プラットフォームのリクエストオブジェクトとコンテキストも受け取ります。Google Cloud Run functions の関数にはコンテキストがないので、コールバックが受け取るのはリクエストオブジェクトです。コールバックの戻り値は、仕様のレスポンスに応じて、ボディまたはリプライのどちらかになります。
+TypeScript の各コールバックは、それぞれの引数の後に、プラットフォームのリクエストオブジェクトとコンテキストも受け取ります。Google Cloud Run functions の関数にはコンテキストがないので、コールバックが受け取るのはリクエストオブジェクトです。Python と Java のサービスの関数は、型付きの入力か理由の一覧を受け取り、プラットフォームのデータ型は受け取りません。コールバックとサービスの関数の戻り値は、仕様のレスポンスに応じて、ボディまたはリプライのどちらかになります。
 
-**ボディ。** 次の条件をすべて満たす仕様では、コールバックは自分のレスポンスのボディを返します。
+理由の一覧は、[入力の判定](#入力の判定)の理由を同じ順に並べたもので、`["minimum:age", "rule:coupon-not-for-free"]` のようになります。同じ入力に対して、Python と Java は同じ一覧を返します。
+
+**ボディ。** 次の条件をすべて満たす仕様では、コールバックとサービスの関数は、自分のレスポンスのボディを返します。
 
 - `output` のレスポンスは、`accepted` と `rejected` だけです。
 - 条件の `response` を含め、仕様のすべてのレスポンスに `schema` があります。
@@ -1129,24 +1134,24 @@ AWS Lambda のハンドラーは、次のイベントに共通する5つのフ�
 
 この場合のレスポンスには、表のステータスと `content-type` ヘッダーが付き、ヘッダーの値はそのレスポンスの `contentType` です。また、ボディは戻り値を JSON で表した文字列になります。ただし、後述の2つのコンテンツタイプでは、戻り値の文字列またはバイト列がボディになります。
 
-**リプライ。** それ以外の仕様では、コールバックはリプライを返します。リプライは、レスポンスの次の内容をまとめた値です。
+**リプライ。** それ以外の仕様では、コールバックとサービスの関数はリプライを返します。リプライは、レスポンスの次の内容をまとめた値です。
 
 - `schema` のあるレスポンスでは、ボディ
 - `headers` のあるレスポンスでは、仕様のヘッダー名ごとのヘッダーの値
 - `status` が `default` のレスポンスでは、ステータスコード
 
-`accepted` のリプライでは、レスポンスの名前も指定し、指定できる名前は、`accepted`、`rejected`、任意の名前のレスポンスです。一方、`rejected` と条件のコールバックは、自分のレスポンスで応答します。ハンドラーは、これらのリプライを次の規則で出力します。
+`accepted`（Python と Java では `handle`）のリプライでは、レスポンスの名前も指定し、指定できる名前は、`accepted`、`rejected`、任意の名前のレスポンスです。一方、`rejected` と、条件のコールバックまたは関数は、自分のレスポンスで応答します。ハンドラーは、これらのリプライを次の規則で出力します。
 
 - `schema` のあるレスポンスでは、ボディを JSON で出力し、`content-type` ヘッダーにそのレスポンスの `contentType` を設定します。`schema` のないレスポンスにはボディがなく、ハンドラーは `content-type` を出力しません。この場合、AWS Lambda のハンドラーは、`body` に空文字列の `""` を返します。一方、Azure Functions と Google Cloud Run functions のハンドラーは、ボディのないレスポンスを返します。なお、Python では、`azure-functions` ライブラリーがこのレスポンスにヘッダーを追加します。追加されるヘッダーは、`content-type: text/plain; charset=utf-8` です。
-- `text/plain` のレスポンスでは、コールバックが文字列を返します。Java では、コンポーネント `value` に文字列を保持する、レスポンスのレコードを返します。ハンドラーは、この文字列を UTF-8 のボディとして出力し、ヘッダーに `content-type: text/plain; charset=utf-8` を設定します。
-- `application/octet-stream` のレスポンスでは、コールバックがバイト列を返します。戻り値は、TypeScript では `Uint8Array`、Python では `bytes`、Java では `byte[]` です。AWS Lambda のハンドラーは、このバイト列を Base64 の文字列にして `body` に設定し、`isBase64Encoded: true` を付けて返します。一方、Azure Functions と Google Cloud Run functions のハンドラーは、バイト列をそのままボディとして返します。
+- `text/plain` のレスポンスでは、コールバックまたはサービスの関数が文字列を返します。Java では、コンポーネント `value` に文字列を保持する、レスポンスのレコードを返します。ハンドラーは、この文字列を UTF-8 のボディとして出力し、ヘッダーに `content-type: text/plain; charset=utf-8` を設定します。
+- `application/octet-stream` のレスポンスでは、コールバックまたはサービスの関数がバイト列を返します。戻り値は、TypeScript では `Uint8Array`、Python では `bytes`、Java では `byte[]` です。AWS Lambda のハンドラーは、このバイト列を Base64 の文字列にして `body` に設定し、`isBase64Encoded: true` を付けて返します。一方、Azure Functions と Google Cloud Run functions のハンドラーは、バイト列をそのままボディとして返します。
 - データ型が文字列のヘッダーの値は、そのまま出力されます。それ以外のデータ型の値は、`5` や `true` のように JSON の文字列で出力されます。
 - リプライにヘッダーがない場合と、ヘッダーの値が `null` の場合、`required` が `false` のヘッダーはレスポンスに出力されません。`required` が `true` のヘッダーでは、ハンドラーがエラーを発生させます。
 - `status` が `default` のレスポンスでは、ステータスコードが 100 以上 599 以下の整数以外の場合に、ハンドラーがエラーを発生させます。
 
 Python と Java では、ボディのプロパティのうち、値が `None` または `null` のものは JSON に出力されません。ただし、`nullable: true` のある必須のプロパティと、データ型が `any` の必須のプロパティは、`null` として出力されます。
 
-ハンドラーは認証を確認せず、コールバックで発生した例外は、そのままプラットフォームに渡ります。AWS Lambda と Google Cloud Run functions のハンドラーは、どのメソッドのリクエストにも応答します。メソッドは、関数の手前か、コールバックで制限してください。AWS SAM のテンプレートや `host.json` などのデプロイ用のファイルは、開発者が作成してください。
+ハンドラーは認証を確認せず、コールバックやサービスの関数で発生した例外は、そのままプラットフォームに渡ります。AWS Lambda と Google Cloud Run functions のハンドラーは、どのメソッドのリクエストにも応答します。メソッドは、関数の手前か、開発者のコードで制限してください。AWS SAM のテンプレートや `host.json` などのデプロイ用のファイルは、開発者が作成してください。
 
 ### ハンドラーを生成できない仕様
 
@@ -1178,31 +1183,70 @@ Google Cloud Run functions のハンドラーを生成する仕様では、`path
 
 `<snake>` は、エンドポイントの識別子の「.」を「_」に置き換えた名前で、`users_create` のようになります。`<Class>` は、識別子をアッパーキャメルケースにした名前で、`UsersCreate` のようになります。パスは、`out` に指定したディレクトリからの相対パスです。
 
-`<platform>` は、引数に指定するプラットフォームの値で、`aws-lambda` のようになります。`<platform_snake>` は、その値の「-」を「_」に置き換えた名前です。`<Platform>` は、`AwsLambda`、`AzureFunctions`、`GoogleCloudFunctions` のいずれかです。
+`<platform>` は、引数に指定するプラットフォームの値で、`aws-lambda` のようになります。表の「毎回」のファイルは、実行のたびに出力されます。「初回のみ」のファイルは、同じパスのファイルがない場合に出力されます（[スターターファイルとサービスファイル](#スターターファイルとサービスファイル)を参照）。
 
-| 言語 | ハンドラー | スターターファイル | ハンドラーのテスト | リクエストケースファイル |
+**TypeScript。** ハンドラーとそのファイルは、バリデーションコードと同じ場所に出力されます。
+
+| ファイル | 出力 | 役割 |
+| --- | --- | --- |
+| `<endpoint>.<platform>.ts` | 毎回 | ハンドラー |
+| `<endpoint>.<platform>.handler.ts` | 初回のみ | スターターファイル |
+| `<endpoint>.<platform>.test.ts` | 毎回 | ハンドラーのテスト |
+| `<endpoint>.requests.json` | 毎回 | リクエストケースファイル |
+
+**Python。** プラットフォームを指定した実行は、エンドポイントのすべてのファイルを、`users.create/` のようなフォルダー `<endpoint>/` に出力します。プラットフォームを指定しない実行は、`<snake>_validator.py` とそのテストを、これまでどおり `out` ディレクトリの直下に出力します。このファイルには、モデル、`check`、`reasons` があり、`validate` はありません。
+
+| ファイル | AWS Lambda | Azure Functions | Google Cloud Run functions | 出力 |
 | --- | --- | --- | --- | --- |
-| TypeScript | `<endpoint>.<platform>.ts` | `<endpoint>.<platform>.handler.ts` | `<endpoint>.<platform>.test.ts` | `<endpoint>.requests.json` |
-| Python | `<snake>_<platform_snake>.py` | `<snake>_<platform_snake>_handler.py` | `test_<snake>_<platform_snake>.py` | `<endpoint>.requests.json` |
-| Java | `main/java/apitool/generated/<Class><Platform>.java` | `main/java/apitool/handlers/<Class><Platform>Handler.java` | `test/java/apitool/generated/<Class><Platform>Test.java` | `test/resources/apitool/generated/<endpoint>.requests.json` |
+| エントリーファイル | `lambda_function.py` | `function_app.py` | `main.py` | 毎回 |
+| 検証ファイル | `validator.py` | `validator.py` | `validator.py` | 毎回 |
+| サービスファイル | `service.py` | `service.py` | `service.py` | 初回のみ |
+| 検証ファイルのテスト | `test_validator.py` | `test_validator.py` | `test_validator.py` | 毎回 |
+| エントリーファイルのテスト | `test_lambda_function.py` | `test_function_app.py` | `test_main.py` | 毎回 |
+| パターンファイルとリクエストケースファイル | `<endpoint>.patterns.json`、`<endpoint>.requests.json` | 同じ | 同じ | 毎回 |
 
-1回の実行で出力されるのは、1つのプラットフォームのファイルです。ハンドラーは同じエンドポイントのバリデーションコードをインポートするため、1つの言語の生成ファイルは同じ場所に配置してください。
+**Java。** Maven のレイアウトは変わりません。毎回出力するクラスはパッケージ `apitool.generated` に、開発者が編集するサービスクラスはパッケージ `apitool.handlers` に出力されます。
 
-### スターターファイル
+| ファイル | AWS Lambda | Azure Functions | Google Cloud Run functions | 出力 |
+| --- | --- | --- | --- | --- |
+| エントリークラス | `main/java/apitool/generated/<Class>Handler.java` | `main/java/apitool/generated/<Class>Function.java` | `main/java/apitool/generated/<Class>Function.java` | 毎回 |
+| 検証クラス | `main/java/apitool/generated/<Class>Validator.java` | 同じ | 同じ | 毎回 |
+| サービスクラス | `main/java/apitool/handlers/<Class>Service.java` | 同じ | 同じ | 初回のみ |
+| 検証クラスのテスト | `test/java/apitool/generated/<Class>ValidatorTest.java` | 同じ | 同じ | 毎回 |
+| エントリークラスのテスト | `test/java/apitool/generated/<Class>HandlerTest.java` | `test/java/apitool/generated/<Class>FunctionTest.java` | `test/java/apitool/generated/<Class>FunctionTest.java` | 毎回 |
+| パターンファイルとリクエストケースファイル | `test/resources/apitool/generated/<endpoint>.patterns.json`、`<endpoint>.requests.json` | 同じ | 同じ | 毎回 |
 
-スターターファイルは、プラットフォームが読み込むエントリーポイントで、開発者が編集するファイルです。このファイルは、ハンドラーをインポートし、仕様のレスポンスごとにコールバックを1つ宣言して、ハンドラーに渡します。ハンドラーは、コールバックを呼び出す前に入力をバリデーションします。
+**1つの出力ディレクトリには1つのプラットフォーム。** Python と Java の検証ファイルは、1つのプラットフォームのリクエストを読み取ります。そのため、1つの出力ディレクトリには、1つのプラットフォームのファイルを出力します。生成される Python と Java のファイルの1行目には、仕様の名前が記録されます。プラットフォームを指定した実行のファイルには、プラットフォームも記録されます。
 
-各コールバックの引数と戻り値のデータ型は、ハンドラーが宣言したデータ型と同じです。コールバックの本体は、コールバックの名前をメッセージに含むエラーを発生させます。発生させるエラーは、TypeScript では `Error`、Python では `NotImplementedError` です。Java では、`UnsupportedOperationException` を発生させます。各コールバックの本体を、エンドポイントの処理に書き換えてください。`accepted` の `TODO: write the processing of the endpoint here.` の行が、書き始める場所です。
+```text
+# Generated by apitool from the spec of users.create for aws-lambda. Do not edit.
+```
 
-`generate-stubs` は、出力先に同じ名前のファイルがない場合に、スターターファイルを出力します。同じ名前のファイルがある場合は、そのファイルを上書きしません。このとき、操作の結果のキー `kept` に、そのファイルのパスが返ります。`verify` は、スターターファイルを比較しません。
+出力先の検証ファイルに別のプラットフォームが記録されている場合、実行は `argument` のエラーで失敗します。プラットフォームを指定した実行では、プラットフォームの記録がないファイルも、別のプラットフォームのファイルとして扱います。プラットフォームを指定しない実行では、プラットフォームの記録があるファイルを、別のプラットフォームのファイルとして扱います。エラーメッセージには、そのファイルのパスが含まれ、失敗した実行はどのファイルも変更しません。Python では、プラットフォームを指定しない実行が `<snake>_validator.py` を、指定した実行が `<endpoint>/validator.py` を出力します。そのため、Python でこの確認が働くのは、プラットフォームを指定した実行どうしです。Java では、どちらの実行も `<Class>Validator.java` を出力します。
 
-| プラットフォーム | TypeScript | Python | Java |
-| --- | --- | --- | --- |
-| AWS Lambda | エクスポートする `handler` | モジュールの `handler` | `<Class>AwsLambda` を継承するクラス |
-| Azure Functions | `app.http` の呼び出し。関数名は、`<endpoint>` をローワーキャメルケースにした `usersCreate` のような名前 | `app.register_functions` に渡す `blueprint` | `<Class>AzureFunctions.Responses` を実装し、関数のメソッドを宣言するクラス |
-| Google Cloud Run functions | `functions.http` の呼び出し。関数名は Azure Functions と同じ名前 | `@functions_framework.http` を付けた関数 `<snake>` | `<Class>GoogleCloudFunctions` を継承するクラス |
+### スターターファイルとサービスファイル
 
-Java のスターターファイルは、パッケージ `apitool.handlers` にあります。Google Cloud Run functions の Python のスターターファイルでは、apitool が関数名の末尾に `_2` を付けることがあります。Python のキーワード、またはファイル内のほかの名前と `<snake>` が同じ場合です。
+開発者が編集するファイルは、初回だけ出力されます。`generate-stubs` は、出力先に同じ名前のファイルがない場合に、このファイルを出力します。同じ名前のファイルがある場合は、そのファイルを上書きしません。このとき、操作の結果のキー `kept` に、そのファイルのパスが返ります。`verify` は、このファイルを比較しません。ハンドラーのほかのファイルは、実行のたびに上書きされます。
+
+**スターターファイル（TypeScript）** は、プラットフォームが読み込むエントリーポイントです。このファイルは、ハンドラーをインポートし、仕様のレスポンスごとにコールバックを1つ宣言して、ハンドラーに渡します。ハンドラーは、コールバックを呼び出す前に入力をバリデーションします。各コールバックの引数と戻り値のデータ型は、ハンドラーが宣言したデータ型と同じです。コールバックの本体は、コールバックの名前をメッセージに含む `Error` を発生させます。各コールバックの本体を、エンドポイントの処理に書き換えてください。`accepted` の `TODO: write the processing of the endpoint here.` の行が、書き始める場所です。
+
+| プラットフォーム | TypeScript のスターターファイル |
+| --- | --- |
+| AWS Lambda | エクスポートする `handler` |
+| Azure Functions | `app.http` の呼び出し。関数名は、`<endpoint>` をローワーキャメルケースにした `usersCreate` のような名前 |
+| Google Cloud Run functions | `functions.http` の呼び出し。関数名は Azure Functions と同じ名前 |
+
+**サービスファイル（Python と Java）** には、シグネチャーにプラットフォームのデータ型を含まない関数またはメソッドがあります。リクエストのデータは、`Input` だけを通じてサービスに渡ります。仕様に宣言したヘッダー、Cookie、パス、クエリの項目は、`Input` に含まれます。
+
+| 関数 | ある場合 | Python | Java | 戻り値 |
+| --- | --- | --- | --- | --- |
+| `handle` | 常に | `def handle(input: Input) -> Accepted` | `public <Class>Validator.Accepted handle(<Class>Validator.Input input)` | `accepted` のボディ。リプライが必要な仕様ではリプライ |
+| `rejected` | `rejected` のレスポンスにヘッダーがある場合と、エントリーファイルがボディを作成できないスキーマがある場合 | `def rejected(reasons: list[str]) -> Rejected` | `public <Class>Validator.Rejected rejected(List<String> reasons)` | 拒否のボディまたはリプライ |
+| 条件の関数 | `response` にスキーマかヘッダーがある条件ごと | `def rule_<id>(reasons: list[str])` | `public <Class>Validator.<RuleRecord> rule<Id>(List<String> reasons)` | その条件のボディまたはリプライ |
+
+各関数の本体は、関数の名前をメッセージに含む例外を発生させます。例外は、Python では `NotImplementedError`、Java では `UnsupportedOperationException` です。`handle` には、`TODO: write the processing of the endpoint here.` の行があります。Java の `<Class>Service` は、引数のない public のコンストラクターを持つ public のクラスです。メソッドは public のインスタンスメソッドで、テストはサブクラスでこれらのメソッドをオーバーライドします。
+
+条件の関数の名前は `rule` で始まります。Python では、`rule_` の後に条件の id が続きます。id のうち、ASCII の英字と数字以外の文字が続く部分は、`_` 1文字になります。たとえば、`age-limit` は `rule_age_limit` になります。Java では、`rule` の後に、条件の id をアッパーキャメルケースにした名前が続きます。id は、ASCII の英字と数字以外の文字で単語に分かれ、`age-limit` は `ruleAgeLimit` になります。すでに使われている名前には、`_2` または `2`、次に `_3` または `3` が付きます。
 
 次のコードは、`users.create` の AWS Lambda 用の TypeScript のスターターファイルです。
 
@@ -1307,207 +1351,176 @@ export const handler = jobsStart.handler({
 
 ### Python
 
-コールバックは、次のキーワード引数で指定します。
+エンドポイントのファイルは、互いをトップレベルの名前でインポートします（`import service`、`from validator import reasons, validate`）。フォルダー名には「.」が含まれるため、Python はこのフォルダーをパッケージとしてインポートできません。フォルダーをデプロイするパッケージのルートにし、フォルダーを作業ディレクトリにして `pytest` を実行してください。どのエンドポイントのフォルダーにも、`validator`、`service`、`test_validator` という名前のモジュールがあります。そのため、複数のエンドポイントのテストでは、フォルダーごとに `pytest` を実行します。
 
-- `accepted(input, request, context)`
-- `rejected(request, context)`
-- `rules={"<id>": callback(request, context)}`。`response` のある条件がある場合に指定します。
+検証ファイル `validator.py` には、仕様のモデルのほかに、次の関数があります。
 
-Google Cloud Run functions のモジュールのコールバックは、`context` を受け取りません。`input` は、`<snake>_validator` の `Input` モデルです。コールバックは、バリデーションコードのモジュールのモデルか、任意の JSON の値を返します。ハンドラーは、この値を `pydantic_core.to_json(value, exclude_none=True)` で JSON にします。`to_json` は、`by_alias` を省略してもモデルを別名で出力し、この別名は仕様のプロパティ名です。
+| 関数 | 処理 |
+| --- | --- |
+| `check(data: dict[str, Any]) -> Input` | [入力の判定](#入力の判定)の入力オブジェクトを検証し、`Input` モデルを返します。不正な入力には、理由ごとに1つの行エラーを理由の順に持つ `pydantic.ValidationError` を送出します。 |
+| `validate(request) -> Input` | プラットフォームのリクエストを入力オブジェクトに変換し、`check` の結果を返します。リクエストは、AWS Lambda では `event` の `dict`、Azure Functions では `func.HttpRequest`、Google Cloud Run functions では `flask.Request` です。 |
+| `reasons(error: ValidationError) -> list[str]` | `error` が保持する理由を順に返します。 |
 
-ハンドラーのモジュールは `<snake>_validator` をモジュール名でインポートするので、2つのモジュールは、インポートパスの通った同じフォルダーへ配置してください。
+エントリーファイルは、各プラットフォームの公式サンプルと同じ構成です。エントリーファイルの関数は、`validate` を呼び出し、不正な入力には[レスポンス](#レスポンス)の規則で応答します。正しい入力には、`service.handle` の戻り値で応答します。エントリーファイルは、呼び出しのたびに `service.handle` を参照します。そのため、テストは `monkeypatch.setattr(service, "handle", fake)` でこの関数を置き換えられます。エントリーファイルは、値を `pydantic_core.to_json(value, exclude_none=True)` で JSON にします。`to_json` は、`by_alias` を省略してもモデルを別名で出力し、この別名は仕様のプロパティ名です。
 
-**AWS Lambda**（`<snake>_aws_lambda.py`）
+| プラットフォーム | エントリーファイル | 関数 |
+| --- | --- | --- |
+| AWS Lambda | `lambda_function.py` | `def lambda_handler(event, context):`。`{"statusCode", "headers", "body"}` を返し、バイト列のボディには `isBase64Encoded` も付けます。ハンドラーの設定は `lambda_function.lambda_handler` です。 |
+| Azure Functions（プログラミングモデル v2） | `function_app.py` | `app = func.FunctionApp()` と、`@app.route(route=<先頭の「/」を除いたパス>, methods=[<メソッド>])` を付けた関数 `<snake>`。関数は `req: func.HttpRequest` を受け取り、`func.HttpResponse` を返します。`auth_level` は、`FunctionApp` の既定値のままです。 |
+| Google Cloud Run functions | `main.py` | `@functions_framework.http` を付けた関数 `<snake>`。関数は `request: flask.Request` を受け取ります。関数のターゲットは `<snake>` です。 |
 
-`handler(*, accepted, rejected[, rules])` は Lambda 関数を返します。この関数は `(event, context)` を受け取り、`{"statusCode", "headers", "body"}` を返します。
+Azure Functions と Google Cloud Run functions では、`<snake>` が Python のキーワードと同じ場合、関数名は `<snake>_2`、次に `<snake>_3` になります。`service`、`validate`、`app` など、エントリーファイルがインポートまたは定義する名前と同じ場合も同様です。
+
+次のコードは、`users.create` の AWS Lambda 用のエントリーファイルです。
+
+```python
+# Generated by apitool from the spec of users.create for aws-lambda. Do not edit.
+"""The AWS Lambda function of users.create. Generated by apitool; edit service.py."""
+
+from typing import Any
+
+from pydantic import ValidationError
+from pydantic_core import to_json
+
+import service
+from validator import reasons, validate
+
+
+def _refused(found: list[str]) -> tuple[int, Any]:
+    """Return the status and the body value that answer an input with the reasons ``found``."""
+    return 422, {"errors": found}
+
+
+def _response(status: int, value: Any) -> dict[str, Any]:
+    """Return the response of the status ``status`` with the body ``value`` as JSON."""
+    return {"statusCode": status, "headers": {"content-type": "application/json"}, "body": to_json(value, exclude_none=True).decode()}
+
+
+def lambda_handler(event, context):
+    try:
+        input = validate(event)
+    except ValidationError as error:
+        return _response(*_refused(reasons(error)))
+    return _response(201, service.handle(input))
+```
+
+開発者は、`service.py` を次のように記述します。
 
 ```python
 import uuid
 
-import users_create_aws_lambda
+from validator import Accepted, Input
 
 
-def on_accepted(input, request, context):
-    return {"id": str(uuid.uuid4())}
-
-
-def on_rejected(request, context):
-    return {"errors": []}
-
-
-handler = users_create_aws_lambda.handler(accepted=on_accepted, rejected=on_rejected)
+def handle(input: Input) -> Accepted:
+    return Accepted.model_validate({"id": str(uuid.uuid4())})
 ```
 
-**Azure Functions**（`<snake>_azure_functions.py`、プログラミングモデル v2）
+Google Cloud Run functions の検証ファイルは、リクエストのパスを WSGI の環境変数 `RAW_URI` から取得します。`RAW_URI` は、Gunicorn と Werkzeug の開発用サーバーが設定します。`RAW_URI` を設定しないサーバーでは、`validate` が `KeyError` を発生させます。なお、Werkzeug は各レスポンスに `Content-Length` ヘッダーを追加します。
 
-`handle(req, context, *, accepted, rejected[, rules])` は、1つのリクエストに応答します。引数 `req` は `func.HttpRequest` で、戻り値は `func.HttpResponse` です。`blueprint(*, accepted, rejected[, rules])` は、関数を1つ登録する `func.Blueprint` を返します。その関数の名前は `<snake>`、ルートは先頭の「/」を除いた仕様のパス、メソッドは仕様のメソッドです。ブループリントは `auth_level` を指定しないため、`FunctionApp` の `http_auth_level` が適用されます。`function_app.py` には、次のように記述します。
-
-```python
-import azure.functions as func
-
-import users_create_azure_functions
-
-app = func.FunctionApp()
-app.register_functions(users_create_azure_functions.blueprint(accepted=on_accepted, rejected=on_rejected))
-```
-
-**Google Cloud Run functions**（`<snake>_google_cloud_functions.py`）
-
-`handler(*, accepted, rejected[, rules])` は、1つの `flask.Request` に `flask.Response` で応答する関数を返します。この関数を、`@functions_framework.http` で登録した関数から呼び出してください。ハンドラーは、リクエストのパスを WSGI の環境変数 `RAW_URI` から取得します。`RAW_URI` は、Gunicorn と Werkzeug の開発用サーバーが設定します。`RAW_URI` を設定しないサーバーでは、ハンドラーが `KeyError` を発生させます。なお、Werkzeug は各レスポンスに `Content-Length` ヘッダーを追加します。
-
-```python
-import functions_framework
-
-import users_create_google_cloud_functions
-
-handle = users_create_google_cloud_functions.handler(accepted=on_accepted, rejected=on_rejected)
-
-
-@functions_framework.http
-def users_create(request):
-    return handle(request)
-```
-
-コールバックがリプライを返す仕様では、各モジュールに、リプライのクラスが宣言されます。これらは、`frozen=True` を指定したデータクラスです。
+サービスがリプライを返す仕様では、`validator.py` に、リプライのクラスが宣言されます。これらは、`frozen=True` を指定したデータクラスです。
 
 - `output` のレスポンスごとに、クラスが1つあります。クラスは、`AcceptedReply`、`RejectedReply` と、任意の名前のレスポンスの `<Name>Reply` です。たとえば、`not_found` のクラスは `NotFoundReply` です。
 - `response` のある条件には、条件の名前を付けたクラスがあります。たとえば、`AddressForRealRunReply` です。
 
-リプライのクラスは、レスポンスに応じて、`status`、`body`、`headers` のフィールドをこの順に持ちます。このうち `headers` は、ヘッダー名とヘッダーの値の `dict` です。また、レスポンスのヘッダーがすべて任意の場合、`headers` の既定値は `None` になります。`accepted` は応答するレスポンスのクラスのインスタンスを、`rejected` は `RejectedReply` を、条件のコールバックはその条件のクラスを返します。リプライに必須のヘッダーがない場合と、ステータスコードが 100 以上 599 以下の整数以外の場合、ハンドラーは `ValueError` を発生させます。次の例は、レスポンス `not_found` があり、`accepted` にヘッダー `Location` がある仕様のものです。
+リプライのクラスは、レスポンスに応じて、`status`、`body`、`headers` のフィールドをこの順に持ちます。このうち `headers` は、ヘッダー名とヘッダーの値の `dict` です。また、レスポンスのヘッダーがすべて任意の場合、`headers` の既定値は `None` になります。`handle` は応答するレスポンスのクラスのインスタンスを、`rejected` は `RejectedReply` を、条件の関数はその条件のクラスを返します。リプライに必須のヘッダーがない場合と、ステータスコードが 100 以上 599 以下の整数以外の場合、エントリーファイルは `ValueError` を発生させます。次の例は、レスポンス `not_found` があり、`accepted` にヘッダー `Location` がある仕様のものです。
 
 ```python
-import jobs_start_aws_lambda
+from validator import AcceptedReply, Input, NotFoundReply
 
 
-def on_accepted(input, request, context):
+def handle(input: Input) -> AcceptedReply | NotFoundReply:
     job_id = find(input)
     if job_id is None:
-        return jobs_start_aws_lambda.NotFoundReply(body={"code": "missing"})
-    return jobs_start_aws_lambda.AcceptedReply(body={"id": job_id}, headers={"Location": f"/jobs/{job_id}"})
-
-
-def on_rejected(request, context):
-    return jobs_start_aws_lambda.RejectedReply(body={"errors": []})
-
-
-handler = jobs_start_aws_lambda.handler(accepted=on_accepted, rejected=on_rejected)
+        return NotFoundReply(body={"code": "missing"})
+    return AcceptedReply(body={"id": job_id}, headers={"Location": f"/jobs/{job_id}"})
 ```
 
 ### Java
 
-クラスは、パッケージ `apitool.generated` にあります。コールバックが返す値は、バリデーションコードのクラスにある、次の出力用のレコードです。
+毎回出力するクラスはパッケージ `apitool.generated` に、サービスクラス `<Class>Service` はパッケージ `apitool.handlers` にあります。
 
-- `<Class>Validator.Accepted`
-- `<Class>Validator.Rejected`
-- `response` のある条件ごとのレコード。条件 `address-for-real-run` の場合は `AddressForRealRunResponse` です。
+検証クラス `<Class>Validator` には、仕様のレコードのほかに、次のメンバーがあります。
 
-条件のメソッド名は、レコード名をローワーキャメルケースにした名前です。たとえば、`AddressForRealRunResponse` のメソッドは `addressForRealRunResponse` です。
+| メンバー | 処理 |
+| --- | --- |
+| `public static Input check(JsonNode input)` | [入力の判定](#入力の判定)の入力オブジェクトを検証し、`Input` のレコードを返します。不正な入力には、`InvalidInputException` を送出します。 |
+| `public static Input validate(...)` | プラットフォームのリクエストを入力オブジェクトに変換し、`check` の結果を返します。引数は、プラットフォームごとに異なります（次の段落を参照）。 |
+| `InvalidInputException` | `jakarta.validation.ValidationException` を継承する入れ子のクラスです。`List<String> reasons()` は、理由を順に返します。 |
 
-**AWS Lambda**（`<Class>AwsLambda`）
+`validate` の引数は、AWS Lambda では `byte[] event` です。この値は、`handleRequest` が `InputStream` から読み取ったイベントです。Azure Functions では、`HttpRequestMessage<Optional<String>> request` と `Map<String, String> path` です。`path` は、パスの項目ごとに `@BindingName` の値を保持します。バイト列のボディでは、`request` が `Optional<byte[]>` になります。Google Cloud Run functions では、`HttpRequest request` です。
 
-`RequestStreamHandler` を実装する抽象クラスです。このクラスを継承し、次の protected メソッドを実装してください。
+エントリークラスは、各プラットフォームの公式サンプルと同じ構成です。どのエントリークラスにも、コンストラクターが2つあります。引数のない public のコンストラクターは、プラットフォームが呼び出し、新しい `<Class>Service` を作成します。サービスを受け取るパッケージプライベートのコンストラクターは、テストが呼び出します。
 
-- `accepted(input, event, context)`
-- `rejected(event, context)`
-- 条件のメソッド
+| プラットフォーム | エントリークラス |
+| --- | --- |
+| AWS Lambda | `RequestStreamHandler` を実装する `public class <Class>Handler`。メソッドは `handleRequest(InputStream, OutputStream, Context)` です。Lambda のハンドラーの設定は `apitool.generated.<Class>Handler::handleRequest` です。`RequestStreamHandler` は、ボディと数値を送信されたとおりに保持します。64 ビットの整数と、対になっていないサロゲートの判定には、この形が必要です。 |
+| Azure Functions | `public class <Class>Function`。メソッドは、`@FunctionName("<ローワーキャメルケースのエンドポイント>") public HttpResponseMessage run(@HttpTrigger(name = "req", methods = {HttpMethod.<METHOD>}, route = "<パス>") HttpRequestMessage<Optional<String>> request, final ExecutionContext context)` です。パスの項目ごとに `@BindingName` の引数があります。multipart のボディとバイト列のボディでは、`HttpRequestMessage<Optional<byte[]>>` と `dataType = "binary"` になります。 |
+| Google Cloud Run functions | `HttpFunction` を実装する `public class <Class>Function`。メソッドは `service(HttpRequest request, HttpResponse response)` です。関数のターゲットは `apitool.generated.<Class>Function` です。検証クラスは、パスを `HttpRequest.getPath()` から取得します。 |
 
-Lambda のハンドラーには、このサブクラスを指定します。`event` は、イベントを `JsonNode` で表した値です。
+次のコードは、`users.create` の AWS Lambda 用のエントリークラスから、インポートとレスポンスの出力処理を除いたものです。
 
 ```java
-import apitool.generated.UsersCreateAwsLambda;
-import apitool.generated.UsersCreateValidator;
-import com.amazonaws.services.lambda.runtime.Context;
-import java.util.List;
-import java.util.UUID;
-import tools.jackson.databind.JsonNode;
+public class UsersCreateHandler implements RequestStreamHandler {
+    private final UsersCreateService service;
 
-public class UsersCreate extends UsersCreateAwsLambda {
-    @Override
-    protected UsersCreateValidator.Accepted accepted(UsersCreateValidator.Input input, JsonNode event, Context context) {
-        return new UsersCreateValidator.Accepted(UUID.randomUUID().toString());
+    public UsersCreateHandler() {
+        this(new UsersCreateService());
+    }
+
+    UsersCreateHandler(UsersCreateService service) {
+        this.service = service;
     }
 
     @Override
-    protected UsersCreateValidator.Rejected rejected(JsonNode event, Context context) {
-        return new UsersCreateValidator.Rejected(List.of());
+    public void handleRequest(InputStream inputStream, OutputStream outputStream, Context context) throws IOException {
+        UsersCreateValidator.Input input;
+        try {
+            input = UsersCreateValidator.validate(inputStream.readAllBytes());
+        } catch (UsersCreateValidator.InvalidInputException exception) {
+            write(refused(exception.reasons()), outputStream);
+            return;
+        }
+        write(new Plan(201, service.handle(input)), outputStream);
     }
 }
 ```
 
-**Azure Functions**（`<Class>AzureFunctions`）には、次の public メンバーがあります。
-
-- `ROUTE`: 先頭の「/」を除いた仕様のパス
-- `Responses`: コールバックのインターフェース。メソッドは、`accepted(input, request, context)`、`rejected(request, context)`、条件のメソッドです。
-- `handle(request, path, context, responses)`: 1つのリクエストへのレスポンスを作成するメソッド
-
-Azure Functions のビルドは、メソッドを宣言したクラスに関数を結び付けるので、関数のメソッドは、開発者が作成したクラスに記述してください。パスの各項目は `@BindingName` の引数で受け取り、`path` のマップで渡します。クラスの Javadoc には、エンドポイントごとにこのメソッドが記載されています。`orders.update` の場合は次のとおりです。
+開発者は、サービスクラスを次のように記述します。
 
 ```java
-public class Function {
-    @FunctionName("ordersUpdate")
-    public HttpResponseMessage run(
-            @HttpTrigger(name = "request", methods = {HttpMethod.PUT}, route = OrdersUpdateAzureFunctions.ROUTE)
-                HttpRequestMessage<Optional<String>> request,
-            @BindingName("order_id") String orderId,
-            ExecutionContext context) {
-        return OrdersUpdateAzureFunctions.handle(request, Map.of("order_id", orderId), context, responses);
-    }
-}
-```
+package apitool.handlers;
 
-`responses` には、開発者が実装した `OrdersUpdateAzureFunctions.Responses` を渡します。
-
-**Google Cloud Run functions**（`<Class>GoogleCloudFunctions`）
-
-`functions-framework-api` の `HttpFunction` を実装する抽象クラスです。このクラスを継承し、次の protected メソッドを実装してください。
-
-- `accepted(input, request)`
-- `rejected(request)`
-- 条件のメソッド
-
-関数のターゲットには、このサブクラスを指定します。`request` は関数の `HttpRequest` で、ハンドラーはパスを `HttpRequest.getPath()` から取得します。
-
-```java
-import apitool.generated.UsersCreateGoogleCloudFunctions;
 import apitool.generated.UsersCreateValidator;
-import com.google.cloud.functions.HttpRequest;
-import java.util.List;
 import java.util.UUID;
 
-public class UsersCreate extends UsersCreateGoogleCloudFunctions {
-    @Override
-    protected UsersCreateValidator.Accepted accepted(UsersCreateValidator.Input input, HttpRequest request) {
+public class UsersCreateService {
+    public UsersCreateValidator.Accepted handle(UsersCreateValidator.Input input) {
         return new UsersCreateValidator.Accepted(UUID.randomUUID().toString());
-    }
-
-    @Override
-    protected UsersCreateValidator.Rejected rejected(HttpRequest request) {
-        return new UsersCreateValidator.Rejected(List.of());
     }
 }
 ```
 
-コールバックがリプライを返す仕様では、各プラットフォームのハンドラーのクラスに、リプライのレコードも宣言されます。
+サービスがリプライを返す仕様では、検証クラスに、リプライのレコードも宣言されます。
 
 - `Reply` は sealed インターフェースで、`output` のレスポンスごとに1つのレコードを持ちます。レコードは、`AcceptedReply`、`RejectedReply` と、任意の名前のレスポンスの `<Name>Reply` です。たとえば、`not_found` のレコードは `NotFoundReply` です。
 - `response` のある条件には、条件の名前を付けたレコードがあります。たとえば、`AddressForRealRunReply` です。
 
-リプライのレコードは、レスポンスに応じて、`int status`、`body`、`Map<String, Object> headers` をこの順に持ちます。このうち `body` は、バリデーションコードのクラスの出力レコードです。また、`accepted` は `Reply` を、`rejected` は `RejectedReply` を、条件のメソッドはその条件のレコードを返します。なお、任意の名前のレスポンスの出力レコードは、`<Class>Validator.<Name>Response` です。リプライに必須のヘッダーがない場合と、ステータスコードが 100 以上 599 以下の範囲外の場合、ハンドラーは `IllegalArgumentException` を発生させます。次の例は、レスポンス `not_found` があり、`accepted` にヘッダー `Location` がある仕様のものです。
+リプライのレコードは、レスポンスに応じて、`int status`、`body`、`Map<String, Object> headers` をこの順に持ちます。このうち `body` は、バリデーションコードのクラスの出力レコードです。また、`handle` は `<Class>Validator.Reply` を、`rejected` は `RejectedReply` を、条件のメソッドはその条件のレコードを返します。なお、任意の名前のレスポンスの出力レコードは、`<Class>Validator.<Name>Response` です。リプライに必須のヘッダーがない場合と、ステータスコードが 100 以上 599 以下の範囲外の場合、エントリークラスは `IllegalArgumentException` を発生させます。次の例は、レスポンス `not_found` があり、`accepted` にヘッダー `Location` がある仕様のものです。
 
 ```java
-@Override
-protected Reply accepted(JobsStartValidator.Input input, JsonNode event, Context context) {
+public JobsStartValidator.Reply handle(JobsStartValidator.Input input) {
     Optional<String> id = find(input);
     if (id.isEmpty()) {
-        return new NotFoundReply(new JobsStartValidator.NotFoundResponse("missing"));
+        return new JobsStartValidator.NotFoundReply(new JobsStartValidator.NotFoundResponse("missing"));
     }
-    return new AcceptedReply(new JobsStartValidator.Accepted(id.get()), Map.of("Location", "/jobs/" + id.get()));
+    return new JobsStartValidator.AcceptedReply(new JobsStartValidator.Accepted(id.get()), Map.of("Location", "/jobs/" + id.get()));
 }
 ```
 
 ### ライブラリー
 
-ハンドラーを使用するプロジェクトには、バリデーションコードのライブラリーに加えて、プラットフォームのライブラリーが必要です。生成されるハンドラーとそのテストは、次のバージョンで確認しています。
+ハンドラーを使用するプロジェクトには、バリデーションコードのライブラリーに加えて、プラットフォームのライブラリーが必要です。生成されるコードとそのテストは、次のバージョンで確認しています。
 
 | 言語 | AWS Lambda | Azure Functions | Google Cloud Run functions |
 | --- | --- | --- | --- |
@@ -1579,8 +1592,8 @@ protected Reply accepted(JobsStartValidator.Input input, JsonNode event, Context
 
 - ステータス
 - レスポンスのヘッダー。ボディのあるレスポンスの `content-type` と、各ヘッダーの見本の値を文字列にしたものです。
-- ボディが、コールバックの返した見本と等しいこと。ボディのないレスポンスでは、ボディがないこと。Python のコールバックは、見本を JSON の値として返します。また、コールバックごとの最初のケースでは、スキーマが `object` のレスポンスの見本を、バリデーションコードのモジュールのモデルとしても返します。
-- コールバック: 期待するレスポンスのコールバックだけが呼び出されること、`accepted` が型付きの入力を受け取ること、リクエストオブジェクトとコンテキストがそのまま渡されること。Google Cloud Run functions では、リクエストオブジェクトがそのまま渡されること
+- ボディが、コールバックまたはサービスの関数の返した見本と等しいこと。ボディのないレスポンスでは、ボディがないこと。Python と Java では、エントリーファイルの作成する拒否のボディに、同じリクエストに対する `validate` の理由が入っていること。Python のテストで置き換えたサービスの関数は、見本を JSON の値として返します。また、レスポンスごとの最初のケースでは、スキーマが `object` のレスポンスの見本を、バリデーションコードのモジュールのモデルとしても返します。
+- コールバックまたはサービスの関数: 期待するレスポンスのコードだけが呼び出されること、`accepted` または `handle` が型付きの入力を受け取ること。TypeScript では、リクエストオブジェクトとコンテキストがそのまま渡されること（Google Cloud Run functions ではリクエストオブジェクトだけ）。Python と Java では、`rejected` と条件の関数が、そのリクエストで `validate` が返す理由を受け取ること。エントリーファイルが自ら作成するレスポンスでは、サービスの関数が呼び出されないこと
 
 AWS Lambda のテストは、各ケースをペイロードバージョン 2.0 で送信します。次のケースは、バージョン 1.0 でも送信します。
 
@@ -1588,7 +1601,7 @@ AWS Lambda のテストは、各ケースをペイロードバージョン 2.0 �
 - ボディのないケース
 - 最初の受理するケースと、最初の拒否するケース
 
-Java の Azure Functions のテストは、各ケースをヘッダー名がケースに記録された形のまま送信します。上の一覧のケースは、ヘッダー名を小文字にし、空のマップとボディのない場合を `null` にして、もう一度送信します。Azure Functions のテストは関数のルートを確認し、TypeScript と Python ではメソッドも確認します。Python の Azure Functions のテストは、関数名 `<snake>` と、`FunctionApp` の `http_auth_level` も確認します。`options` または `blueprint` が登録した関数には、TypeScript のテストが最初のケースを送信します。Python のテストは、この関数にコールバックごとの最初のケースを送信します。
+Java の Azure Functions のテストは、各ケースをヘッダー名がケースに記録された形のまま送信します。上の一覧のケースは、ヘッダー名を小文字にし、空のマップとボディのない場合を `null` にして、もう一度送信します。Azure Functions のテストは、関数のルートとメソッドを確認します。Python の Azure Functions のテストは、関数名 `<snake>` と、関数の `auth_level` も確認します。`auth_level` は、`FunctionApp` の既定値の `FUNCTION` です。`options` が登録した関数には、TypeScript のテストが最初のケースを送信します。Python のテストは、`app` が登録した関数にすべてのケースを送信します。
 
 Google Cloud Run functions のテストは、各リクエストのパスを仕様の `path` から作成します。パスの項目の文字列は、`A-Za-z0-9-._~` 以外の各バイトをパーセントエンコードして記述します。パスの項目がないケースでは、その項目の位置に「/」を記述するので、リクエストのパスは仕様の `path` と一致しません。Java のテストは、ヘッダーを持つ各ケースを、ヘッダー名を小文字にしてもう一度送信します。
 
@@ -1612,7 +1625,7 @@ TypeScript の AWS Lambda のテストは、ボディの JSON の後に空白を
 
 Python のテストは、次のリクエストも送信します。
 
-- 値が `None` のプロパティを持つモデルをコールバックが返すリクエスト。レスポンスのボディには、そのプロパティが出力されません。
+- 値が `None` のプロパティを持つモデルを `handle` が返すリクエスト。レスポンスのボディには、そのプロパティが出力されません。
 - `body` のない仕様で、受理するケースにボディ `{` を付けたリクエスト。ハンドラーはボディを無視し、そのケースの応答を返します。
 - AWS Lambda: ヘッダーを持つ受理するケースに、大文字と小文字だけが異なる名前の2つ目のヘッダーを追加したリクエスト。ハンドラーは、2つのうち最初のヘッダーを読み込みます。
 
