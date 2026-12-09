@@ -14,11 +14,11 @@ API の入出力仕様（YAML）から、仕様書・バリデーションコー
 
 * YAML で書いた仕様ファイル 1 つから、仕様書、型定義、テストコードを一括で生成します。
 * TypeScript、Python、Java に対応しています。
-* AWS Lambda、Azure Functions、Google Cloud Run functions で実行するコードも生成します。Python と Java のコードは、各プラットフォームの公式サンプルと同じ構成です。構成は次の 3 つのファイルです。
-  * エントリーファイル: 公式サンプルと同じ名前とシグネチャーを持ちます。
+* AWS Lambda、Azure Functions、Google Cloud Run functions で実行するコードも生成します。Python と Java では、各プラットフォームの公式サンプルと同じ構成の、次のファイルを生成します。
+  * エントリーファイル: ファイル名とハンドラーのシグネチャーが公式サンプルと同じです。
   * 検証ファイル: リクエストを読み取り、不正な入力を理由コード付きで拒否します。
   * サービスファイル: 開発者がエンドポイントの処理を記述します。
-* エントリーファイルは、不正な入力に対して、仕様に定義したステータスと `minimum:age` などの理由コードを返します。正しい入力は、サービスファイルに渡します。TypeScript では、ハンドラーがスターターファイルのコールバックを呼び出します。
+* Python と Java のエントリーファイルは、不正な入力には仕様に定義したステータスと `minimum:age` などの理由コードを返し、正しい入力はサービスファイルの `handle` に渡します。一方、TypeScript では、開発者がスターターファイルにコールバックを記述し、生成したハンドラーがそのコールバックを呼び出します。
 * PICT（組合せテストツール）を利用して、どの 2 つの入力項目についても値の組合せをすべて網羅するテストを自動生成します（`combination: 3` では 3 項目の組合せ）。
 * 生成されるテストでは、データ型、`format`、正規表現の `pattern` ごとの境界値（2月29日、対になっていないサロゲートなど）も、入力値と出力値に使います。
 * Claude Code や Codex から、MCP で利用できます。
@@ -85,25 +85,25 @@ apitool generate-tests --endpoint users.create --lang typescript --out ./generat
 
 ### 3. サーバーレスのプラットフォームで実行するコードの生成
 
-`generate-stubs` と `generate-tests` に、`--platform` で `aws-lambda`、`azure-functions`、`google-cloud-functions` のいずれかを指定します。
+`generate-stubs` と `generate-tests` の `--platform` に、`aws-lambda`、`azure-functions`、`google-cloud-functions` のいずれかを指定します。
 
 ```bash
 apitool generate-stubs --endpoint users.create --lang python --platform aws-lambda --out ./generated
 apitool generate-tests --endpoint users.create --lang python --platform aws-lambda --out ./generated
 ```
 
-Python では、次のファイルをフォルダー `generated/users.create/` に出力します。
+上のコマンドは、AWS Lambda で実行する Python のコードとして、次のファイルを `generated/users.create/` フォルダーに出力します。
 
-| ファイル | 出力 | 役割 |
+| ファイル | 出力のタイミング | 役割 |
 | --- | --- | --- |
-| `lambda_function.py` | 毎回 | エントリーファイル。プラットフォームが `lambda_handler(event, context)` を呼び出します。`validate` を呼び出して不正な入力に応答し、正しい入力を `service.handle` に渡します。 |
-| `validator.py` | 毎回 | 検証ファイル。`validate(event)` はイベントを入力に変換して `Input` として返し、不正な入力には `ValidationError` を送出します。`reasons(error)` は理由コードの一覧を返します。 |
-| `service.py` | 初回のみ | 開発者が編集するサービスファイル。`handle(input)` は、受理したときのレスポンスのボディを返します。 |
+| `lambda_function.py` | 毎回 | エントリーファイル。プラットフォームが呼び出す `lambda_handler(event, context)` は、`validate` を呼び出し、不正な入力には仕様に定義したステータスと理由コードを返し、正しい入力を `service.handle` に渡します。 |
+| `validator.py` | 毎回 | 検証ファイル。`validate(event)` はイベントを `Input` に変換して返し、不正な入力には `ValidationError` を送出します。`reasons(error)` は理由コードの一覧を返します。 |
+| `service.py` | 初回のみ | 開発者が編集するサービスファイル。`handle(input)` は、レスポンス `accepted` のボディを返します。 |
 | `test_validator.py`、`test_lambda_function.py`、`users.create.patterns.json`、`users.create.requests.json` | 毎回 | テストとそのデータ |
 
-Azure Functions のエントリーファイルは `function_app.py`、Google Cloud Run functions のエントリーファイルは `main.py` です。Java では、`UsersCreateValidator` と同じパッケージにエントリークラスを出力します。エントリークラスは、AWS Lambda では `UsersCreateHandler`、Azure Functions と Google Cloud Run functions では `UsersCreateFunction` です。開発者は、処理を `apitool.handlers.UsersCreateService` に記述します。TypeScript では、`generate-stubs` がハンドラー `generated/users.create.aws-lambda.ts` とスターターファイル `generated/users.create.aws-lambda.handler.ts` を出力します。開発者は、スターターファイルにコールバックを記述します。
+Python のエントリーファイルは、Azure Functions では `function_app.py`、Google Cloud Run functions では `main.py` です。Java のエントリークラスは、AWS Lambda では `UsersCreateHandler`、Azure Functions と Google Cloud Run functions では `UsersCreateFunction` です。このクラスは、検証クラス `UsersCreateValidator` と同じパッケージに出力されます。開発者は、処理を `apitool.handlers.UsersCreateService` に記述します。TypeScript では、`generate-stubs` がハンドラー `generated/users.create.aws-lambda.ts` とスターターファイル `generated/users.create.aws-lambda.handler.ts` を出力し、開発者はスターターファイルにコールバックを記述します。
 
-`generate-stubs` をもう一度実行すると、エントリーファイルと検証ファイルは上書きされます。サービスファイルとスターターファイルは上書きされません。1 つの出力フォルダーには、1 つのプラットフォームのファイルを出力します。別のプラットフォームの検証ファイルがあるフォルダーへの実行は失敗し、どのファイルも変更しません。
+`generate-stubs` をもう一度実行すると、エントリーファイルと検証ファイルは上書きされますが、サービスファイルとスターターファイルは上書きされません。1 つの出力フォルダーには、1 つのプラットフォームのファイルを出力します。そのため、別のプラットフォームの検証ファイルがあるフォルダーを `--out` に指定すると、コマンドは失敗し、どのファイルも変更されません。
 
 仕様ファイルにキー `language` と `platform` を記述すると、`--lang` と `--platform` を省略できます。
 
