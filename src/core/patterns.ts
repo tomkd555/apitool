@@ -1,9 +1,11 @@
 import { toText } from "./json.js";
 import { PictRunner } from "@takeyaqa/pict-wasm";
 import { judgeInput, ruleSatisfied, type State, stateToInput } from "./judge.js";
-import { adjust, baseState, edgeRows, type Row } from "./matrix.js";
+import { baseState, edgeRows, type Row } from "./matrix.js";
+import { adjust } from "./adjust.js";
 import { type Item, type Json, rootItem, type Spec } from "./schema.js";
-import { baseValue, validValues } from "./values.js";
+import { baseValue } from "./values.js";
+import { validValues } from "./choices.js";
 
 export interface Pattern {
   id: string;

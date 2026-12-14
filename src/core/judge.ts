@@ -1,7 +1,7 @@
 import { decIsMultiple, decOf, MAX_SAFE } from "./decimal.js";
 import { compilePattern } from "./regex.js";
 import { numOf, toText } from "./json.js";
-import { INT64_MAX, INT64_MIN, isInt64, type Json, type Num, type NumericSchema, propertySuffix, rootItem, type Rule, type Schema, type Spec } from "./schema.js";
+import { INT64_MAX, INT64_MIN, isInt64, type Json, type Num, type NumericSchema, type ObjectSchema, propertySuffix, rootItem, type Rule, type Schema, type Spec } from "./schema.js";
 import { LEVEL_LIMIT, levelsOf, refersToItself } from "./depth.js";
 
 /** A violated constraint. `at` is the suffix after the item name: ``, `.city`, `["a.b"]` or `[]`. */
@@ -74,6 +74,37 @@ function numericViolation(schema: NumericSchema, value: Num, here: (keyword: str
   return null;
 }
 
+function objectViolation(schema: ObjectSchema, value: Json, here: (keyword: string) => Violation): Violation | null {
+  if (!isPlainObject(value)) return here("type");
+  const count = Object.keys(value).length;
+  if (schema.minProperties !== undefined && count < schema.minProperties) return here("minProperties");
+  if (schema.maxProperties !== undefined && count > schema.maxProperties) return here("maxProperties");
+  for (const { name, schema: property } of schema.properties) {
+    if (!Object.hasOwn(value, name)) {
+      if (schema.required.includes(name)) return { keyword: "required", at: propertySuffix(name) };
+      continue;
+    }
+    const inner = findViolation(property, value[name] as Json);
+    if (inner) return { keyword: inner.keyword, at: `${propertySuffix(name)}${inner.at}` };
+  }
+  if (schema.additionalProperties !== undefined || schema.patternProperties !== undefined) {
+    for (const key of Object.keys(value)) {
+      if (schema.properties.some((property) => property.name === key)) continue;
+      // Zod leaves the key `__proto__` out of the properties it judges by a schema, so every validator does.
+      const judging = key === "__proto__" ? [] : (schema.patternProperties ?? []).filter(({ pattern }) => compilePattern(pattern).test(key)).map((entry) => entry.schema);
+      if (judging.length === 0) {
+        if (schema.additionalProperties === false) return here("additionalProperties");
+        if (schema.additionalProperties !== undefined && key !== "__proto__") judging.push(schema.additionalProperties);
+      }
+      for (const judged of judging) {
+        const inner = findViolation(judged, value[key] as Json);
+        if (inner) return { keyword: inner.keyword, at: `${propertySuffix(key)}${inner.at}` };
+      }
+    }
+  }
+  return null;
+}
+
 export function findViolation(schema: Schema, value: Json): Violation | null {
   const here = (keyword: string): Violation => ({ keyword, at: "" });
   if (value === null && schema.nullable) return null;
@@ -121,36 +152,8 @@ export function findViolation(schema: Schema, value: Json): Violation | null {
       if (schema.uniqueItems && new Set(value.map((element) => toText(element))).size !== value.length) return here("uniqueItems");
       return null;
     }
-    case "object": {
-      if (!isPlainObject(value)) return here("type");
-      const count = Object.keys(value).length;
-      if (schema.minProperties !== undefined && count < schema.minProperties) return here("minProperties");
-      if (schema.maxProperties !== undefined && count > schema.maxProperties) return here("maxProperties");
-      for (const { name, schema: property } of schema.properties) {
-        if (!Object.hasOwn(value, name)) {
-          if (schema.required.includes(name)) return { keyword: "required", at: propertySuffix(name) };
-          continue;
-        }
-        const inner = findViolation(property, value[name] as Json);
-        if (inner) return { keyword: inner.keyword, at: `${propertySuffix(name)}${inner.at}` };
-      }
-      if (schema.additionalProperties !== undefined || schema.patternProperties !== undefined) {
-        for (const key of Object.keys(value)) {
-          if (schema.properties.some((property) => property.name === key)) continue;
-          // Zod leaves the key `__proto__` out of the properties it judges by a schema, so every validator does.
-          const judging = key === "__proto__" ? [] : (schema.patternProperties ?? []).filter(({ pattern }) => compilePattern(pattern).test(key)).map((entry) => entry.schema);
-          if (judging.length === 0) {
-            if (schema.additionalProperties === false) return here("additionalProperties");
-            if (schema.additionalProperties !== undefined && key !== "__proto__") judging.push(schema.additionalProperties);
-          }
-          for (const judged of judging) {
-            const inner = findViolation(judged, value[key] as Json);
-            if (inner) return { keyword: inner.keyword, at: `${propertySuffix(key)}${inner.at}` };
-          }
-        }
-      }
-      return null;
-    }
+    case "object":
+      return objectViolation(schema, value, here);
     case "anyOf":
     case "oneOf": {
       if (schema.discriminator !== undefined) {

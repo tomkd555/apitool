@@ -19,7 +19,9 @@ def main(directory: str) -> None:
     sys.path.insert(0, directory)
     verdicts = []
     for job in json.loads(sys.stdin.buffer.read()):
-        module = importlib.import_module(job["endpoint"].replace(".", "_") + "_validator")
+        module = importlib.import_module(
+            job["endpoint"].replace(".", "_") + "_validator"
+        )
         files = []
         for file in job["files"]:
             found = []

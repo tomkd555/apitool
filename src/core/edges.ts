@@ -3,7 +3,8 @@ import { findViolation, isWellFormed } from "./judge.js";
 import { compilePattern, parsePattern, type RegexAlt, type RegexNode } from "./regex.js";
 import { numOf, toText } from "./json.js";
 import { INT64_MAX, INT64_MIN, isInt64, type Json, type NumericSchema, type ObjectSchema, type Schema, type StringSchema } from "./schema.js";
-import { baseValue, type Choice, choices, withProperty } from "./values.js";
+import { baseValue, withProperty } from "./values.js";
+import { type Choice, choices } from "./choices.js";
 import { enter, holds, NO_WAY } from "./depth.js";
 
 type Candidate = [kind: string, value: Json];
@@ -192,6 +193,11 @@ function render(alt: RegexAlt, branches: Map<RegexAlt, number>, open: Set<RegexN
   return (alt[branches.get(alt) ?? 0] as RegexNode[]).map(node).join("");
 }
 
+function classProbes(ranges: Array<[number, number]>): number[] {
+  const probed = ranges.length <= 2 * PROBED_RANGES ? ranges : [...ranges.slice(0, PROBED_RANGES), ...ranges.slice(-PROBED_RANGES)];
+  return probed.flatMap(([from, to]) => [below(from), from, to, above(to)].filter(isScalar));
+}
+
 /**
  * Strings at the edges of a pattern: each alternation branch, each repetition one
  * below, at and one above its bounds, each character class at and beside the ends of its
@@ -216,16 +222,10 @@ export function patternCandidates(pattern: string): Candidate[] {
           case "any":
             for (const text of ["\n", "\r", "\u{1F600}", ""]) changed(text);
             break;
-          case "class": {
-            const probed = node.ranges.length <= 2 * PROBED_RANGES ? node.ranges : [...node.ranges.slice(0, PROBED_RANGES), ...node.ranges.slice(-PROBED_RANGES)];
-            for (const [from, to] of probed) {
-              for (const cp of [below(from), from, to, above(to)]) {
-                if (isScalar(cp)) changed(String.fromCodePoint(cp));
-              }
-            }
+          case "class":
+            for (const cp of classProbes(node.ranges)) changed(String.fromCodePoint(cp));
             changed("");
             break;
-          }
           case "group":
             walk(node.alt, chosen, around);
             break;

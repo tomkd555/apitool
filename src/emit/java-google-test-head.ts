@@ -1,0 +1,186 @@
+import { hasReplies, type Spec } from "../core/schema.js";
+import { CodeWriter, featuresOf } from "./code.js";
+import { bodyForms, hasBytesBody, itemsOf, type Model, sortedImports } from "./java-handler.js";
+import { MAPPER, MAPPER_IMPORTS } from "./java-mapper.js";
+import { contentTypeMap } from "./java-test-support.js";
+import { header, PACKAGE, quote } from "./java.js";
+
+export function writeGoogleTestHead(w: CodeWriter, spec: Spec, model: Model, added: { statics: string[]; classes: string[] }): void {
+  const testClass = `${model.owner}Test`;
+  const replies = hasReplies(spec);
+  const features = featuresOf(spec);
+  const bytes = hasBytesBody(spec);
+  const forms = bodyForms(spec);
+  const hasPath = itemsOf(spec, "path").length > 0;
+  w.line(header(spec, "google-cloud-functions"));
+  w.line(`package ${PACKAGE};`);
+  w.line();
+  for (const name of ["assertEquals", "assertNotNull", "assertNull", "assertTrue", ...(forms.binary ? ["assertArrayEquals"] : []), ...added.statics].sort()) w.line(`import static org.junit.jupiter.api.Assertions.${name};`);
+  w.line();
+  sortedImports(
+    w,
+    new Set([
+      ...added.classes,
+      ...(bytes || forms.binary ? ["java.util.Base64"] : []),
+      ...(hasPath ? ["java.util.regex.Matcher", "java.util.regex.Pattern"] : []),
+      `apitool.handlers.${model.service}`,
+      "com.google.cloud.functions.HttpRequest",
+      "com.google.cloud.functions.HttpResponse",
+      "java.io.BufferedReader",
+      "java.io.BufferedWriter",
+      "java.io.ByteArrayInputStream",
+      "java.io.ByteArrayOutputStream",
+      "java.io.IOException",
+      "java.io.InputStream",
+      "java.io.OutputStream",
+      "java.io.UncheckedIOException",
+      "java.net.URLEncoder",
+      "java.nio.charset.StandardCharsets",
+      "java.util.ArrayList",
+      "java.util.LinkedHashMap",
+      "java.util.List",
+      "java.util.Locale",
+      "java.util.Map",
+      "java.util.Optional",
+      "java.util.Set",
+      "java.util.stream.Stream",
+      "org.junit.jupiter.params.ParameterizedTest",
+      "org.junit.jupiter.params.provider.Arguments",
+      "org.junit.jupiter.params.provider.MethodSource",
+      ...MAPPER_IMPORTS,
+    ]),
+  );
+  w.line(`class ${testClass} {`);
+  w.block(MAPPER);
+  w.line("    private static final JsonNode REQUESTS = loadRequests();");
+  w.line(`    private static final String PATH = ${quote(spec.path)};`);
+  if (hasPath) {
+    w.line('    private static final Pattern PLACE = Pattern.compile("\\\\{([^}]*)\\\\}");');
+    w.line('    private static final String UNRESERVED = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";');
+  }
+  if (replies || features.typed) w.block(contentTypeMap(spec));
+  w.line();
+}
+
+export const GOOGLE_FAKES = [
+  "    private record FakeRequest(String path, Optional<String> query, Map<String, List<String>> headers, byte[] body) implements HttpRequest {",
+  "        @Override",
+  "        public String getPath() {",
+  "            return path;",
+  "        }",
+  "",
+  "        @Override",
+  "        public Optional<String> getQuery() {",
+  "            return query;",
+  "        }",
+  "",
+  "        @Override",
+  "        public Map<String, List<String>> getHeaders() {",
+  "            return headers;",
+  "        }",
+  "",
+  "        @Override",
+  "        public InputStream getInputStream() {",
+  "            return new ByteArrayInputStream(body);",
+  "        }",
+  "",
+  "        @Override",
+  "        public String getMethod() {",
+  "            throw new UnsupportedOperationException();",
+  "        }",
+  "",
+  "        @Override",
+  "        public String getUri() {",
+  "            throw new UnsupportedOperationException();",
+  "        }",
+  "",
+  "        @Override",
+  "        public Map<String, List<String>> getQueryParameters() {",
+  "            throw new UnsupportedOperationException();",
+  "        }",
+  "",
+  "        @Override",
+  "        public Map<String, HttpPart> getParts() {",
+  "            throw new UnsupportedOperationException();",
+  "        }",
+  "",
+  "        @Override",
+  "        public Optional<String> getContentType() {",
+  "            throw new UnsupportedOperationException();",
+  "        }",
+  "",
+  "        @Override",
+  "        public long getContentLength() {",
+  "            throw new UnsupportedOperationException();",
+  "        }",
+  "",
+  "        @Override",
+  "        public Optional<String> getCharacterEncoding() {",
+  "            throw new UnsupportedOperationException();",
+  "        }",
+  "",
+  "        @Override",
+  "        public BufferedReader getReader() {",
+  "            throw new UnsupportedOperationException();",
+  "        }",
+  "    }",
+  "",
+  "    private static final class FakeResponse implements HttpResponse {",
+  "        private int status;",
+  "        private final Map<String, String> headers = new LinkedHashMap<>();",
+  "        private final ByteArrayOutputStream body = new ByteArrayOutputStream();",
+  "",
+  "        int status() {",
+  "            return status;",
+  "        }",
+  "",
+  "        Map<String, String> headers() {",
+  "            return headers;",
+  "        }",
+  "",
+  "        byte[] body() {",
+  "            return body.toByteArray();",
+  "        }",
+  "",
+  "        @Override",
+  "        public void setStatusCode(int code) {",
+  "            status = code;",
+  "        }",
+  "",
+  "        @Override",
+  "        public void appendHeader(String header, String value) {",
+  "            headers.put(header, value);",
+  "        }",
+  "",
+  "        @Override",
+  "        public OutputStream getOutputStream() {",
+  "            return body;",
+  "        }",
+  "",
+  "        @Override",
+  "        public void setStatusCode(int code, String message) {",
+  "            throw new UnsupportedOperationException();",
+  "        }",
+  "",
+  "        @Override",
+  "        public void setContentType(String contentType) {",
+  "            throw new UnsupportedOperationException();",
+  "        }",
+  "",
+  "        @Override",
+  "        public Optional<String> getContentType() {",
+  "            throw new UnsupportedOperationException();",
+  "        }",
+  "",
+  "        @Override",
+  "        public Map<String, List<String>> getHeaders() {",
+  "            throw new UnsupportedOperationException();",
+  "        }",
+  "",
+  "        @Override",
+  "        public BufferedWriter getWriter() {",
+  "            throw new UnsupportedOperationException();",
+  "        }",
+  "    }",
+  "",
+];

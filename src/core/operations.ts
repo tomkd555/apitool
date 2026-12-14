@@ -107,6 +107,7 @@ function readArgs(name: OperationName, raw: Record<string, unknown>): Args {
     if (raw[key] !== undefined && !allowed.includes(key as ArgName)) bad(`${name} does not take the argument "${key}".`);
   }
   const text = (key: "spec_dir" | "spec" | "endpoint" | "out", fallback?: string): string => {
+    // aislop-ignore-next-line ai-slop/hidden-fallback -- the argument default is the documented behaviour
     const value = raw[key] ?? fallback;
     if (!allowed.includes(key)) return "";
     if (typeof value !== "string" || value === "") {
@@ -116,6 +117,7 @@ function readArgs(name: OperationName, raw: Record<string, unknown>): Args {
     return value;
   };
   const count = (key: "offset" | "limit", fallback: number): number => {
+    // aislop-ignore-next-line ai-slop/hidden-fallback -- the argument default is the documented behaviour
     const value = raw[key] ?? fallback;
     if (!allowed.includes(key)) return fallback;
     if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
@@ -323,6 +325,7 @@ export async function runOperation(name: OperationName, raw: Record<string, unkn
         total_rows: rows.length,
         total_patterns: total,
         rows: rows.slice(args.offset, args.offset + args.limit).map(rowResult),
+        // aislop-ignore-next-line ai-slop/double-type-assertion -- Check is a plain data record that has no index signature
         check: check as unknown as Json,
       };
     }
