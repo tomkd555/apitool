@@ -141,21 +141,21 @@ class Types {
   constructor(private readonly owner: string) {
     this.names = new Names([
       owner,
-      ...["Input", "Accepted", "Rejected", "Mismatch", "Reader", "PlainMessages", "Locale", "Rules", "RulesCheck", "OneOf", "OneOfCheck", "Matches", "MatchesCheck"],
-      ...["NoLoneSurrogate", "NoLoneSurrogateCheck", "FiniteNumber", "FiniteNumberCheck"],
-      ...["DateFormat", "DateFormatCheck", "DateTimeFormat", "DateTimeFormatCheck", "UuidFormat", "UuidFormatCheck"],
-      ...["MultipleOf", "MultipleOfCheck", "MultipleOfDecimal", "MultipleOfDecimalCheck"],
-      ...["OneOfIntegers", "OneOfIntegersCheck", "OneOfNumbers", "OneOfNumbersCheck", "UniqueItems", "UniqueItemsCheck"],
-      ...["String", "Long", "Double", "Boolean", "List", "Object", "Set", "Pattern", "Validator", "JsonNode"],
+      "Input", "Accepted", "Rejected", "Mismatch", "Reader", "PlainMessages", "Locale", "Rules", "RulesCheck", "OneOf", "OneOfCheck", "Matches", "MatchesCheck",
+      "NoLoneSurrogate", "NoLoneSurrogateCheck", "FiniteNumber", "FiniteNumberCheck",
+      "DateFormat", "DateFormatCheck", "DateTimeFormat", "DateTimeFormatCheck", "UuidFormat", "UuidFormatCheck",
+      "MultipleOf", "MultipleOfCheck", "MultipleOfDecimal", "MultipleOfDecimalCheck",
+      "OneOfIntegers", "OneOfIntegersCheck", "OneOfNumbers", "OneOfNumbersCheck", "UniqueItems", "UniqueItemsCheck",
+      "String", "Long", "Double", "Boolean", "List", "Object", "Set", "Pattern", "Validator", "JsonNode",
       // The simple names that the validator file imports.
-      ...["Map", "LinkedHashMap", "ArrayList", "Matcher", "Stream", "Collectors", "BigDecimal", "BigInteger", "LongStream", "DoubleStream", "Validation", "MessageInterpolator", "ConstraintViolation"],
-      ...["Judge", "AssertTrue", "AssertFalse"],
+      "Map", "LinkedHashMap", "ArrayList", "Matcher", "Stream", "Collectors", "BigDecimal", "BigInteger", "LongStream", "DoubleStream", "Validation", "MessageInterpolator", "ConstraintViolation",
+      "Judge", "AssertTrue", "AssertFalse",
       // The types that the validator file declares to find the reasons, to read the request of a platform and to report a rejected input.
-      ...["InputItem", "Violation", "PlatformRequest", "InvalidInputException", "ValidationException", "ObjectMapper", "JsonMapper", "ObjectNode", "ArrayNode"],
-      ...["HashMap", "Comparator", "ConcurrentHashMap", "Objects", "Optional", "Base64", "StandardCharsets", "URLDecoder", "ByteBuffer", "IOException"],
-      ...["CharacterCodingException", "CodingErrorAction", "ByteArrayOutputStream", "DeserializationFeature", "SerializationFeature", "HttpRequestMessage", "HttpRequest"],
-      ...["Valid", "NotNull", "Size", "Min", "Max", "DecimalMin", "DecimalMax", "CodePointLength", "Constraint", "ConstraintValidator", "ConstraintValidatorContext", "Payload"],
-      ...["Documented", "ElementType", "Retention", "RetentionPolicy", "Target", "JsonProperty", "JsonValue", "JsonInclude", "JsonCreator", "JsonAnyGetter", "JsonAnySetter"],
+      "InputItem", "Violation", "PlatformRequest", "InvalidInputException", "ValidationException", "ObjectMapper", "JsonMapper", "ObjectNode", "ArrayNode",
+      "HashMap", "Comparator", "ConcurrentHashMap", "Objects", "Optional", "Base64", "StandardCharsets", "URLDecoder", "ByteBuffer", "IOException",
+      "CharacterCodingException", "CodingErrorAction", "ByteArrayOutputStream", "DeserializationFeature", "SerializationFeature", "HttpRequestMessage", "HttpRequest",
+      "Valid", "NotNull", "Size", "Min", "Max", "DecimalMin", "DecimalMax", "CodePointLength", "Constraint", "ConstraintValidator", "ConstraintValidatorContext", "Payload",
+      "Documented", "ElementType", "Retention", "RetentionPolicy", "Target", "JsonProperty", "JsonValue", "JsonInclude", "JsonCreator", "JsonAnyGetter", "JsonAnySetter",
     ]);
   }
 

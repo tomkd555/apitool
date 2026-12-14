@@ -13,6 +13,7 @@ export function fromText(text: string): Json {
   return JSON.parse(text, revive as (key: string, value: unknown) => unknown) as Json;
 }
 
+// aislop-ignore-next-line ai-slop/double-type-assertion -- rawJSON is missing from the TypeScript lib typings
 const raw = (JSON as unknown as { rawJSON: (text: string) => unknown }).rawJSON;
 
 /** The JSON text of `value`, with a bigint written as an integer. */

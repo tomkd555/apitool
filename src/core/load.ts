@@ -673,6 +673,7 @@ class Loader {
     }
     this.batch.push(name);
     if (this.underWay === 0) {
+      // aislop-ignore-next-line unicorn/no-useless-spread -- the copy keeps the loop apart from fills that fill() changes
       for (const waiting of [...this.fills.keys()]) this.fill(waiting);
       // Before a step walks a schema: a definition that every one of its values holds once more has no end.
       const batch = this.batch.splice(0);

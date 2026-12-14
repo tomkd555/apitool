@@ -2,6 +2,7 @@ import { utilityProcess, type UtilityProcess } from 'electron'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { GenerateRequest, GenerateResult } from '../shared/api'
+// aislop-ignore-next-line import/default -- the ?modulePath query is resolved by electron-vite
 import workerPath from './generate-worker?modulePath'
 
 type Answer = { result?: GenerateResult; error?: string }

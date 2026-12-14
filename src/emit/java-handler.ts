@@ -1761,7 +1761,7 @@ function replyImports(spec: Spec, answered: Set<string>): { statics: string[]; c
   const given = fallback !== undefined && answered.has(fallback.name);
   const headers = responsesOf(spec).some(({ target, def }) => answered.has(target) && def.headers !== undefined);
   return {
-    statics: [...(given || headers ? ["assertThrows"] : [])],
+    statics: given || headers ? ["assertThrows"] : [],
     classes: ["java.util.HashMap", ...(features.headers ? ["java.util.LinkedHashMap"] : []), ...(given ? ["org.junit.jupiter.params.provider.ValueSource"] : [])],
   };
 }

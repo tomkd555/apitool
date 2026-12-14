@@ -109,6 +109,7 @@ const COOKIES = [
 const TO_TEXT = [
   "/** The JSON text of `value`, with a bigint written with every digit. */",
   "function toText(value: unknown): string {",
+  // aislop-ignore-next-line ai-slop/double-type-assertion -- emitted text: the generated file needs this cast
   "  const raw = (JSON as unknown as { rawJSON: (text: string) => unknown }).rawJSON;",
   '  return JSON.stringify(value, (_key, inner: unknown) => (typeof inner === "bigint" ? raw(String(inner)) : inner));',
   "}",
@@ -1365,6 +1366,7 @@ function caseRecording(spec: Spec): string {
  */
 function markRejects(spec: Spec, requests: string): boolean {
   if (!hasFormBody(spec)) return false;
+  // aislop-ignore-next-line ai-slop/double-type-assertion -- a JSON parse result has no static type; the case file is written by this tool
   const base = (fromText(requests) as unknown as { cases: Array<{ request: WireRequest; response: string }> }).cases.find((testCase) => testCase.response === "accepted");
   if (base === undefined || typeof base.request.body !== "string") return false;
   const marked: WireRequest = { ...base.request, body: `﻿${base.request.body}` };
@@ -1426,6 +1428,7 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, marked: boolean): Gene
   w.line("    headers: { ...request.header },");
   w.line("    body: bodyOf(request, base64),");
   w.line("    isBase64Encoded: base64,");
+  // aislop-ignore-next-line ai-slop/double-type-assertion -- emitted text: the generated file needs this cast
   w.line("  } as unknown as APIGatewayProxyEvent;");
   w.line("}");
   w.line();
@@ -1454,6 +1457,7 @@ function lambdaTestFile(spec: Spec, hasAccepted: boolean, marked: boolean): Gene
   }
   w.line("    ...(body === null ? {} : { body }),");
   w.line("    isBase64Encoded: base64,");
+  // aislop-ignore-next-line ai-slop/double-type-assertion -- emitted text: the generated file needs this cast
   w.line("  } as unknown as APIGatewayProxyEventV2;");
   w.line("}");
   w.line();
@@ -1787,6 +1791,7 @@ function googleTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   w.line("    // Node.js gives the header names in lower case.");
   w.line("    headers: Object.fromEntries(Object.entries(request.header).map(([name, text]) => [name.toLowerCase(), text])),");
   w.line(`    ...(body !== undefined ? { rawBody: Buffer.from(body) } : request.body === null ? {} : { rawBody: Buffer.from(request.body, ${bytes ? 'request.bytes ? "base64" : "utf8"' : '"utf8"'}) }),`);
+  // aislop-ignore-next-line ai-slop/double-type-assertion -- emitted text: the generated file needs this cast
   w.line("  } as unknown as Request;");
   w.line("}");
   w.line();
@@ -1806,6 +1811,7 @@ function googleTestFile(spec: Spec, hasAccepted: boolean): GeneratedFile {
   w.line();
   w.line("async function answer(responses: Responses, request: Request): Promise<FakeResponse> {");
   w.line("  const response = new FakeResponse();");
+  // aislop-ignore-next-line ai-slop/double-type-assertion -- emitted text: the generated file needs this cast
   w.line("  await handler(responses)(request, response as unknown as Response);");
   w.line("  return response;");
   w.line("}");

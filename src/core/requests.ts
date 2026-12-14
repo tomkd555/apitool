@@ -446,7 +446,7 @@ function styledPairs(item: Item, value: Json): Pair[] | undefined {
   if (!Array.isArray(value)) return [[item.name, fieldText(value)]];
   const texts = value.map(fieldText);
   if (item.style === "form") return texts.length === 0 ? undefined : texts.map((text): Pair => [item.name, text]);
-  return texts.some((text) => text.includes(",") || text === "") && texts.length > 0 ? undefined : [[item.name, texts.join(",")]];
+  return texts.some((text) => text.includes(",") || text === "") ? undefined : [[item.name, texts.join(",")]];
 }
 
 /** The form text of the body `body`, or `undefined` for a body without a form text. With `indexed`, every array element takes its index. */

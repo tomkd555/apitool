@@ -1145,6 +1145,7 @@ export function serviceFiles(spec: Spec): GeneratedFile[] {
 
 /** The model class of each response whose schema is an object and accepts its sample in the request case file text `requests`, as the validator module names it. */
 export function modelEntries(spec: Spec, requests: string): Array<[string, string]> {
+  // aislop-ignore-next-line ai-slop/double-type-assertion -- a JSON parse result has no static type; the case file is written by this tool
   return modelEntriesOf(spec, fromText(requests) as unknown as CaseFile);
 }
 
@@ -1852,6 +1853,7 @@ function azureFlavor(spec: Spec): Flavor {
 
 function testModule(spec: Spec, flavor: Flavor, requests: string): string[] {
   const { platform } = flavor;
+  // aislop-ignore-next-line ai-slop/double-type-assertion -- a JSON parse result has no static type; the case file is written by this tool
   const file = fromText(requests) as unknown as CaseFile;
   const models = modelEntriesOf(spec, file);
   const kinds = new Set(models.map(([target]) => targetParts(target).kind));

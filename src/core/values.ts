@@ -355,8 +355,8 @@ function memberValues(schema: UnionSchema, way: Way, bound?: number): { standing
 }
 
 /** The first key of `mapping` that selects the member at `member` of a union with `discriminator`. */
-export function keyOf(schema: UnionSchema, member: number): string {
-  return (schema.discriminator?.mapping.find((entry) => entry.member === member) as { key: string }).key;
+export function keyOf(schema: UnionSchema & { discriminator: Discriminator }, member: number): string {
+  return (schema.discriminator.mapping.find((entry) => entry.member === member) as { key: string }).key;
 }
 
 /** Whether a property of the value selects the member of `schema` that judges it. */

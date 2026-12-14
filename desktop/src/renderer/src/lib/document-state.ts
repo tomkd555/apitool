@@ -37,7 +37,6 @@ export const documentStore = {
   reset: () => set({ ...initial }),
   /** An untitled document that holds `content` and has no unsaved changes, for an application that starts from a template. */
   create: (content: string) => set({ ...initial, content }),
-  /** Replaces the document with one just opened. */
   load: (name: string, path: string, content: string) => set({ ...initial, name, path, content }),
   /** Sets the text and marks the document as changed. */
   edit: (content: string) => set({ content, dirty: true }),

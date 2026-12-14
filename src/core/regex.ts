@@ -26,7 +26,7 @@ export class PatternSyntaxError extends Error {
   }
 }
 
-const ESCAPABLE = new Set([..."\\^$.*+?()[]{}|"]);
+const ESCAPABLE = new Set("\\^$.*+?()[]{}|");
 
 // The Rust engine behind Pydantic refuses a pattern whose compiled form passes 10 MiB:
 // a repeated `.` reaches that near 10,000 copies.
