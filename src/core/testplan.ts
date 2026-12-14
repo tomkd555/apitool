@@ -1,8 +1,10 @@
 import { decOf, decQuotient, MAX_SAFE, nextDouble } from "./decimal.js";
-import { type ItemNode, itemNode } from "./matrix.js";
+import { type ItemNode, itemNode } from "./item-nodes.js";
 import { numOf } from "./json.js";
 import { INT64_MAX, INT64_MIN, isInt64, type Item, type Json, type Num, type NumericSchema, type ObjectSchema, propertySuffix, type Rule, type Schema, type Spec } from "./schema.js";
-import { ANY_VALUES, baseValue, choices, duplicated, keyOf, lonePatterns, nonMember, objectOf, otherThanConst, padded, selects, undeclaredName, validValues } from "./values.js";
+import { ANY_VALUES, baseValue, duplicated, keyOf, lonePatterns, objectOf, otherThanConst, padded, selects, undeclaredName } from "./values.js";
+import { choices, validValues } from "./choices.js";
+import { nonMember } from "./boundaries.js";
 import { enter, fits, holds, NO_WAY, type Way } from "./depth.js";
 
 /**
